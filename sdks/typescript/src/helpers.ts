@@ -18,6 +18,7 @@ import {
   type DocumentProcessingResultOutDTO,
   type FetchAPI,
   type HTTPHeaders,
+  type InitOverrideFunction,
   type Middleware,
   type ModelType,
   type UploadExtractionTypeEnum,
@@ -496,18 +497,21 @@ export class GeminaClient {
 
     if (typeof Blob !== 'undefined' && source instanceof Blob) {
       try {
-        submitted = await this.documents.createDocumentProcessingRequest({
-          file: await normalizeBlobSource(source),
-          externalId,
-          extractionTypes,
-          templateId: options.templateId,
-          modelType: options.modelType,
-          thinking: options.thinking,
-          evaluation: options.evaluation,
-          correction: options.correction,
-          includeCoordinates: options.includeCoordinates,
-          endUserId: options.endUserId,
-        });
+        submitted = await this.documents.createDocumentProcessingRequest(
+          {
+            file: await normalizeBlobSource(source),
+            externalId,
+            extractionTypes,
+            templateId: options.templateId,
+            modelType: options.modelType,
+            thinking: options.thinking,
+            evaluation: options.evaluation,
+            correction: options.correction,
+            includeCoordinates: options.includeCoordinates,
+            endUserId: options.endUserId,
+          },
+          sendExtractionTypesAsSeparateParts(extractionTypes),
+        );
       } catch (error) {
         throw await asProcessingErrorIfFailedResult(error);
       }
@@ -685,6 +689,34 @@ function finalizeTerminal(
  * `GeminaProcessingError` carrying the parsed result; otherwise return the
  * original error unchanged. Callers `throw` whatever comes back.
  */
+/**
+ * The generated upload sends a list form field as ONE comma-joined part
+ * (`extraction_types=ocr,invoice_headers`), but the API reads one
+ * `extraction_types` part per value and rejects the joined string with a 422.
+ * This request override replaces that field in the generated `FormData` with
+ * one part per value, taken from the caller's list rather than split from the
+ * joined string, so it stays correct whatever the generated code appended.
+ * Everything else (auth header, file part, middleware, response handling)
+ * stays on the generated request path.
+ */
+function sendExtractionTypesAsSeparateParts(
+  extractionTypes: readonly UploadExtractionTypeEnum[],
+): InitOverrideFunction {
+  return async ({ init }) => {
+    const body: unknown = init.body;
+    if (!(body instanceof FormData)) {
+      throw new GeminaError(
+        'Internal error: the generated document upload did not build a FormData body',
+      );
+    }
+    body.delete('extraction_types');
+    for (const extractionType of extractionTypes) {
+      body.append('extraction_types', extractionType);
+    }
+    return { body };
+  };
+}
+
 async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown> {
   if (!(error instanceof ResponseError)) {
     return error;
