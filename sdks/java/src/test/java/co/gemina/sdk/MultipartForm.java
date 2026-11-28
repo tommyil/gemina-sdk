@@ -43,8 +43,9 @@ final class MultipartForm {
         }
     }
 
-    private static final Pattern NAME = Pattern.compile("(?:^|;)\\s*name=\"([^\"]*)\"");
-    private static final Pattern FILENAME = Pattern.compile(";\\s*filename=\"([^\"]*)\"");
+    // A parameter value is a quoted string or a bare token (RFC 7578 / RFC 2045).
+    private static final Pattern NAME = Pattern.compile("(?:^|;)\\s*name=(?:\"([^\"]*)\"|([^;\\s\"]+))");
+    private static final Pattern FILENAME = Pattern.compile(";\\s*filename=(?:\"([^\"]*)\"|([^;\\s\"]+))");
 
     private final List<Part> parts;
 
@@ -121,6 +122,9 @@ final class MultipartForm {
 
     private static String group(Pattern pattern, String value) {
         Matcher matcher = pattern.matcher(value);
-        return matcher.find() ? matcher.group(1) : null;
+        if (!matcher.find()) {
+            return null;
+        }
+        return matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
     }
 }

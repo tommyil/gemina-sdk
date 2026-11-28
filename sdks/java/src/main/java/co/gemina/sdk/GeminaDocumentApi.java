@@ -1,10 +1,9 @@
 package co.gemina.sdk;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import co.gemina.sdk.generated.ApiCallback;
 import co.gemina.sdk.generated.ApiClient;
@@ -37,7 +36,6 @@ import okhttp3.RequestBody;
 final class GeminaDocumentApi extends DocumentApi {
 
     private static final MediaType TEXT_PLAIN = MediaType.get("text/plain");
-    private static final Pattern FORM_NAME = Pattern.compile("(?:^|;)\\s*name=\"([^\"]*)\"");
     private static final String FILE_FIELD = "file";
 
     GeminaDocumentApi(ApiClient apiClient) {
@@ -56,11 +54,18 @@ final class GeminaDocumentApi extends DocumentApi {
      * and a plain client gives no earlier hook, because it writes the body
      * inside {@code buildRequest}. The new call keeps the request the client
      * built (base URL or {@link #setCustomBaseUrl}, API key, default headers
-     * and cookies, callback tag) and the file part its own file hook wrote, and
-     * runs on the client's OkHttp client, so its interceptors and client-level
-     * timeouts apply. It does not keep what a {@code buildCall} override did to
-     * the call it returned (a per-call timeout, say); for that, extend
-     * {@link GeminaApiClient}.</p>
+     * and cookies, tags) and the file part its own writer and file hook write
+     * for the file alone, byte for byte, and runs on the client's OkHttp
+     * client, so its interceptors and client-level timeouts apply. It does not
+     * keep what a {@code buildCall} override did to the call it returned (a
+     * per-call timeout, say); for that, extend {@link GeminaApiClient}.</p>
+     *
+     * <p>Two cases are not corrected. A client whose
+     * {@code buildRequestBodyMultipart} returns something other than a
+     * {@link MultipartBody} (its own writer, or a decorated body) owns the
+     * form encoding, so its call is sent as built. A client whose file hook
+     * writes no part fails with {@link GeminaException} before anything is
+     * sent.</p>
      *
      * <p>The generated builder also hands the body it wrote to the
      * authentication step. This route authenticates with the {@code X-API-Key}
@@ -79,22 +84,37 @@ final class GeminaDocumentApi extends DocumentApi {
                     _callback);
         }
 
-        // Built without the callback so the body is the client's own multipart
-        // body, not a progress wrapper; the callback is attached below, the way
-        // the generated builder attaches it.
-        Request generated = super.createDocumentProcessingRequestCall(externalId, extractionTypes, _file,
+        if (_file == null) {
+            // As the generated entry points check it; the file form below needs it.
+            throw new ApiException("Missing the required parameter '_file' when calling "
+                    + "createDocumentProcessingRequest(Async)");
+        }
+        okhttp3.Call generated = super.createDocumentProcessingRequestCall(externalId, extractionTypes, _file,
                 correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking,
-                null).request();
-        if (!(generated.body() instanceof MultipartBody)) {
-            throw new GeminaException("The injected ApiClient's buildRequestBodyMultipart returned "
-                    + generated.body() + ", not a MultipartBody; pass a GeminaApiClient instead");
+                _callback);
+
+        // The client's own file part: a form of the file alone, written by its
+        // writer and file hook, so every part in it belongs to the file.
+        RequestBody fileForm;
+        try {
+            fileForm = apiClient.buildRequestBodyMultipart(
+                    Collections.<String, Object>singletonMap(FILE_FIELD, _file));
+        } catch (IllegalStateException noParts) {
+            // OkHttp's MultipartBody.Builder.build() refuses a form with no
+            // parts: the client's file hook wrote none.
+            throw new GeminaException("The injected ApiClient wrote no multipart part for the file, so the "
+                    + "upload would have no document. Pass a GeminaApiClient, or make its "
+                    + "addPartToMultiPartBuilder(..., File) add the file part.", noParts);
+        }
+        if (!(fileForm instanceof MultipartBody)) {
+            // The client replaced the multipart writer and owns the form
+            // encoding; there are no parts to correct, so send its call as built.
+            return generated;
         }
 
         MultipartBody.Builder form = new MultipartBody.Builder().setType(MultipartBody.FORM);
-        for (MultipartBody.Part part : ((MultipartBody) generated.body()).parts()) {
-            if (FILE_FIELD.equals(formName(part))) {
-                form.addPart(part); // as the client's file hook wrote it
-            }
+        for (MultipartBody.Part part : ((MultipartBody) fileForm).parts()) {
+            form.addPart(part);
         }
         // Field names as the generated builder puts them; unset options are not sent.
         addTextParts(form, apiClient, "external_id", externalId);
@@ -108,11 +128,12 @@ final class GeminaDocumentApi extends DocumentApi {
         addTextParts(form, apiClient, "thinking", thinking);
         MultipartBody body = form.build();
 
-        Request request = generated.newBuilder()
-                .tag(_callback)
+        // newBuilder keeps everything the client put on its request, tags included.
+        Request built = generated.request();
+        Request request = built.newBuilder()
                 // The generated header has no boundary; interceptors see the real one.
                 .header("Content-Type", body.contentType().toString())
-                .method(generated.method(), _callback == null ? body : new ProgressRequestBody(body, _callback))
+                .method(built.method(), _callback == null ? body : new ProgressRequestBody(body, _callback))
                 .build();
         return apiClient.getHttpClient().newCall(request);
     }
@@ -134,15 +155,5 @@ final class GeminaDocumentApi extends DocumentApi {
         }
         form.addPart(Headers.of("Content-Disposition", "form-data; name=\"" + name + "\""),
                 RequestBody.create(apiClient.parameterToString(value), TEXT_PLAIN));
-    }
-
-    /** The form name in the part's {@code Content-Disposition}, or null. */
-    private static String formName(MultipartBody.Part part) {
-        String disposition = part.headers() == null ? null : part.headers().get("Content-Disposition");
-        if (disposition == null) {
-            return null;
-        }
-        Matcher matcher = FORM_NAME.matcher(disposition);
-        return matcher.find() ? matcher.group(1) : null;
     }
 }
