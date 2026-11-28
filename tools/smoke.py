@@ -8,6 +8,24 @@ installed). The final step of every language runs that SDK's ``smoke``
 program, which calls ``GET /v1/retrieval/status`` against ``GEMINA_BASE_URL``
 with ``GEMINA_API_KEY`` and asserts a 200-shaped, typed response.
 
+Opt-in paid scenarios upload a document and spend credits, so they never run
+unless their flag is set (use a staging key with credits). A language runs the
+scenarios its ``config/smoke.json`` entry lists under ``scenarios``:
+
+    GEMINA_SMOKE_ADD_ON=1      add-on      upload, then add a second type to it
+    GEMINA_SMOKE_TWO_TYPES=1   two-types   one file, invoice_headers + invoice_line_items
+    GEMINA_SMOKE_URL_UPLOAD=1  url-upload  the sample invoice by its public URL
+    GEMINA_SMOKE_MODEL_TYPE=1  model-type  one file with model type velox
+
+The file scenarios upload ``testdata/sample-invoice-1.png`` (the backend's
+versioned invoice sample); each smoke checks its SHA-256 before using it. A
+scenario that ran prints ``scenario <name>: OK``; a language whose output
+lacks that line for a requested scenario fails, so a run that skipped one is
+never reported green.
+
+Variables are forwarded into Docker steps by name only (``-e NAME``), so the
+API key never appears in a printed command.
+
 Usage:
     export GEMINA_BASE_URL=... GEMINA_API_KEY=...
     python tools/smoke.py                  # all languages
@@ -19,6 +37,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -26,52 +46,123 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = REPO_ROOT / "config" / "smoke.json"
 
+# Opt-in scenario flag -> the scenario name its smoke reports when it ran.
+SCENARIO_FLAGS = {
+    "GEMINA_SMOKE_ADD_ON": "add-on",
+    "GEMINA_SMOKE_TWO_TYPES": "two-types",
+    "GEMINA_SMOKE_URL_UPLOAD": "url-upload",
+    "GEMINA_SMOKE_MODEL_TYPE": "model-type",
+}
+
 # Environment forwarded into smoke programs (and Docker steps).
-FORWARDED_ENV = ("GEMINA_BASE_URL", "GEMINA_API_KEY", "GEMINA_SMOKE_ADD_ON")
+FORWARDED_ENV = ("GEMINA_BASE_URL", "GEMINA_API_KEY", *SCENARIO_FLAGS)
+
+# The line a smoke prints once a scenario's assertions have all passed.
+SCENARIO_OK_LINE = re.compile(r"^scenario ([a-z-]+): OK$", re.MULTILINE)
 
 
-def run_step(lang: str, step: dict, cwd: Path) -> None:
+class StepFailed(Exception):
+    """A smoke step exited non-zero. Carries no command line (it may be logged)."""
+
+
+def build_step_command(step: dict, cwd: Path) -> tuple[list[str], Path]:
+    """Return the argv and working directory for ``step``.
+
+    Docker steps forward each set variable as a bare ``-e NAME``: Docker reads
+    the value from its own environment (inherited from this process), so no
+    value is ever part of the argv that ``run_step`` prints.
+    """
     cmd = step["cmd"]
-    if step.get("docker_image"):
-        docker_cmd = [
-            "docker", "run", "--rm",
-            "--user", f"{os.getuid()}:{os.getgid()}",
-            "-v", f"{REPO_ROOT}:/work", "-w", f"/work/{cwd.relative_to(REPO_ROOT)}",
-        ]
-        # Toolchains write caches to HOME; give them a writable one.
-        docker_cmd += ["-e", "HOME=/tmp"]
-        for var in FORWARDED_ENV:
-            if os.environ.get(var):
-                docker_cmd += ["-e", f"{var}={os.environ[var]}"]
-        docker_cmd += [step["docker_image"]] + cmd
-        cmd = docker_cmd
-        cwd = REPO_ROOT
-    print(f"[{lang}] +", " ".join(cmd))
-    subprocess.run(cmd, check=True, cwd=cwd)
+    if not step.get("docker_image"):
+        return cmd, cwd
+    docker_cmd = [
+        "docker", "run", "--rm",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "-v", f"{REPO_ROOT}:/work", "-w", f"/work/{cwd.relative_to(REPO_ROOT)}",
+    ]
+    # Toolchains write caches to HOME; give them a writable one.
+    docker_cmd += ["-e", "HOME=/tmp"]
+    for var in FORWARDED_ENV:
+        if os.environ.get(var):
+            docker_cmd += ["-e", var]
+    return docker_cmd + [step["docker_image"]] + cmd, REPO_ROOT
+
+
+def run_step(lang: str, step: dict, cwd: Path) -> str:
+    """Run one step, streaming its output, and return that output."""
+    cmd, run_cwd = build_step_command(step, cwd)
+    print(f"[{lang}] +", shlex.join(cmd), flush=True)
+    output = []
+    with subprocess.Popen(
+        cmd, cwd=run_cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    ) as proc:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            output.append(line)
+    if proc.returncode != 0:
+        raise StepFailed(f"step exited with status {proc.returncode}")
+    return "".join(output)
+
+
+def requested_scenarios() -> list[str]:
+    """Scenario names whose opt-in flag is set, in ``SCENARIO_FLAGS`` order."""
+    return [name for flag, name in SCENARIO_FLAGS.items() if os.environ.get(flag)]
+
+
+def missing_scenarios(output: str, expected: list[str]) -> list[str]:
+    """The expected scenarios that ``output`` never reported as OK."""
+    ran = set(SCENARIO_OK_LINE.findall(output))
+    return [name for name in expected if name not in ran]
+
+
+def load_config() -> dict:
+    cfg = json.loads(CONFIG.read_text())
+    known = set(SCENARIO_FLAGS.values())
+    for lang, entry in cfg.items():
+        unknown = set(entry.get("scenarios", [])) - known
+        if unknown:
+            sys.exit(f"{CONFIG}: {lang} lists unknown scenario(s) {', '.join(sorted(unknown))}; "
+                     f"known: {', '.join(sorted(known))}")
+    return cfg
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lang", action="append", help="limit to specific language(s)")
     args = parser.parse_args()
 
     if not os.environ.get("GEMINA_BASE_URL") or not os.environ.get("GEMINA_API_KEY"):
         sys.exit("set GEMINA_BASE_URL and GEMINA_API_KEY (the live smoke call needs them)")
 
-    cfg = json.loads(CONFIG.read_text())
+    cfg = load_config()
     selected = args.lang or list(cfg)
+    requested = requested_scenarios()
     failures = []
     for lang in selected:
         if lang not in cfg:
             sys.exit(f"unknown language {lang!r}; known: {', '.join(cfg)}")
         cwd = REPO_ROOT / cfg[lang]["cwd"]
+        declared = cfg[lang].get("scenarios", [])
+        expected = [name for name in requested if name in declared]
+        not_offered = [name for name in requested if name not in declared]
+        if not_offered:
+            print(f"[{lang}] not in this language's smoke: {', '.join(not_offered)}")
         try:
-            for step in cfg[lang]["steps"]:
-                run_step(lang, step, cwd)
-            print(f"[{lang}] OK")
-        except subprocess.CalledProcessError as exc:
+            output = "".join(run_step(lang, step, cwd) for step in cfg[lang]["steps"])
+        except StepFailed as exc:
             print(f"[{lang}] FAILED: {exc}", file=sys.stderr)
             failures.append(lang)
+            continue
+        missing = missing_scenarios(output, expected)
+        if missing:
+            print(f"[{lang}] FAILED: requested scenario(s) did not report OK: {', '.join(missing)}",
+                  file=sys.stderr)
+            failures.append(lang)
+            continue
+        ran = f" (scenarios: {', '.join(expected)})" if expected else ""
+        print(f"[{lang}] OK{ran}")
 
     if failures:
         print(f"\nsmoke failures: {', '.join(failures)}", file=sys.stderr)
