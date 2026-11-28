@@ -687,6 +687,25 @@ Label each test as one or the other in its name or docstring.
 
 **Round 10: no findings.** The SDK review loop is closed.
 
+### Backend implementation review log (Astra, gpt-6.2-astra high)
+
+Independent review first: no must-fix in `src/`. Five test and readability
+findings were fixed (`c468682d`): the shared `started_dependencies` fixture,
+one helper module for the two new test files, one policy-list helper, an
+accurate form-reader error, and exact 401 descriptions.
+
+**Round 1, 2 findings: 1 accepted, 1 rejected.**
+- Accepted: a repeated `?external_id=` was compared by its last value only,
+  so `?external_id=A&external_id=B` with body `B` passed. Every value is now
+  compared.
+- Rejected: after a body validation error, the sibling `create_correlation_id`
+  still inserts and then deletes a row, so a failing insert would turn the 422
+  into a 500.
+  - That's how every upload route works today, multipart included.
+  - R3's "no correlation row left behind" holds.
+  - Making correlation creation wait for the body and the policies is a wider
+    change than this fix.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
