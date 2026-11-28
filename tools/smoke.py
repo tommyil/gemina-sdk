@@ -21,7 +21,8 @@ The file scenarios upload ``testdata/sample-invoice-1.png`` (the backend's
 versioned invoice sample); each smoke checks its SHA-256 before using it. A
 scenario that ran prints ``scenario <name>: OK``; a language whose output
 lacks that line for a requested scenario fails, so a run that skipped one is
-never reported green.
+never reported green. A requested scenario that no selected language offers
+stops the run before any step.
 
 Variables are forwarded into Docker steps by name only (``-e NAME``), so the
 API key never appears in a printed command.
@@ -117,6 +118,12 @@ def missing_scenarios(output: str, expected: list[str]) -> list[str]:
     return [name for name in expected if name not in ran]
 
 
+def unoffered_scenarios(requested: list[str], entries: list[dict]) -> list[str]:
+    """The requested scenarios that none of the given language entries list."""
+    offered = {name for entry in entries for name in entry.get("scenarios", [])}
+    return [name for name in requested if name not in offered]
+
+
 def load_config() -> dict:
     cfg = json.loads(CONFIG.read_text())
     known = set(SCENARIO_FLAGS.values())
@@ -138,11 +145,16 @@ def main() -> int:
 
     cfg = load_config()
     selected = args.lang or list(cfg)
+    unknown = [lang for lang in selected if lang not in cfg]
+    if unknown:
+        sys.exit(f"unknown language(s) {', '.join(map(repr, unknown))}; known: {', '.join(cfg)}")
     requested = requested_scenarios()
+    unoffered = unoffered_scenarios(requested, [cfg[lang] for lang in selected])
+    if unoffered:
+        sys.exit(f"requested scenario(s) {', '.join(unoffered)} not in the smoke of any selected "
+                 f"language ({', '.join(selected)}); nothing would run them")
     failures = []
     for lang in selected:
-        if lang not in cfg:
-            sys.exit(f"unknown language {lang!r}; known: {', '.join(cfg)}")
         cwd = REPO_ROOT / cfg[lang]["cwd"]
         declared = cfg[lang].get("scenarios", [])
         expected = [name for name in requested if name in declared]
