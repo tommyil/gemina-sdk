@@ -103,7 +103,11 @@ value?**
 - **Against:** it widens the API beyond its own spec and permanently hides
   this class of client bug. Every other client is held to one part per value.
 
-This plan does **not** include it unless the user asks.
+**Decided 2026-11-28: no.** The backend keeps one part per value. 0.17.1
+TypeScript and Python users upgrade to 0.17.2.
+
+The user also approved implementing Phase 1 and Phase 2, stopping before any
+push or release. Console batch F waits for this fix.
 
 ---
 
