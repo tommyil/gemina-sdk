@@ -180,7 +180,10 @@ uncommitted changes; leave it alone.
      single authenticated dependency:
      - takes the typed `WebDocumentUploadInDTO`;
      - checks the query id against the DTO's id;
-     - runs the policies with the DTO's id;
+     - runs the **same policies in the same order** with the DTO's id:
+       `CreditPolicy` first, then `ExternalIdUniquenessPolicy`, which also
+       produces the idempotent replay (`router.py:413, 497, 617`,
+       `policies/dependencies.py:60`);
      - returns the DTO to the handler.
 
      In Astra's probe on 0.110.3 this gave one error and kept the required
@@ -205,6 +208,9 @@ uncommitted changes; leave it alone.
      existing sanitized 422 envelope with no reflected input. No policy runs
      and no correlation row is left behind (R3);
    - malformed JSON gets the same 422 as today;
+   - **credit still applies:** valid credentials, valid camelCase JSON and a
+     zero balance give the existing 429 (`policies/credit.py:180`), and the
+     URL is never fetched;
    - empty input, a JSON array, and both kinds of `text/plain` body get a
      controlled 4xx with no policy run (R4);
    - `create_app().openapi()` still declares a required, resolvable
@@ -443,6 +449,12 @@ Label each test as one or the other in its name or docstring.
     a `partial` result (`documents/utils.py:897`). The Python and C#
     examples would then index null, and Java would call `values.get(...)`
     on null. Run each example against that mixed result.
+  - **Guard each displayed field too.** A header row can be populated with a
+    null field, for example a total with no recognised currency
+    (`invoice_headers_result.py:33, 40`), and then `values["currency"]["value"]`
+    raises. Type checkers can't catch it, because the entries are typed
+    `Any`. Test with a populated header row that has a null displayed field.
+    The console snippets' `totalAmount` gets the same check.
 
 ### 2f. Smoke runs
 
@@ -616,10 +628,17 @@ Ask before each step.
      `helpers.ts:548`). So an SDK example stopped mid-poll and rerun would
      upload the file again.
      - Batch G's plan must say how each example saves the accepted id
-       before it polls. Options: submit through the generated method and
-       then poll; or a small SDK addition (for example an `onSubmitted`
-       callback) shipped in a later SDK release, which batch G would then
-       wait for.
+       before it polls.
+     - Calling the generated submit method directly doesn't work for the
+       two-type bills guide in TypeScript or Python on 0.17.2: their
+       generated methods still join the types, so the request gets a 422
+       before there's an id to save (`document_api.py:997`,
+       `DocumentApi.ts:504`).
+     - So in those languages it needs a submit-only entry point or a
+       callback (for example `onSubmitted`) that uses the helper's
+       corrected encoding. That's an SDK addition in a later release, which
+       batch G would wait for. Alternatively, Phase 3 fixes the generated
+       methods.
      - Test: stop after the 202, rerun the same snippet, and check for a
        GET on the original correlation with no second POST.
    - **First, each fresh attempt reaches `tutorialComplete`** after the
@@ -763,6 +782,12 @@ rejected.**
 - three Phase 3 parity points (C# connection errors, PHP `http_errors`, PHP
   empty `endUserId`). Phase 3 now needs its own plan and review loop, so
   further Phase 3 detail belongs there.
+
+**Round 7, 3 findings, all accepted:**
+- `CreditPolicy` is kept ahead of uniqueness, with a zero-balance 429 test;
+- the batch G option for saving the id is qualified for TypeScript and
+  Python, whose generated submit still joins the types;
+- each displayed README and snippet field is guarded against null.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
