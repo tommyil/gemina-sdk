@@ -555,6 +555,25 @@ Label each test as one or the other in its name or docstring.
   run on a dirty tree.
 - Prod-ready, then the Astra loop until clean.
 
+### Implementation review log (Astra, gpt-6.2-astra high)
+
+**Round 1, 10 findings: 9 accepted, 1 rejected.**
+- Accepted:
+  - Python: the file submit used the constructor's client, so a replaced
+    `documents.api_client` split the submit and the polls across two
+    accounts;
+  - Java: per-call settings applied in the injected client's `buildCall`,
+    and its file-part hook;
+  - TypeScript: a `FormData` from another realm was rejected;
+  - smoke: a requested scenario that no selected language supports passed
+    green;
+  - C#: lossless byte capture of the file part, a unique temp directory, and
+    `using System.Linq` in the README;
+  - Python and TypeScript: URL wire tests for both a supplied and a
+    generated id.
+- Rejected: a fixture-URL variable for the smoke runs. Staging can fetch the
+  canonical public sample, so the variable would be flexibility nobody needs.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
