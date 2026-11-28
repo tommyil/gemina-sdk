@@ -103,7 +103,8 @@ class _ListFormApiClient:
     conversion, headers, user agent, auth and URL from ``param_serialize``,
     the REST layer's timeout and pooled ``AsyncClient`` (reached through this
     view, never replaced), the response map and the exception types. The
-    view is stateless, so concurrent submits can share it.
+    view holds no state of its own; each submit wraps the client that
+    ``client.documents`` uses at that moment.
 
     Only the helper uses this view. Direct ``client.documents`` multipart
     calls keep the generated encoding until the generator itself is fixed.
@@ -270,7 +271,6 @@ class GeminaClient:
         self._subscriptions: Optional[Any] = None
         self._billing: Optional[Any] = None
         self._webhooks: Optional[Any] = None
-        self._file_submit_documents: Optional[Any] = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -366,17 +366,17 @@ class GeminaClient:
             self._webhooks = WebhooksApi(self.api_client)
         return self._webhooks
 
-    @property
     def _file_submit_api(self) -> Any:
         """The generated ``DocumentApi`` over ``_ListFormApiClient``, used
-        only for ``process_document``'s file submit."""
-        if self._file_submit_documents is None:
-            from gemina.generated.api.document_api import DocumentApi
+        only for ``process_document``'s file submit.
 
-            self._file_submit_documents = DocumentApi(
-                _ListFormApiClient(self.api_client)
-            )
-        return self._file_submit_documents
+        Built per call over ``self.documents.api_client``, not the
+        constructor's client, so a caller who replaced that client gets the
+        submit on the same host, auth and pool as the polls.
+        """
+        from gemina.generated.api.document_api import DocumentApi
+
+        return DocumentApi(_ListFormApiClient(self.documents.api_client))
 
     # -- stateful chat convenience -------------------------------------------
 
@@ -480,7 +480,7 @@ class GeminaClient:
                     dto
                 )
             else:
-                result = await self._file_submit_api.create_document_processing_request(
+                result = await self._file_submit_api().create_document_processing_request(
                     external_id=external_id,
                     extraction_types=extraction_types,
                     file=_coerce_file_source(source),
