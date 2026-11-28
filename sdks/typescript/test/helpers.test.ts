@@ -591,7 +591,7 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     expect(body.url).toBe('https://files.example.test/invoice.png');
   });
 
-  it('bare HEIC Blob reaches the wire as document.heic / image/heic', async () => {
+  it('guard: bare HEIC Blob reaches the wire as document.heic / image/heic', async () => {
     const part = await captureFilePartOnWire(new Blob([ftypBytes('heic')]));
     if (typeof File !== 'undefined') {
       expect(part.filename).toBe('document.heic');
@@ -604,7 +604,7 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     }
   });
 
-  it('a named, typed File keeps its own name and type on the wire', async () => {
+  it('guard: a named, typed File keeps its own name and type on the wire', async () => {
     if (typeof File === 'undefined') {
       return; // File cannot even be constructed on this runtime (Node 18)
     }
@@ -630,7 +630,7 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     expect(fileParts[0].value).toBe(Buffer.from(PNG_BYTES).toString('latin1'));
   });
 
-  it('an unrecognized bare Blob still reaches the wire (unchanged behavior)', async () => {
+  it('guard: an unrecognized bare Blob still reaches the wire (unchanged behavior)', async () => {
     const part = await captureFilePartOnWire(new Blob(['not any known format']));
     expect(part.filename).toBe('blob');
     expect(part.type).toBe('application/octet-stream');
