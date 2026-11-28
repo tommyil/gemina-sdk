@@ -212,6 +212,9 @@ uncommitted changes; leave it alone.
      zero balance give the existing 429 (`policies/credit.py:180`). The URL
      is never fetched, and the uniqueness lookup is never called
      (`uniqueness.py:31, 47, 102`), which proves the order;
+   - **credentials still differ by route (R5):** on `/requests/user/web`,
+     valid camelCase JSON with a valid raw API key and no user JWT gets the
+     existing 401 (`authorization/api.py:187`), and neither policy is called;
    - empty input, a JSON array, and both kinds of `text/plain` body get a
      controlled 4xx with no policy run (R4);
    - `create_app().openapi()` still declares a required, resolvable
@@ -333,7 +336,11 @@ Label each test as one or the other in its name or docstring.
     undersized file, `documents/utils.py:255`): raises
     `GeminaProcessingError` with the result, as today (`helpers.py:605`);
   - a `500` failed-result body, with exactly one submit;
-  - the standard wire assertions, plus host, API key and SDK user agent.
+  - the standard wire assertions, plus host, API key and SDK user agent;
+  - **local validation still runs:** `thinking="false"` (a string, as the
+    raw-HTTP tutorial builds it, `tutorialExamples.ts:19`) raises Pydantic's
+    `ValidationError` with **zero** requests at the transport, as it does
+    today. A bypassed `@validate_call` would turn it into a paid submit.
 - **Filename:** check what a raw-bytes source gets.
   `_name_anonymous_bytes` sniffs an extension. Also check whether the public
   signature accepts `(filename, bytes)` (today it raises `TypeError`). If it
@@ -456,6 +463,10 @@ Label each test as one or the other in its name or docstring.
     raises. Type checkers can't catch it, because the entries are typed
     `Any`. Test with a populated header row that has a null displayed field.
     The console snippets' `totalAmount` gets the same check.
+  - **Fixture order:** in the populated-header fixture, put
+    `invoice_line_items` first and `invoice_headers` second (an order the
+    backend allows). Give the header a known total and assert each example
+    displays it, so picking the wrong row can't pass by printing nothing.
 
 ### 2f. Smoke runs
 
@@ -602,6 +613,11 @@ Ask before each step.
      `getExtractions()[0]->getValues()` before its `?? 'n/a'` fallback, so a
      valid `empty` result ends it with a PHP error. Pick `invoice_headers` by
      type, handle no match, and run the snippet against an empty result.
+   - The TypeScript snippet, the first one the panel shows
+     (`SdkQuickstartPanel.tsx:18`), submits `https://example.com/invoice.pdf`,
+     which returns 404 (`sdkQuickstart.ts:40`). Once URL uploads work, a
+     copied snippet would fail on the download. Use the versioned public
+     invoice sample from 2f, and run the exact copied snippet once.
    - `public/docs/README_sdk_*.md` are synced copies of the READMEs, and the
      sync is manual. Run `tools/sync_console_docs.sh` from the tagged SDK
      checkout, and include the refreshed copies in the console change.
@@ -805,6 +821,12 @@ rejected.**
 - batch G can save the id without a new release (zero-timeout resume),
   listed as an option;
 - the manual console README sync is a release step.
+
+**Round 9, 4 findings, all accepted:**
+- the console TypeScript snippet's 404 URL;
+- the `/requests/user/web` raw-key 401 guard;
+- Python's local `thinking="false"` validation guard;
+- the README fixture order with a known header total.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
