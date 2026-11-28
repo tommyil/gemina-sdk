@@ -24,11 +24,13 @@ uploads. No new API surface.
   422, because both were sent JSON-quoted (`"velox"`). Every form value is now
   a plain-text part, booleans included. `processDocument` and
   `documents().createDocumentProcessingRequest*` now send a correct form
-  through any `ApiClient` given to `GeminaClient(ApiClient)` or
+  through a plain generated `ApiClient` given to `GeminaClient(ApiClient)` or
   `documents().setApiClient(...)`, and keep that client's base URL,
-  `setCustomBaseUrl`, API key, default headers, cookies and OkHttp
-  interceptors. The other document file routes still need a
-  `GeminaApiClient` when called directly.
+  `setCustomBaseUrl`, API key, default headers, cookies, request tags, file
+  part and OkHttp interceptors. A `buildCall` override on such a client is
+  not kept (extend `GeminaApiClient` for that), and a client with its own
+  non-multipart form writer is sent as it builds it. The other document file
+  routes still need a `GeminaApiClient` when called directly.
 - URL uploads, every language: the API rejected them with "external_id is
   required", because it read only `external_id` while every SDK sends
   `externalId`. Fixed on the server, with no SDK change (gemina-api-v2

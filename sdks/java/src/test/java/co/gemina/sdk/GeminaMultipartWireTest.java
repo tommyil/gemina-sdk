@@ -35,6 +35,7 @@ import co.gemina.sdk.generated.ApiCallback;
 import co.gemina.sdk.generated.ApiClient;
 import co.gemina.sdk.generated.ApiException;
 import co.gemina.sdk.generated.Pair;
+import co.gemina.sdk.generated.ProgressRequestBody;
 import co.gemina.sdk.generated.api.DocumentApi;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 import co.gemina.sdk.generated.model.ModelType;
@@ -589,6 +590,144 @@ class GeminaMultipartWireTest {
             assertPlainText(types.get(1), "invoice_line_items");
             assertPlainText(form.single("model_type"), "velox");
             assertEquals(8, form.parts().size(), "unexpected extra parts");
+        }
+    }
+
+    /** A plain client whose file hook writes the parameters as bare tokens, which RFC 7578 allows. */
+    private static final class UnquotedFilePartPlainApiClient extends ApiClient {
+        @Override
+        protected void addPartToMultiPartBuilder(MultipartBody.Builder mpBuilder, String key, File file) {
+            Headers headers = Headers.of("Content-Disposition",
+                    "form-data; name=" + key + "; filename=" + file.getName());
+            mpBuilder.addPart(headers, RequestBody.create(file, MediaType.get("image/png")));
+        }
+    }
+
+    /** A plain client whose file hook writes no part at all. */
+    private static final class NoFilePartPlainApiClient extends ApiClient {
+        @Override
+        protected void addPartToMultiPartBuilder(MultipartBody.Builder mpBuilder, String key, File file) {
+        }
+    }
+
+    /** A plain client whose buildRequest tags the request; its interceptor turns the tag into a header. */
+    private static final class TenantTaggingPlainApiClient extends ApiClient {
+        TenantTaggingPlainApiClient() {
+            super(new OkHttpClient.Builder()
+                    .addInterceptor(chain -> {
+                        Object tag = chain.request().tag();
+                        return chain.proceed(tag instanceof String
+                                ? chain.request().newBuilder().header("X-Tenant", (String) tag).build()
+                                : chain.request());
+                    })
+                    .build());
+        }
+
+        @Override
+        public okhttp3.Request buildRequest(String baseUrl, String path, String method, List<Pair> queryParams,
+                List<Pair> collectionQueryParams, Object body, Map<String, String> headerParams,
+                Map<String, String> cookieParams, Map<String, Object> formParams, String[] authNames,
+                ApiCallback callback) throws ApiException {
+            return super.buildRequest(baseUrl, path, method, queryParams, collectionQueryParams, body,
+                    headerParams, cookieParams, formParams, authNames, callback)
+                    .newBuilder().tag("tenant-7").build();
+        }
+    }
+
+    /** A plain client whose own multipart writer returns a correct form inside a progress wrapper. */
+    private static final class DecoratedWriterPlainApiClient extends ApiClient {
+        private final GeminaApiClient writer = new GeminaApiClient();
+
+        @Override
+        public RequestBody buildRequestBodyMultipart(Map<String, Object> formParams) {
+            return new ProgressRequestBody(writer.buildRequestBodyMultipart(formParams),
+                    new ApiCallback<Object>() {
+                        @Override
+                        public void onFailure(ApiException e, int statusCode,
+                                Map<String, List<String>> responseHeaders) {
+                        }
+
+                        @Override
+                        public void onSuccess(Object result, int statusCode,
+                                Map<String, List<String>> responseHeaders) {
+                        }
+
+                        @Override
+                        public void onUploadProgress(long bytesWritten, long contentLength, boolean done) {
+                        }
+
+                        @Override
+                        public void onDownloadProgress(long bytesRead, long contentLength, boolean done) {
+                        }
+                    });
+        }
+    }
+
+    private static GeminaClient injected(ApiClient apiClient, CaptureServer server) {
+        apiClient.setBasePath(server.url());
+        apiClient.setApiKey("injected-key");
+        return new GeminaClient(apiClient);
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_fileHookWithUnquotedParametersIsKept() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = injected(new UnquotedFilePartPlainApiClient(), server);
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            assertSubmissionForm(server.requests().get(0), file);
+        }
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_fileHookWritingNoPart_failsBeforeSending() throws Exception {
+        try (CaptureServer server = CaptureServer.processing(
+                UUID.randomUUID(), CaptureServer.successResult(UUID.randomUUID()))) {
+            GeminaClient client = injected(new NoFilePartPlainApiClient(), server);
+
+            GeminaException exception = assertThrows(GeminaException.class,
+                    () -> client.processDocument(
+                            GeminaDocumentSource.fromFile(invoicePng()), TWO_TYPES, submissionOptions()));
+
+            assertTrue(exception.getMessage().contains("GeminaApiClient"), exception.getMessage());
+            assertTrue(server.requests().isEmpty(), "nothing may be sent without the file");
+        }
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_tagFromBuildRequestReachesItsInterceptor() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = injected(new TenantTaggingPlainApiClient(), server);
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(submitThenPoll(correlationId), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+            for (CaptureServer.Request request : requests) {
+                assertEquals("tenant-7", request.header("X-Tenant"), request.method + " " + request.path);
+            }
+        }
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_ownDecoratedMultipartWriterIsSentAsBuilt() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = injected(new DecoratedWriterPlainApiClient(), server);
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            assertSubmissionForm(server.requests().get(0), file);
         }
     }
 }

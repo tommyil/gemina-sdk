@@ -107,7 +107,9 @@ public class GeminaClient {
      * {@link GeminaApiClient} too if your client overrides {@code buildCall}:
      * the file submit has to rebuild a plain client's call to correct its
      * body, so a {@code buildCall} override (a per-call timeout, say) does
-     * not reach it.</p>
+     * not reach it. A client whose own {@code buildRequestBodyMultipart}
+     * returns something other than a {@code MultipartBody} owns the form
+     * encoding, and its file submit is sent as it built it.</p>
      */
     public GeminaClient(ApiClient apiClient) {
         if (apiClient == null) {

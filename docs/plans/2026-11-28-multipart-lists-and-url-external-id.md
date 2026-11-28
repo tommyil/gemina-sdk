@@ -414,10 +414,19 @@ Label each test as one or the other in its name or docstring.
     part still does, on FileTag uploads too.
   - **Any other client:** the body is rewritten, keeping the client's
     request (base URL or `setCustomBaseUrl`, API key, default headers and
-    cookies, callback tag) and the file part its own file hook wrote; the
-    text parts use that client's `parameterToString`. The call runs on the
-    client's OkHttp client, so its interceptors and client-level timeouts
-    apply.
+    cookies, every tag) via `newBuilder()`. The file part is taken byte for
+    byte from a form of the file alone, written by the client's own
+    `buildRequestBodyMultipart` and file hook, so no header parsing is
+    involved; the text parts use that client's `parameterToString`. The call
+    runs on the client's OkHttp client, so its interceptors and client-level
+    timeouts apply.
+  - **Not corrected, by design:** a client whose `buildRequestBodyMultipart`
+    returns something other than a `MultipartBody` (its own writer, or a
+    decorated body such as a progress wrapper) owns the form encoding, so
+    its call is sent as built, as before this fix. Its parts can't be read
+    to correct them. A client whose file hook writes no part fails with
+    `GeminaException` before sending, instead of uploading a form with no
+    document.
   - **The limit:** for a plain client this has to be a new call. An OkHttp
     request's body can only be replaced by building a new request, and a
     plain client writes the body inside `buildRequest`, with no earlier

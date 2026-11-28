@@ -199,10 +199,10 @@ Aggregate across documents — sums, averages, counts, grouped how you like:
 ```java
 RetrievalAggregateOutDTO totals = client.retrieval().retrievalAggregate(
         new RetrievalAggregateInDTO()
-                .metrics(Collections.singletonList(new AggregateMetricDTO()
+                .metrics(Arrays.asList(new AggregateMetricDTO()
                         .op(AggregateMetricDTO.OpEnum.SUM)
                         .field(AggregateMetricDTO.FieldEnum.TOTAL_AMOUNT)))
-                .groupBy(Collections.singletonList(RetrievalAggregateInDTO.GroupByEnum.VENDOR_NAME)));
+                .groupBy(Arrays.asList(RetrievalAggregateInDTO.GroupByEnum.VENDOR_NAME)));
 
 for (AggregateRowDTO row : totals.getRows()) {
     System.out.println(row.getGroup() + " -> " + row.getValues());
