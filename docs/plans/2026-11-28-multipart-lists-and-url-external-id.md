@@ -623,6 +623,23 @@ Label each test as one or the other in its name or docstring.
     replace with `GeminaApiClient`.
   - Each further workaround for that path has opened a new edge (rounds 1-3).
 
+**Round 4, 5 findings: 3 accepted, 2 rejected.**
+- Accepted:
+  - TypeScript splits the types the operation actually appended, so an
+    injected `DocumentApi` that changes them keeps control;
+  - the smoke harness names an invalid flag without echoing its value;
+  - a Java test that passes on the baseline is labelled a guard.
+- Rejected:
+  - a Python `DocumentApi` subclass that stores state on `self` during the
+    submit, which round 2's per-call copy doesn't carry back;
+  - a Java plain `ApiClient` whose `buildRequest` injects its own form
+    fields.
+
+  Both are custom subclasses of generated classes that change the operation
+  itself. Neither is a documented extension point. Carrying either through
+  needs the shared-serializer change 2b rules out, or more decoding of the
+  plain-client path the docs already steer callers away from.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that

@@ -157,8 +157,8 @@ def main() -> int:
         sys.exit(f"unknown language(s) {', '.join(map(repr, unknown))}; known: {', '.join(cfg)}")
     invalid = invalid_scenario_flags()
     if invalid:
-        sys.exit(f"scenario flags take exactly 1 to enable (unset to disable): "
-                 f"{', '.join(f'{flag}={os.environ[flag]!r}' for flag in invalid)}")
+        # Name the flags, never their values: a mistyped value could be a secret.
+        sys.exit(f"scenario flags take exactly 1 to enable (unset to disable): {', '.join(invalid)}")
     requested = requested_scenarios()
     unoffered = unoffered_scenarios(requested, [cfg[lang] for lang in selected])
     if unoffered:

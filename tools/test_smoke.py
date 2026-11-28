@@ -166,6 +166,14 @@ class MainScenarioSelectionTest(unittest.TestCase):
         self.assertNotIn(code, (0, None))
         self.assertIn("GEMINA_SMOKE_TWO_TYPES", str(code))
 
+    def test_an_invalid_flag_value_is_never_printed(self) -> None:
+        """Regression: the error echoed the value, so a key pasted into a flag was printed."""
+        env = {**self.ENV, "GEMINA_SMOKE_MODEL_TYPE": "", "GEMINA_SMOKE_ADD_ON": FAKE_KEY}
+        code, ran = self.run_main([], env=env)
+        self.assertEqual(ran, [])
+        self.assertIn("GEMINA_SMOKE_ADD_ON", str(code))
+        self.assertNotIn(FAKE_KEY, str(code))
+
     def test_flags_set_to_0_or_false_run_no_paid_scenario(self) -> None:
         """Regression: 0 and false are rejected like any value other than 1, before any upload."""
         for value in ("0", "false"):

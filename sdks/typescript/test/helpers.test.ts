@@ -579,6 +579,24 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     ]);
   });
 
+  it('regression: an injected DocumentApi that changes the types sends its own types, one part each', async () => {
+    class OcrOnlyDocumentApi extends DocumentApi {
+      override createDocumentProcessingRequest(
+        params: Parameters<DocumentApi['createDocumentProcessingRequest']>[0],
+        initOverrides?: Parameters<DocumentApi['createDocumentProcessingRequest']>[1],
+      ) {
+        return super.createDocumentProcessingRequest(
+          { ...params, extractionTypes: ['ocr', 'invoice_headers'] },
+          initOverrides,
+        );
+      }
+    }
+    const request = await captureRequest(BLOB_SOURCE, ['invoice_line_items'], {}, (baseUrl) => ({
+      apis: { documents: new OcrOnlyDocumentApi(new Configuration({ basePath: baseUrl, apiKey: 'injected-key' })) },
+    }));
+    expect(valuesOf(parseMultipart(request), 'extraction_types')).toEqual(['ocr', 'invoice_headers']);
+  });
+
   async function captureUrlBody(options: ProcessDocumentOptions): Promise<Record<string, unknown>> {
     const request = await captureRequest(
       { url: 'https://files.example.test/invoice.png' },

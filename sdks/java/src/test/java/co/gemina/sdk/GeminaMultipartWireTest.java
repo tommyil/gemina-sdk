@@ -518,7 +518,7 @@ class GeminaMultipartWireTest {
     }
 
     @Test
-    void regression_injectedGeminaApiClient_perCallTimeoutSetInBuildCallAppliesToTheFileSubmit()
+    void guard_injectedGeminaApiClient_perCallTimeoutSetInBuildCallAppliesToTheFileSubmit()
             throws Exception {
         try (CaptureServer server = CaptureServer.start(request -> {
             try {
