@@ -116,5 +116,41 @@ class ScenarioTest(unittest.TestCase):
         self.assertTrue(all("scenarios" in entry for entry in cfg.values()))
 
 
+class MainScenarioSelectionTest(unittest.TestCase):
+    """main() with run_step stubbed: no Docker, no network."""
+
+    ENV = {"GEMINA_BASE_URL": "http://stub", "GEMINA_API_KEY": FAKE_KEY, "GEMINA_SMOKE_MODEL_TYPE": "1"}
+
+    def run_main(self, argv: list[str], step_output: str = "") -> tuple[int | str | None, list[str]]:
+        ran = []
+
+        def fake_run_step(lang, step, cwd):
+            ran.append(lang)
+            return step_output
+
+        with mock.patch.dict(os.environ, self.ENV, clear=True), \
+                mock.patch.object(sys, "argv", ["smoke.py", *argv]), \
+                mock.patch.object(smoke, "run_step", fake_run_step), \
+                redirect_stdout(io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            try:
+                code = smoke.main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, ran
+
+    def test_a_scenario_no_selected_language_offers_fails_before_any_step(self) -> None:
+        """Regression: model-type with --lang typescript ran the base smoke and reported green."""
+        code, ran = self.run_main(["--lang", "typescript"])
+        self.assertEqual(ran, [])
+        self.assertNotIn(code, (0, None))
+        self.assertIn("model-type", str(code))
+
+    def test_a_scenario_one_selected_language_offers_runs(self) -> None:
+        """Guard: model-type across all five languages runs (Java offers it)."""
+        code, ran = self.run_main([], step_output="scenario model-type: OK\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(ran, list(smoke.load_config()))
+
+
 if __name__ == "__main__":
     unittest.main()
