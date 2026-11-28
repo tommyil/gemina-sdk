@@ -674,7 +674,8 @@ describe('GeminaClient.processDocument — extraction_types request override', (
   /**
    * An injected DocumentApi that builds `body` the way the generated upload
    * does (one comma-joined extraction_types field), runs the helper's request
-   * override on it, and returns the body the override produced.
+   * override on it if one is passed (the generated operation makes it
+   * optional), and returns the body that would be sent.
    */
   async function bodyAfterOverride(
     body: unknown,
@@ -684,17 +685,21 @@ describe('GeminaClient.processDocument — extraction_types request override', (
     const documents = {
       async createDocumentProcessingRequest(
         params: { extractionTypes: string[] },
-        initOverrides: InitOverrideFunction,
+        initOverrides?: InitOverrideFunction,
       ) {
         (body as { append?: (name: string, value: string) => void }).append?.(
           'extraction_types',
           params.extractionTypes.join(','),
         );
-        const init = await initOverrides({
-          init: { method: 'POST', headers: {}, body },
-          context: { path: '/api/v1/documents/requests', method: 'POST', headers: {}, body },
-        });
-        overridden = init.body;
+        if (initOverrides === undefined) {
+          overridden = body;
+        } else {
+          const init = await initOverrides({
+            init: { method: 'POST', headers: {}, body },
+            context: { path: '/api/v1/documents/requests', method: 'POST', headers: {}, body },
+          });
+          overridden = init.body;
+        }
         return makeResult(ResponseStatus.Success);
       },
     } as unknown as DocumentApi;
@@ -710,7 +715,7 @@ describe('GeminaClient.processDocument — extraction_types request override', (
     expect(body.getAll('extraction_types')).toEqual(['invoice_headers', 'invoice_line_items']);
   });
 
-  it('regression: a FormData from another realm still uploads a single type', async () => {
+  it('guard: a FormData from another realm still uploads a single type', async () => {
     const body = new ForeignFormData();
     await bodyAfterOverride(body, ['invoice_headers']);
     expect(body.getAll('extraction_types')).toEqual(['invoice_headers']);

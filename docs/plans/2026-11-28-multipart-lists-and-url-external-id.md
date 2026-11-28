@@ -661,6 +661,14 @@ Label each test as one or the other in its name or docstring.
   custom-writer path rejected in rounds 3 and 4. The default client and
   `GeminaApiClient` return the call as built and run the hook once.
 
+**Round 7, 2 findings: 1 accepted, 1 rejected.**
+- Accepted: the TypeScript realm-test fake now treats `initOverrides` as
+  optional, as the generated operation does. The single-type case passes on
+  the baseline and is labelled a guard.
+- Rejected: a plain Java `ApiClient` whose writer wraps the body only when
+  `extraction_types` is present. Same plain-client, custom-writer path as
+  rounds 3, 4 and 6.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
