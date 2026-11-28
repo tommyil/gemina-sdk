@@ -9,7 +9,8 @@ import java.io.File;
  *
  * <pre>{@code
  * GeminaDocumentSource.fromFile(new File("invoice.pdf"));
- * GeminaDocumentSource.fromUrl("https://example.com/invoice.pdf");
+ * GeminaDocumentSource.fromUrl(
+ *         "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png");
  * }</pre>
  */
 public final class GeminaDocumentSource {

@@ -87,7 +87,7 @@ final class MultipartForm {
                 }
             }
             assertNotNull(disposition, "part without Content-Disposition:\n" + section);
-            parts.add(new Part(group(NAME, disposition), group(FILENAME, disposition), partType, body));
+            parts.add(new Part(formName(disposition), group(FILENAME, disposition), partType, body));
         }
         return new MultipartForm(parts);
     }
@@ -112,6 +112,11 @@ final class MultipartForm {
         List<Part> matching = named(name);
         assertEquals(1, matching.size(), "expected exactly one '" + name + "' part");
         return matching.get(0);
+    }
+
+    /** The {@code name} of a {@code Content-Disposition: form-data; name="..."} header value. */
+    static String formName(String disposition) {
+        return group(NAME, disposition);
     }
 
     private static String group(Pattern pattern, String value) {

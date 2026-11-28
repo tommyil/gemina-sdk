@@ -92,7 +92,7 @@ class ReadmeQuickstartTest {
     }
 
     private static final String LINE_ITEMS = extraction("invoice_line_items", "success",
-            "{\"lineItems\":[{\"description\":{\"value\":\"Hosting\"}}]}");
+            "{\"line_items\":[{\"description\":{\"value\":\"Hosting\"}}]}");
 
     /** The Quickstart's main against the capture server, returning what printInvoice printed. */
     private String runQuickstart(UUID correlationId, String resultJson) throws Exception {
