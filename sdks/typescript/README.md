@@ -37,22 +37,35 @@ const client = new GeminaClient(process.env.GEMINA_API_KEY!);
 const buf = await readFile("./invoice.png");
 const result = await client.processDocument(
   new Blob([buf], { type: "image/png" }),
-  ["invoice_headers"],
+  ["invoice_headers", "invoice_line_items"],
 );
 
-const values = result.data?.extractions?.[0]?.values;
-console.log("supplier:", values?.vendorName?.value);
-console.log("total:", values?.totalAmount?.value);
-console.log("date:", values?.invoiceDate?.value);
+// One entry per requested type, in no fixed order: pick each by its type.
+const extractions = result.data?.extractions ?? [];
+const header = extractions.find((e) => e.meta.extractionType === "invoice_headers");
+const lineItems = extractions.find((e) => e.meta.extractionType === "invoice_line_items");
+
+// `values` is null when a type found nothing (the result is then "partial"),
+// and any single field can be null, so guard each one.
+const fields = header?.values;
+console.log("supplier:", fields?.vendorName?.value ?? "not found");
+console.log("total:", fields?.totalAmount?.value ?? "not found", fields?.currency?.value ?? "");
+console.log("date:", fields?.invoiceDate?.value ?? "not found");
+// The line-item list is under `line_items` (snake_case, unlike the header fields).
+console.log("line items:", lineItems?.values?.line_items?.length ?? 0);
 ```
 
 Processing a document by URL works the same way — pass `{ url }` instead of a file:
 
 ```ts
+import { GeminaClient } from "@gemina/sdk";
+
+const client = new GeminaClient(process.env.GEMINA_API_KEY!);
 const result = await client.processDocument(
-  { url: "https://example.com/invoice.pdf" },
-  ["invoice_headers"],
+  { url: "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png" },
+  ["invoice_headers", "invoice_line_items"],
 );
+console.log("status:", result.status); // read result.data.extractions as above
 ```
 
 ## What you get back
@@ -60,7 +73,7 @@ const result = await client.processDocument(
 `processDocument` resolves to a `DocumentProcessingResultOutDTO`:
 
 - `status` — `"success" | "partial" | "empty" | "failed"`. `partial` and `empty` still resolve (they carry usable data/meta); `failed` throws a `GeminaProcessingError` instead.
-- `data.extractions` — one entry per requested extraction type. Each entry has `meta.extractionType`, its own `status`, and `values` — the extracted payload. For `invoice_headers`, `values` fields (e.g. `vendorName`, `invoiceNumber`, `invoiceDate`, `totalAmount`, `currency`) are each `{ value, coordinates, confidence }` or `null` when not found.
+- `data.extractions` — one entry per requested extraction type, in no fixed order (find the one you want by `meta.extractionType`). Each entry has `meta.extractionType`, its own `status`, and `values` — the extracted payload. For `invoice_headers`, `values` fields (e.g. `vendorName`, `invoiceNumber`, `invoiceDate`, `totalAmount`, `currency`) are each `{ value, coordinates, confidence }` or `null` when not found.
 - `meta.documentId` — the stored document's ID (use it with `client.documents`).
 - `meta.correlationId` — the async processing correlation ID.
 
