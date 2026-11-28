@@ -56,7 +56,7 @@ class GeminaFileTagContentTypeWireTest {
     }
 
     @Test
-    void facadeFileTagSendsTheImageTypeForHeicHeifAndAvif() throws Exception {
+    void guard_facadeFileTagSendsTheImageTypeForHeicHeifAndAvif() throws Exception {
         String[][] cases = {
                 {"photo.heic", "image/heic"},
                 {"photo.heif", "image/heif"},
@@ -81,7 +81,7 @@ class GeminaFileTagContentTypeWireTest {
     }
 
     @Test
-    void facadeFileTagSendsTheExternalIdInTheQueryString() throws Exception {
+    void guard_facadeFileTagSendsTheExternalIdInTheQueryString() throws Exception {
         try (CaptureServer server = unsupportedMediaType()) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
             File heic = image("photo.heic");
@@ -95,7 +95,7 @@ class GeminaFileTagContentTypeWireTest {
     }
 
     @Test
-    void facadeTemplateUploadSendsImageHeic() throws Exception {
+    void guard_facadeTemplateUploadSendsImageHeic() throws Exception {
         try (CaptureServer server = unsupportedMediaType()) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
             File heic = image("photo.heic");

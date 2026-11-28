@@ -278,11 +278,11 @@ async def test_regression_booleans_are_lowercase_text_including_false(client):
         _random=None,
     )
 
-    fields = dict(text_fields(multipart_parts(fake.submits[0])))
-    assert fields["thinking"] == "true"
-    assert fields["evaluation"] == "false"
-    assert fields["correction"] == "false"
-    assert fields["include_coordinates"] == "true"
+    fields = text_fields(multipart_parts(fake.submits[0]))
+    # Every value under each name, so a duplicate or extra part also fails.
+    for name, expected in (("thinking", "true"), ("evaluation", "false"),
+                           ("correction", "false"), ("include_coordinates", "true")):
+        assert [value for part, value in fields if part == name] == [expected], name
 
 
 async def test_file_submit_wire_scalars_file_host_auth_and_user_agent(client, tmp_path):

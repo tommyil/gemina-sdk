@@ -669,6 +669,11 @@ Label each test as one or the other in its name or docstring.
   `extraction_types` is present. Same plain-client, custom-writer path as
   rounds 3, 4 and 6.
 
+**Round 8, 3 findings, all accepted:**
+- the Python boolean wire test compares every value under each name;
+- the TypeScript README points to `result.status` for the document outcome;
+- three Java FileTag wire tests are labelled `guard_`.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that

@@ -45,8 +45,9 @@ const extractions = result.data?.extractions ?? [];
 const header = extractions.find((e) => e.meta.extractionType === "invoice_headers");
 const lineItems = extractions.find((e) => e.meta.extractionType === "invoice_line_items");
 
-// `values` is null when a type found nothing (the result is then "partial"),
-// and any single field can be null, so guard each one.
+// `result.status` is the document's outcome. Any extraction's `values` can be
+// null when that type found nothing, and any single field can be null, so
+// guard each one.
 const fields = header?.values;
 console.log("supplier:", fields?.vendorName?.value ?? "not found");
 console.log("total:", fields?.totalAmount?.value ?? "not found", fields?.currency?.value ?? "");
