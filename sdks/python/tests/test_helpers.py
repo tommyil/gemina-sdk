@@ -17,8 +17,8 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from dataclasses import dataclass
-from typing import List, Optional
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
 
 import httpx
 import pydantic
@@ -33,7 +33,11 @@ from gemina import (
     GeminaTimeoutError,
     UrlSource,
 )
-from gemina.generated.exceptions import ServiceException, UnprocessableEntityException
+from gemina.generated.exceptions import (
+    ApiException,
+    ServiceException,
+    UnprocessableEntityException,
+)
 from gemina.generated.models.document_data_out_dto import DocumentDataOutDTO
 from gemina.generated.models.document_processing_meta_out_dto import (
     DocumentProcessingMetaOutDTO,
@@ -70,10 +74,11 @@ def make_result(status, correlation_id=CORRELATION_ID, errors=None, data=None):
 
 @dataclass(frozen=True)
 class Reply:
-    """An explicit HTTP reply: a status code and a raw body."""
+    """An explicit HTTP reply: a status code, a raw body and extra headers."""
 
     status: int
     body: str
+    headers: Dict[str, str] = field(default_factory=dict)
 
 
 class FakeGeminaApi:
@@ -106,7 +111,7 @@ class FakeGeminaApi:
             return httpx.Response(
                 item.status,
                 content=item.body.encode(),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", **item.headers},
             )
         if ok_status is None:
             ok_status = 202 if item.status in _NON_TERMINAL else 200
@@ -197,6 +202,24 @@ class FakeClock:
 
     def monotonic(self):
         return self.now
+
+
+@pytest.fixture
+def raised_api_errors(monkeypatch) -> List[ApiException]:
+    """Every exception the generated response handler raises, in order, so a
+    test can check the helper re-raises that same instance."""
+    raised: List[ApiException] = []
+    from_response = ApiException.from_response.__func__
+
+    def spy(cls, **kwargs):
+        try:
+            return from_response(cls, **kwargs)
+        except ApiException as exc:
+            raised.append(exc)
+            raise
+
+    monkeypatch.setattr(ApiException, "from_response", classmethod(spy))
+    return raised
 
 
 @pytest.fixture
@@ -464,7 +487,9 @@ async def test_failed_result_served_as_500_on_submit_raises_processing_error(cli
     assert fake.polled == []
 
 
-async def test_field_error_422_raises_unprocessable_with_validation_error(client):
+async def test_field_error_422_raises_unprocessable_with_validation_error(
+    client, raised_api_errors
+):
     """Guard: FastAPI's field-error 422 stays the generated
     ``UnprocessableEntityException`` carrying ``HTTPValidationError``."""
     body = {
@@ -484,6 +509,7 @@ async def test_field_error_422_raises_unprocessable_with_validation_error(client
             b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
         )
 
+    assert excinfo.value is raised_api_errors[0]
     assert isinstance(excinfo.value.data, HTTPValidationError)
     assert excinfo.value.data.detail[0].loc[1].actual_instance == "extraction_types"
     assert len(fake.submits) == 1
@@ -953,8 +979,13 @@ async def test_transient_poll_errors_retried_then_success(client):
     assert recorder.waits == pytest.approx([2.0, 3.0, 4.5])
 
 
-async def test_three_consecutive_transient_errors_rethrow_last_unchanged(client):
-    blips = [Reply(503, json.dumps({"detail": f"blip {n}"})) for n in range(3)]
+async def test_three_consecutive_transient_errors_rethrow_last_unchanged(
+    client, raised_api_errors
+):
+    blips = [
+        Reply(503, json.dumps({"detail": f"blip {n}"}), {"X-Request-Id": f"req-{n}"})
+        for n in range(3)
+    ]
     fake = FakeGeminaApi(
         submit=make_result(ResponseStatus.IN_PROCESS),
         polls=list(blips),
@@ -970,9 +1001,12 @@ async def test_three_consecutive_transient_errors_rethrow_last_unchanged(client)
             _random=lambda: 0.5,
         )
 
-    # the last error, unchanged
+    # the last error the generated client raised, the same instance
+    assert len(raised_api_errors) == 3
+    assert excinfo.value is raised_api_errors[2]
     assert excinfo.value.status == 503
     assert excinfo.value.body == blips[2].body
+    assert excinfo.value.headers["X-Request-Id"] == "req-2"
     assert fake.polled == [POLL_URL] * 3
 
 
@@ -1004,9 +1038,9 @@ async def test_transient_failure_counter_resets_on_successful_poll(client):
     assert fake.polled == [POLL_URL] * 6
 
 
-async def test_submit_errors_are_not_retried(client):
+async def test_submit_errors_are_not_retried(client, raised_api_errors):
     body = json.dumps({"detail": "upstream down"})
-    fake = FakeGeminaApi(submit=Reply(503, body))
+    fake = FakeGeminaApi(submit=Reply(503, body, {"X-Request-Id": "req-submit"}))
     serve(client, fake)
 
     with pytest.raises(ServiceException) as excinfo:
@@ -1014,7 +1048,11 @@ async def test_submit_errors_are_not_retried(client):
             b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
         )
 
+    # the error the generated client raised, the same instance
+    (raised,) = raised_api_errors
+    assert excinfo.value is raised
     assert (excinfo.value.status, excinfo.value.body) == (503, body)
+    assert excinfo.value.headers["X-Request-Id"] == "req-submit"
     assert len(fake.submits) == 1  # single attempt, passed through
     assert fake.polled == []
 

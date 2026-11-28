@@ -83,12 +83,15 @@ Extractions come back in no fixed order, so pick each one by
 successful extraction next to one whose `values` is `None`, and any single
 field can be `None` too, which is why the example checks both.
 
-A path, or a file object opened in binary mode, sends its own filename. Raw
-`bytes` have none, so the SDK names them from their first bytes
-(`document.pdf`, `document.png`, and so on for JPEG, GIF, WebP, HEIC/HEIF and
-AVIF); anything else goes as `file` with type `application/octet-stream`, which
-the API refuses as an unsupported format. A `(filename, bytes)` pair is not accepted: to choose the
-name, pass a path or a file object.
+A path keeps its filename, and so does a binary stream whose `.name` is a
+non-empty string, such as `open("invoice.png", "rb")`; the SDK sends the last
+part of that name. Raw `bytes`, and any other stream (an `io.BytesIO`, or
+`os.fdopen(fd, "rb")`, whose `.name` is a number), have no filename, so the
+SDK names them from their first bytes (`document.pdf`, `document.png`, and so
+on for JPEG, GIF, WebP, HEIC/HEIF and AVIF). Anything else goes as `file` with
+type `application/octet-stream`, which the API refuses as an unsupported
+format. A `(filename, bytes)` pair is not accepted: to choose the name, pass a
+path or a file opened from one.
 
 To process a document that lives at a URL, wrap it in `UrlSource`:
 
