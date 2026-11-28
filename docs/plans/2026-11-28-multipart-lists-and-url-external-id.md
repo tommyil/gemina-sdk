@@ -405,11 +405,25 @@ Label each test as one or the other in its name or docstring.
   `createDocumentProcessingRequestCall`, which the generated sync,
   `WithHttpInfo` and async methods all build their call through.
 - The override calls the generated builder on `getApiClient()`, the group's
-  client at call time, and keeps that request: base URL or
-  `setCustomBaseUrl`, API key, default headers and cookies, callback tag.
-  It replaces only the body, written by `GeminaApiClient`'s static writer
-  with that client's `parameterToString` and file Content-Type guess. The
-  call runs on that client's OkHttp client, so its interceptors apply.
+  client at call time.
+  - **A `GeminaApiClient` (or subclass):** its writer is already correct,
+    so the call is returned exactly as the client finalized it, including
+    whatever its `buildCall` applied (a per-call timeout, say). Its writer
+    sends files through the inherited `addPartToMultiPartBuilder(..., File)`
+    hook, as it did before this fix, so a subclass that customizes the file
+    part still does, on FileTag uploads too.
+  - **Any other client:** the body is rewritten, keeping the client's
+    request (base URL or `setCustomBaseUrl`, API key, default headers and
+    cookies, callback tag) and the file part its own file hook wrote; the
+    text parts use that client's `parameterToString`. The call runs on the
+    client's OkHttp client, so its interceptors and client-level timeouts
+    apply.
+  - **The limit:** for a plain client this has to be a new call. An OkHttp
+    request's body can only be replaced by building a new request, and a
+    plain client writes the body inside `buildRequest`, with no earlier
+    public hook. So what a `buildCall` override does to the call it returns
+    is not kept. The fix is to extend `GeminaApiClient`, documented on the
+    override.
 - Why: no copy of the client's config is needed. Default headers and
   cookies have no public getters, so a copy could never be complete. The
   existing mocked `GeminaClientTest`s keep working unchanged.
