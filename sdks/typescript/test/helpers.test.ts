@@ -1,15 +1,19 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
+  Configuration,
+  DocumentApi,
   GeminaClient,
   GeminaError,
   GeminaProcessingError,
   GeminaTimeoutError,
   ResponseError,
   ResponseStatus,
-  type DocumentApi,
   type DocumentProcessingResultOutDTO,
+  type DocumentSource,
+  type GeminaClientOptions,
+  type ProcessDocumentOptions,
   type UploadExtractionTypeEnum,
   WebhooksApi,
 } from '../src/index';
@@ -399,23 +403,37 @@ describe.runIf(!HAS_FILE_GLOBAL)(
   },
 );
 
-describe('GeminaClient.processDocument — real multipart wire capture', () => {
+describe('GeminaClient.processDocument — real wire capture', () => {
   // No mocked DocumentApi here: the request travels through the generated
   // client, real FormData and real fetch into a local node:http server, and
-  // the assertion reads the raw multipart body — the level at which the
-  // "filename=blob, octet-stream" bug was originally observed.
-  interface CapturedPart {
-    filename: string | undefined;
-    type: string | undefined;
+  // the assertions read the raw body — the level at which both the
+  // "filename=blob, octet-stream" bug and the joined extraction_types bug
+  // were originally observed.
+  interface CapturedRequest {
+    headers: IncomingHttpHeaders;
+    raw: string;
   }
 
-  async function captureFilePartOnWire(source: Blob): Promise<CapturedPart> {
-    let raw = '';
+  interface MultipartPart {
+    name: string;
+    filename: string | undefined;
+    type: string | undefined;
+    value: string;
+  }
+
+  async function captureRequest(
+    source: DocumentSource,
+    extractionTypes: UploadExtractionTypeEnum[],
+    options: ProcessDocumentOptions = {},
+    clientOptions: (baseUrl: string) => GeminaClientOptions = () => ({}),
+  ): Promise<CapturedRequest> {
+    let captured: CapturedRequest | undefined;
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (chunk: Buffer) => chunks.push(chunk));
       req.on('end', () => {
-        raw = Buffer.concat(chunks).toString('latin1');
+        // latin1 maps every byte to one char, so binary file bytes survive.
+        captured = { headers: req.headers, raw: Buffer.concat(chunks).toString('latin1') };
         res.writeHead(200, { 'Content-Type': 'application/json' });
         // Terminal success -> processDocument returns without polling.
         res.end(
@@ -426,8 +444,9 @@ describe('GeminaClient.processDocument — real multipart wire capture', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
     try {
-      const client = new GeminaClient('test-api-key', `http://127.0.0.1:${port}`);
-      await client.processDocument(source, EXTRACTION_TYPES);
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const client = new GeminaClient('test-api-key', baseUrl, clientOptions(baseUrl));
+      await client.processDocument(source, extractionTypes, options);
     } finally {
       // Node 18's close() waits out idle keep-alive sockets (~5s) — it only
       // started closing them itself in Node 19 — which collides with the test
@@ -435,12 +454,142 @@ describe('GeminaClient.processDocument — real multipart wire capture', () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-    const match = raw.match(
-      /content-disposition:\s*form-data;\s*name="file"(?:;\s*filename="([^"]*)")?\r\n(?:content-type:\s*([^\r\n]+)\r\n)?/i,
-    );
-    expect(match, `file part not found in captured body:\n${raw}`).not.toBeNull();
-    return { filename: match?.[1], type: match?.[2] };
+    if (captured === undefined) {
+      throw new Error('no request reached the capture server');
+    }
+    return captured;
   }
+
+  /** Split a captured multipart/form-data body into its parts, in wire order. */
+  function parseMultipart(request: CapturedRequest): MultipartPart[] {
+    const contentType = request.headers['content-type'] ?? '';
+    const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+    if (boundary === null) {
+      throw new Error(`not a multipart request: content-type "${contentType}"`);
+    }
+    // Each part sits between two delimiters as "\r\n<headers>\r\n\r\n<value>\r\n";
+    // the first chunk is the (empty) preamble, the last is the closing "--\r\n".
+    return request.raw
+      .split(`--${boundary[1] ?? boundary[2]}`)
+      .slice(1, -1)
+      .map((chunk) => {
+        const headerEnd = chunk.indexOf('\r\n\r\n');
+        const head = chunk.slice(2, headerEnd);
+        const disposition =
+          /content-disposition:\s*form-data;\s*name="([^"]*)"(?:;\s*filename="([^"]*)")?/i.exec(head);
+        if (disposition === null) {
+          throw new Error(`part without a form-data disposition:\n${head}`);
+        }
+        return {
+          name: disposition[1],
+          filename: disposition[2],
+          type: /content-type:\s*([^\r\n]+)/i.exec(head)?.[1],
+          value: chunk.slice(headerEnd + 4, -2),
+        };
+      });
+  }
+
+  async function captureParts(
+    source: Blob,
+    extractionTypes: UploadExtractionTypeEnum[] = EXTRACTION_TYPES,
+    options: ProcessDocumentOptions = {},
+  ): Promise<MultipartPart[]> {
+    return parseMultipart(await captureRequest(source, extractionTypes, options));
+  }
+
+  async function captureFilePartOnWire(source: Blob): Promise<MultipartPart> {
+    const fileParts = (await captureParts(source)).filter((part) => part.name === 'file');
+    expect(fileParts).toHaveLength(1);
+    return fileParts[0];
+  }
+
+  /** The text value of every part with this name, in wire order. */
+  const valuesOf = (parts: MultipartPart[], name: string) =>
+    parts.filter((part) => part.name === name).map((part) => part.value);
+
+  it('regression: two extraction types go out as two bare extraction_types parts, one value each, in order', async () => {
+    const parts = await captureParts(BLOB_SOURCE, ['invoice_headers', 'invoice_line_items']);
+    expect(valuesOf(parts, 'extraction_types')).toEqual(['invoice_headers', 'invoice_line_items']);
+    // Bare name: no "extraction_types[]" or "extraction_types[0]" variants.
+    expect(parts.filter((part) => part.name.startsWith('extraction_types'))).toHaveLength(2);
+  });
+
+  it('guard: one extraction type goes out as exactly one extraction_types part', async () => {
+    const parts = await captureParts(BLOB_SOURCE, ['invoice_headers']);
+    expect(valuesOf(parts, 'extraction_types')).toEqual(['invoice_headers']);
+  });
+
+  it('guard: scalar options are plain text and booleans are true/false, including an explicit false', async () => {
+    const parts = await captureParts(BLOB_SOURCE, ['custom_template', 'invoice_headers'], {
+      externalId: 'ext-wire-1',
+      templateId: '3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
+      modelType: 'velox',
+      thinking: true,
+      evaluation: false,
+      endUserId: 'end-user-7',
+    });
+    expect(valuesOf(parts, 'external_id')).toEqual(['ext-wire-1']);
+    expect(valuesOf(parts, 'template_id')).toEqual(['3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f']);
+    expect(valuesOf(parts, 'model_type')).toEqual(['velox']);
+    expect(valuesOf(parts, 'thinking')).toEqual(['true']);
+    expect(valuesOf(parts, 'evaluation')).toEqual(['false']);
+    expect(valuesOf(parts, 'end_user_id')).toEqual(['end-user-7']);
+    for (const part of parts.filter((p) => p.name !== 'file')) {
+      expect(part.filename, `${part.name} must be a text part`).toBeUndefined();
+      expect(part.type, `${part.name} must be a text part`).toBeUndefined();
+    }
+  });
+
+  it('guard: options left out are not sent at all', async () => {
+    const parts = await captureParts(BLOB_SOURCE, ['invoice_headers']);
+    // external_id is always sent: the helper generates one when it's omitted.
+    expect(parts.map((part) => part.name).sort()).toEqual(
+      ['external_id', 'extraction_types', 'file'].sort(),
+    );
+  });
+
+  it('guard: the X-API-Key header and a configured middleware header reach the wire', async () => {
+    const request = await captureRequest(BLOB_SOURCE, ['invoice_headers', 'invoice_line_items'], {}, () => ({
+      middleware: [
+        {
+          pre: async (context) => ({
+            ...context,
+            init: {
+              ...context.init,
+              headers: { ...(context.init.headers as Record<string, string>), 'X-Trace-Id': 'trace-7' },
+            },
+          }),
+        },
+      ],
+    }));
+    expect(request.headers['x-api-key']).toBe('test-api-key');
+    expect(request.headers['x-trace-id']).toBe('trace-7');
+  });
+
+  it('regression: an injected DocumentApi also sends one extraction_types part per type, with its own auth', async () => {
+    const request = await captureRequest(BLOB_SOURCE, ['invoice_headers', 'invoice_line_items'], {}, (baseUrl) => ({
+      apis: { documents: new DocumentApi(new Configuration({ basePath: baseUrl, apiKey: 'injected-key' })) },
+    }));
+    expect(request.headers['x-api-key']).toBe('injected-key');
+    expect(valuesOf(parseMultipart(request), 'extraction_types')).toEqual([
+      'invoice_headers',
+      'invoice_line_items',
+    ]);
+  });
+
+  it('guard: a URL submit sends externalId in its JSON body', async () => {
+    const request = await captureRequest({ url: 'https://files.example.test/invoice.png' }, [
+      'invoice_headers',
+      'invoice_line_items',
+    ]);
+    expect(request.headers['content-type']).toMatch(/^application\/json/);
+    const body = JSON.parse(request.raw) as Record<string, unknown>;
+    expect(typeof body.externalId).toBe('string');
+    expect(body.externalId).not.toBe('');
+    expect(body).not.toHaveProperty('external_id');
+    expect(body.extractionTypes).toEqual(['invoice_headers', 'invoice_line_items']);
+    expect(body.url).toBe('https://files.example.test/invoice.png');
+  });
 
   it('bare HEIC Blob reaches the wire as document.heic / image/heic', async () => {
     const part = await captureFilePartOnWire(new Blob([ftypBytes('heic')]));
@@ -464,6 +613,21 @@ describe('GeminaClient.processDocument — real multipart wire capture', () => {
     );
     expect(part.filename).toBe('invoice.png');
     expect(part.type).toBe('image/png');
+  });
+
+  it('guard: a named, typed File keeps its name, type and bytes in a two-type submit', async () => {
+    if (typeof File === 'undefined') {
+      return; // File cannot even be constructed on this runtime (Node 18)
+    }
+    const parts = await captureParts(
+      new File([PNG_BYTES], 'invoice.png', { type: 'image/png' }),
+      ['invoice_headers', 'invoice_line_items'],
+    );
+    const fileParts = parts.filter((part) => part.name === 'file');
+    expect(fileParts).toHaveLength(1);
+    expect(fileParts[0].filename).toBe('invoice.png');
+    expect(fileParts[0].type).toBe('image/png');
+    expect(fileParts[0].value).toBe(Buffer.from(PNG_BYTES).toString('latin1'));
   });
 
   it('an unrecognized bare Blob still reaches the wire (unchanged behavior)', async () => {
