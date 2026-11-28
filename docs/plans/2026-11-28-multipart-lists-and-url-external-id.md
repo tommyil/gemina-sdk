@@ -472,6 +472,12 @@ Label each test as one or the other in its name or docstring.
     versioned public invoice URL from 2f, the same one the smoke and the
     console panel use, and check that `grep -rn example.com sdks/*/README.md`
     prints nothing.
+  - **The Python URL block must run when pasted.** It defines
+    `async def from_url()` but never calls it (`python/README.md:60`), so a
+    copied block sends nothing. Add `import asyncio` and
+    `asyncio.run(from_url())`, then run the block against a recording client
+    and assert it sends one POST to `/api/v1/documents/requests/web` with the
+    sample URL.
   - **Fixture order:** in the populated-header fixture, put
     `invoice_line_items` first and `invoice_headers` second (an order the
     backend allows). Give the header a known total and assert each example
@@ -489,6 +495,12 @@ Label each test as one or the other in its name or docstring.
   the backend's limits instead: the backend's versioned invoice sample,
   checked against its recorded digest (`onboarding/catalog.py:59`). The URL
   smoke uses that sample's public URL.
+  - That sample is a PNG (`sample-invoice-1.png`), and the TypeScript smoke
+    builds its `Blob` as `application/pdf` (`typescript/smoke/smoke.mjs:41`).
+    The backend trusts a supported declared type (`media/resolve.py:70`), so
+    a swapped file alone would pass while recording the wrong type. Change
+    each smoke's declared type with the file, and assert the result's
+    `meta.contentType` is `image/png`.
 - **New opt-in scenarios**, paid, like the existing add-on one:
   - each language sends a two-type file;
   - each language sends a URL (needs Phase 1 on staging);
@@ -626,7 +638,11 @@ Ask before each step.
      (`SdkQuickstartPanel.tsx:18`), submits `https://example.com/invoice.pdf`,
      which returns 404 (`sdkQuickstart.ts:40`). Once URL uploads work, a
      copied snippet would fail on the download. Use the versioned public
-     invoice sample from 2f, and run the exact copied snippet once.
+     invoice sample from 2f, and run the exact copied snippet once. The
+     snippets target production (the SDK's default origin), so run that
+     check after the console release, with a production key. A key made in
+     the staging console sends a copied snippet to production unless you add
+     the staging base URL yourself.
      After the sync below, check that the five synced
      `public/docs/README_sdk_*.md` guides contain that URL and no
      `example.com` link.
@@ -843,6 +859,21 @@ rejected.**
 **Round 10, 1 finding, accepted:** the five SDK READMEs' URL examples
 (synced verbatim into the console's downloadable guides) still point at
 `example.com`; they now use the versioned sample URL.
+
+**Round 11, 3 findings:**
+- Accepted: the TypeScript smoke's declared MIME type must change with the
+  PNG fixture, and `meta.contentType` is asserted.
+- Accepted: the Python URL README block must call `asyncio.run(from_url())`
+  and is run once.
+- Accepted in part: running the copied console snippet as a check needs a
+  production key after release, because the snippets use the SDK's
+  production default.
+- Rejected in part: showing the console's own API origin in the snippets.
+  - Customers only use the production console, where the default is right.
+  - Only the internal staging console is affected, and it was like this
+    before this plan.
+  - The console change belongs on its own, not in a fix for multipart and
+    URL bugs.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
