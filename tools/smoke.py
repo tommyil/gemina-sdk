@@ -9,7 +9,9 @@ program, which calls ``GET /v1/retrieval/status`` against ``GEMINA_BASE_URL``
 with ``GEMINA_API_KEY`` and asserts a 200-shaped, typed response.
 
 Opt-in paid scenarios upload a document and spend credits, so they never run
-unless their flag is set (use a staging key with credits). A language runs the
+unless their flag is set to exactly ``1`` (use a staging key with credits). Leave
+a flag unset (or empty) to skip its scenario; any other value, ``0`` and
+``false`` included, is an error before any step runs. A language runs the
 scenarios its ``config/smoke.json`` entry lists under ``scenarios``:
 
     GEMINA_SMOKE_ADD_ON=1      add-on      upload, then add a second type to it
@@ -108,8 +110,13 @@ def run_step(lang: str, step: dict, cwd: Path) -> str:
 
 
 def requested_scenarios() -> list[str]:
-    """Scenario names whose opt-in flag is set, in ``SCENARIO_FLAGS`` order."""
-    return [name for flag, name in SCENARIO_FLAGS.items() if os.environ.get(flag)]
+    """Scenario names whose opt-in flag is exactly ``1``, in ``SCENARIO_FLAGS`` order."""
+    return [name for flag, name in SCENARIO_FLAGS.items() if os.environ.get(flag) == "1"]
+
+
+def invalid_scenario_flags() -> list[str]:
+    """Scenario flags set to a value other than ``1`` (``0`` and ``false`` included)."""
+    return [flag for flag in SCENARIO_FLAGS if os.environ.get(flag, "") not in ("", "1")]
 
 
 def missing_scenarios(output: str, expected: list[str]) -> list[str]:
@@ -148,6 +155,10 @@ def main() -> int:
     unknown = [lang for lang in selected if lang not in cfg]
     if unknown:
         sys.exit(f"unknown language(s) {', '.join(map(repr, unknown))}; known: {', '.join(cfg)}")
+    invalid = invalid_scenario_flags()
+    if invalid:
+        sys.exit(f"scenario flags take exactly 1 to enable (unset to disable): "
+                 f"{', '.join(f'{flag}={os.environ[flag]!r}' for flag in invalid)}")
     requested = requested_scenarios()
     unoffered = unoffered_scenarios(requested, [cfg[lang] for lang in selected])
     if unoffered:

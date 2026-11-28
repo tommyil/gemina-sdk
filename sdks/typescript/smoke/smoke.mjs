@@ -86,7 +86,7 @@ async function urlUploadScenario(client) {
 
 // Opt-in, paid scenarios: each UPLOADS a document and spends credits, so it
 // must never run against production by accident. Enable them explicitly
-// against a staging key that has credits (tools/smoke.py lists the flags).
+// against a staging key that has credits (set a flag to 1; tools/smoke.py lists them).
 const SCENARIOS = [
   ['GEMINA_SMOKE_ADD_ON', 'add-on', addOnScenario],
   ['GEMINA_SMOKE_TWO_TYPES', 'two-types', twoTypesScenario],
@@ -106,7 +106,7 @@ try {
   check(typeof history.count === 'number', 'chat history count is not a number');
 
   for (const [flag, name, scenario] of SCENARIOS) {
-    if (process.env[flag]) {
+    if (process.env[flag] === '1') {
       await scenario(client);
       console.log(`scenario ${name}: OK`);
     }
