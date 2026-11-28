@@ -730,4 +730,43 @@ class GeminaMultipartWireTest {
             assertSubmissionForm(server.requests().get(0), file);
         }
     }
+
+    /** The extraction_types part values a file submit sent. */
+    private static List<String> extractionTypeValues(CaptureServer.Request request) {
+        List<String> values = new ArrayList<String>();
+        for (MultipartForm.Part part : MultipartForm.parse(request).named("extraction_types")) {
+            assertEquals("text/plain", part.mediaType());
+            values.add(part.text());
+        }
+        return values;
+    }
+
+    private static final List<UploadExtractionTypeEnum> OCR_AND_NULL =
+            Arrays.asList(UploadExtractionTypeEnum.OCR, null);
+
+    @Test
+    void regression_injectedPlainApiClient_nullExtractionTypeIsSentAsAnEmptyPartNotDropped() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient(plainApiClient(server.url(), "injected-key"));
+
+            client.processDocument(GeminaDocumentSource.fromFile(invoicePng()), OCR_AND_NULL, submissionOptions());
+
+            assertEquals(Arrays.asList("ocr", ""), extractionTypeValues(server.requests().get(0)));
+        }
+    }
+
+    @Test
+    void guard_defaultClient_nullExtractionTypeIsSentAsAnEmptyPart() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            client.processDocument(GeminaDocumentSource.fromFile(invoicePng()), OCR_AND_NULL, submissionOptions());
+
+            assertEquals(Arrays.asList("ocr", ""), extractionTypeValues(server.requests().get(0)));
+        }
+    }
 }
