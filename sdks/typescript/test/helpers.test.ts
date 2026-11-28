@@ -710,7 +710,7 @@ describe('GeminaClient.processDocument — extraction_types request override', (
     expect(body.getAll('extraction_types')).toEqual(['invoice_headers']);
   });
 
-  it('guard: a body that is not FormData-like throws GeminaError', async () => {
+  it('regression: a body that is not FormData-like throws GeminaError', async () => {
     const promise = bodyAfterOverride({ extraction_types: 'invoice_headers' }, ['invoice_headers']);
     await expect(promise).rejects.toBeInstanceOf(GeminaError);
     await expect(promise).rejects.toThrow(/FormData/);
