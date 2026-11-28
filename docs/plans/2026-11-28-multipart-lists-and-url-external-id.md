@@ -463,6 +463,15 @@ Label each test as one or the other in its name or docstring.
     raises. Type checkers can't catch it, because the entries are typed
     `Any`. Test with a populated header row that has a null displayed field.
     The console snippets' `totalAmount` gets the same check.
+  - **URL examples use the real sample.** The TypeScript, Python, C# and
+    Java READMEs submit `https://example.com/invoice.pdf` and PHP submits
+    `https://example.com/invoices/2026-06.pdf`
+    (`typescript/README.md:53`, `python/README.md:66`,
+    `csharp/README.md:63`, `java/README.md:78`, `php/README.md:57`). Both
+    fail to download once URL uploads work. Replace them with the backend's
+    versioned public invoice URL from 2f, the same one the smoke and the
+    console panel use, and check that `grep -rn example.com sdks/*/README.md`
+    prints nothing.
   - **Fixture order:** in the populated-header fixture, put
     `invoice_line_items` first and `invoice_headers` second (an order the
     backend allows). Give the header a known total and assert each example
@@ -618,6 +627,9 @@ Ask before each step.
      which returns 404 (`sdkQuickstart.ts:40`). Once URL uploads work, a
      copied snippet would fail on the download. Use the versioned public
      invoice sample from 2f, and run the exact copied snippet once.
+     After the sync below, check that the five synced
+     `public/docs/README_sdk_*.md` guides contain that URL and no
+     `example.com` link.
    - `public/docs/README_sdk_*.md` are synced copies of the READMEs, and the
      sync is manual. Run `tools/sync_console_docs.sh` from the tagged SDK
      checkout, and include the refreshed copies in the console change.
@@ -827,6 +839,10 @@ rejected.**
 - the `/requests/user/web` raw-key 401 guard;
 - Python's local `thinking="false"` validation guard;
 - the README fixture order with a known header total.
+
+**Round 10, 1 finding, accepted:** the five SDK READMEs' URL examples
+(synced verbatim into the console's downloadable guides) still point at
+`example.com`; they now use the versioned sample URL.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
