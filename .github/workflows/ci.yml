@@ -25,6 +25,9 @@ jobs:
       # their builder produces.
       - run: python tools/check_test_vectors.py
       - run: python tools/build_webhook_typed_vectors.py --check
+      # The smoke harness's own tests (stdlib-only): variables go into Docker
+      # by name, so a key never reaches argv or the log.
+      - run: python -m unittest discover -s tools -p 'test_*.py'
 
   typescript:
     runs-on: ubuntu-latest

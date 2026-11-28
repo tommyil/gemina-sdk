@@ -43,10 +43,35 @@ null from polling, check that the frozen spec still declares 202.
 **Known generator defects contained in the hand-written layer** (do NOT try to
 fix these by editing generated code):
 
-- **Multipart list params** (`extraction_types`): the Java (okhttp-gson), PHP,
-  and C# (restsharp) generators serialize repeated form fields wrongly
-  (JSON-array-in-one-field or bracket notation) → live 422. Each helper builds
-  the file-submit multipart itself; typescript-fetch and python are correct.
+- **Multipart form fields** (`extraction_types` and scalar options): every
+  generator serializes them wrongly in some way, which the API rejects with a
+  422. typescript-fetch and python join the list into one comma-separated
+  value; C# (restsharp) sends CSV (sync) or a JSON list (async); Java
+  (okhttp-gson) JSON-encodes list items and scalars (`"velox"`); PHP uses
+  bracket names. Each helper contains it differently:
+  - **C# and PHP**: the helpers build the file multipart themselves, one bare
+    `extraction_types` part per value and scalars as plain text.
+  - **TypeScript**: `processDocument` keeps the generated
+    `createDocumentProcessingRequest` and rewrites its `FormData` through
+    `initOverrides`, one part per type.
+  - **Python**: `process_document` calls the generated operation through a
+    per-call view of the shared `ApiClient` (`_ListFormApiClient`,
+    `helpers.py`) whose `param_serialize` drops the `csv` format of list form
+    fields and writes booleans as `true`/`false`. HTTPX then sends one part
+    per value. Validation, auth, headers, timeout, the pooled client and the
+    response handling stay on the generated path.
+  - **Java**: `GeminaApiClient`'s writer sends every form value as its own
+    plain-text part, which fixes the helper and direct `client.documents()`
+    file calls on the default client. `GeminaClient.documents()` also
+    overrides the `/api/v1/documents/requests` call builder, so
+    `processDocument` and `createDocumentProcessingRequest*` are correct with
+    any injected `ApiClient`. With a plain generated `ApiClient`, the other
+    document file routes (`/requests/user`, `/uploads`, `/uploads/user`) still
+    send JSON-encoded values; inject a `GeminaApiClient` for those.
+
+  Direct generated multipart calls stay wrong in TypeScript, Python, C# and
+  PHP. Fixing the generated methods is a separate decision (Phase 3 of
+  `docs/plans/2026-11-28-multipart-lists-and-url-external-id.md`).
 - **C# nullable referenced enums**: `anyOf [$ref-to-enum, null]` generates a
   NON-nullable enum property (`PurgeReasonModel`); a null in the payload then
   silently nulls the whole deserialized object. Tried and failed: 3.0

@@ -54,7 +54,7 @@ python tools/fetch_spec.py --base-url https://api.gemina.co   # freeze a new spe
 python tools/generate.py                 # regenerate every SDK from specs/CURRENT
 python tools/generate.py --lang python   # just one
 python tools/generate.py --check         # CI mode: regen + assert zero diff
-python tools/smoke.py --lang typescript  # build + live smoke call per language
+python tools/smoke.py --lang typescript  # build + live smoke call per language (paid opt-in scenarios: see tools/smoke.py)
 ```
 
 Per-language builds run in Docker (or native toolchains in CI) — you don't need
