@@ -875,6 +875,8 @@ rejected.**
   - The console change belongs on its own, not in a fix for multipart and
     URL bugs.
 
+**Round 12: no findings.** The review loop is closed.
+
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
 - It's pre-existing.
