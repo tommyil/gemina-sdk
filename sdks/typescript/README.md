@@ -52,7 +52,7 @@ console.log("supplier:", fields?.vendorName?.value ?? "not found");
 console.log("total:", fields?.totalAmount?.value ?? "not found", fields?.currency?.value ?? "");
 console.log("date:", fields?.invoiceDate?.value ?? "not found");
 // The line-item list is under `line_items` (snake_case, unlike the header fields).
-console.log("line items:", lineItems?.values?.line_items?.length ?? 0);
+console.log("line items:", lineItems?.values?.line_items?.length ?? "unavailable");
 ```
 
 Processing a document by URL works the same way — pass `{ url }` instead of a file:

@@ -652,6 +652,15 @@ Label each test as one or the other in its name or docstring.
 - Python: the 503 tests check that the original exception is re-raised, and
   the README says which streams keep their filename.
 
+**Round 6, 3 findings: 2 accepted, 1 rejected.**
+- Accepted: the TypeScript README prints "unavailable", not 0, when the
+  line items are missing; the malformed-value test passes on the baseline
+  and is labelled a guard.
+- Rejected: a plain generated Java `ApiClient` with a file hook that has side
+  effects runs that hook twice per submit. It's the same plain-client,
+  custom-writer path rejected in rounds 3 and 4. The default client and
+  `GeminaApiClient` return the call as built and run the hook once.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that

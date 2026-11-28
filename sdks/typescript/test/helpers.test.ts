@@ -579,7 +579,7 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     ]);
   });
 
-  it('regression: a single malformed value is sent as one part, not split into paid extractions', async () => {
+  it('guard: a single malformed value is sent as one part, not split into paid extractions', async () => {
     const malformed = 'ocr,invoice_headers' as UploadExtractionTypeEnum;
     const request = await captureRequest(BLOB_SOURCE, [malformed], {});
     expect(valuesOf(parseMultipart(request), 'extraction_types')).toEqual(['ocr,invoice_headers']);
