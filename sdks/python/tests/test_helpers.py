@@ -724,6 +724,73 @@ async def test_regression_file_submit_follows_a_replaced_documents_client(client
     ]
 
 
+async def test_regression_instance_override_of_the_file_submit_is_called(client):
+    """Regression: an instance-level override of
+    ``client.documents.create_document_processing_request`` (a test mock,
+    say) was bypassed and the upload went on the wire."""
+    from unittest.mock import AsyncMock
+
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+    submit = AsyncMock(return_value=make_result(ResponseStatus.SUCCESS))
+    client.documents.create_document_processing_request = submit
+
+    result = await client.process_document(
+        PNG_BYTES,
+        [UploadExtractionTypeEnum.INVOICE_HEADERS],
+        external_id="inv-42",
+        _sleep=None,
+        _random=None,
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    submit.assert_awaited_once()
+    assert submit.await_args.kwargs["external_id"] == "inv-42"
+    assert submit.await_args.kwargs["extraction_types"] == [
+        UploadExtractionTypeEnum.INVOICE_HEADERS
+    ]
+    assert fake.submits == []
+
+
+async def test_regression_document_api_subclass_override_is_honoured(client):
+    """Regression: a ``DocumentApi`` subclass's file-submit override was
+    bypassed. Calling the generated method from the override still gets the
+    one-part-per-type encoding."""
+    from gemina.generated.api.document_api import DocumentApi
+
+    calls = []
+
+    class RecordingDocumentApi(DocumentApi):
+        async def create_document_processing_request(self, **kwargs):
+            calls.append(kwargs)
+            return await super().create_document_processing_request(**kwargs)
+
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+    client._documents = RecordingDocumentApi(client.api_client)
+
+    await client.process_document(
+        PNG_BYTES,
+        [
+            UploadExtractionTypeEnum.INVOICE_HEADERS,
+            UploadExtractionTypeEnum.INVOICE_LINE_ITEMS,
+        ],
+        _sleep=None,
+        _random=None,
+    )
+
+    assert len(calls) == 1
+    (submit,) = fake.submits
+    assert [
+        value
+        for name, value in text_fields(multipart_parts(submit))
+        if name == "extraction_types"
+    ] == ["invoice_headers", "invoice_line_items"]
+    # The configured operation keeps its own client; only the per-call copy
+    # carries the multipart view.
+    assert client.documents.api_client is client.api_client
+
+
 async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
     doc = tmp_path / "receipt.pdf"
     doc.write_bytes(b"%PDF-fake")
