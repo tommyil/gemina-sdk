@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -32,11 +33,13 @@ import com.google.gson.JsonParser;
 import co.gemina.sdk.generated.ApiCallback;
 import co.gemina.sdk.generated.ApiClient;
 import co.gemina.sdk.generated.ApiException;
+import co.gemina.sdk.generated.api.DocumentApi;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 import co.gemina.sdk.generated.model.ModelType;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 
+import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
 
 /**
@@ -146,6 +149,81 @@ class GeminaMultipartWireTest {
         return Arrays.asList(
                 "POST /api/v1/documents/requests",
                 "GET /api/v1/documents/results/" + correlationId);
+    }
+
+    /** Sorted form names, one per part (a repeated field appears once per part). */
+    private static List<String> sortedNames(List<String> names) {
+        List<String> sorted = new ArrayList<String>(names);
+        Collections.sort(sorted);
+        return sorted;
+    }
+
+    /**
+     * Regression (fails before the fix: the values were JSON-encoded), and the
+     * pin on {@link GeminaDocumentApi}'s hand-written field names: with all ten
+     * fields set, every option arrives under its own name with its value, and
+     * the names match what the generated request builder puts in the form, so
+     * a typo or a regenerated spec can't silently drop an option.
+     */
+    @Test
+    void regression_everyFileSubmitField_isSentUnderTheGeneratedBuildersName() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient(plainApiClient(server.url(), "injected-key"));
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES,
+                    ProcessDocumentOptions.builder()
+                            .externalId(EXTERNAL_ID)
+                            .endUserId("end-user-7")
+                            .modelType(ModelType.VELOX)
+                            .templateId(TEMPLATE_ID)
+                            .thinking(true)
+                            .correction(false)
+                            .evaluation(true)
+                            .includeCoordinates(false)
+                            .sleeper(millis -> { })
+                            .build());
+
+            MultipartForm form = MultipartForm.parse(server.requests().get(0));
+            Map<String, List<String>> sent = new TreeMap<String, List<String>>();
+            List<String> sentNames = new ArrayList<String>();
+            for (MultipartForm.Part part : form.parts()) {
+                sentNames.add(part.name);
+                if (!"file".equals(part.name)) {
+                    assertEquals("text/plain", part.mediaType(), "media type of part '" + part.name + "'");
+                    if (!sent.containsKey(part.name)) {
+                        sent.put(part.name, new ArrayList<String>());
+                    }
+                    sent.get(part.name).add(part.text());
+                }
+            }
+            Map<String, List<String>> expected = new TreeMap<String, List<String>>();
+            expected.put("correction", Collections.singletonList("false"));
+            expected.put("end_user_id", Collections.singletonList("end-user-7"));
+            expected.put("evaluation", Collections.singletonList("true"));
+            expected.put("external_id", Collections.singletonList(EXTERNAL_ID));
+            expected.put("extraction_types", Arrays.asList("invoice_headers", "invoice_line_items"));
+            expected.put("include_coordinates", Collections.singletonList("false"));
+            expected.put("model_type", Collections.singletonList("velox"));
+            expected.put("template_id", Collections.singletonList(TEMPLATE_ID.toString()));
+            expected.put("thinking", Collections.singletonList("true"));
+            assertEquals(expected, sent);
+            assertEquals(file.getName(), form.single("file").filename);
+
+            // The same call through the plain generated builder: its values are
+            // wrong, but its part names are the spec's.
+            okhttp3.Request generated = new DocumentApi(plainApiClient(server.url(), "injected-key"))
+                    .createDocumentProcessingRequestCall(EXTERNAL_ID, TWO_TYPES, file, false, "end-user-7",
+                            true, false, ModelType.VELOX, TEMPLATE_ID, true, null)
+                    .request();
+            List<String> generatedNames = new ArrayList<String>();
+            for (MultipartBody.Part part : ((MultipartBody) generated.body()).parts()) {
+                generatedNames.add(MultipartForm.formName(part.headers().get("Content-Disposition")));
+            }
+            assertEquals(sortedNames(generatedNames), sortedNames(sentNames));
+        }
     }
 
     @Test

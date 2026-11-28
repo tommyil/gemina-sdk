@@ -16,9 +16,9 @@ import com.sun.net.httpserver.HttpServer;
 
 /**
  * A local HTTP server that records every request it receives and answers
- * from a {@link Responder}. Built on the JDK's {@link HttpServer}, as
- * {@link GeminaFileTagContentTypeWireTest} is, so the tests see the bytes that
- * would go on the network without adding a dependency.
+ * from a {@link Responder}. Built on the JDK's {@link HttpServer}, so the
+ * tests see the bytes that would go on the network without adding a
+ * dependency.
  */
 final class CaptureServer implements AutoCloseable {
 
@@ -26,12 +26,15 @@ final class CaptureServer implements AutoCloseable {
     static final class Request {
         final String method;
         final String path;
+        /** The raw (still percent-encoded) query string, or null if there is none. */
+        final String query;
         final Map<String, List<String>> headers;
         final byte[] body;
 
-        Request(String method, String path, Map<String, List<String>> headers, byte[] body) {
+        Request(String method, String path, String query, Map<String, List<String>> headers, byte[] body) {
             this.method = method;
             this.path = path;
+            this.query = query;
             this.headers = headers;
             this.body = body;
         }
@@ -77,7 +80,7 @@ final class CaptureServer implements AutoCloseable {
             Map<String, List<String>> headers = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
             headers.putAll(exchange.getRequestHeaders());
             Request request = new Request(exchange.getRequestMethod(), exchange.getRequestURI().getPath(),
-                    headers, readAll(exchange.getRequestBody()));
+                    exchange.getRequestURI().getRawQuery(), headers, readAll(exchange.getRequestBody()));
             requests.add(request);
             Response response = responder.respond(request);
             byte[] body = response.json.getBytes(StandardCharsets.UTF_8);
