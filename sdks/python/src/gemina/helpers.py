@@ -9,6 +9,7 @@ return the typed terminal result).
 from __future__ import annotations
 
 import asyncio
+import copy
 import mimetypes
 import os
 import random
@@ -367,16 +368,21 @@ class GeminaClient:
         return self._webhooks
 
     def _file_submit_api(self) -> Any:
-        """The generated ``DocumentApi`` over ``_ListFormApiClient``, used
-        only for ``process_document``'s file submit.
+        """``client.documents`` as configured, but sending through
+        ``_ListFormApiClient``; used only for ``process_document``'s file
+        submit.
 
-        Built per call over ``self.documents.api_client``, not the
-        constructor's client, so a caller who replaced that client gets the
-        submit on the same host, auth and pool as the polls.
+        A shallow copy per call keeps whatever the caller configured: a
+        replaced ``api_client`` (so the submit uses the same host, auth and
+        pool as the polls), a ``DocumentApi`` subclass, or an instance-level
+        override of ``create_document_processing_request``, such as a test
+        mock. Only the copy's ``api_client`` changes; the generated
+        ``DocumentApi`` holds nothing else, and ``client.documents`` itself
+        is never modified.
         """
-        from gemina.generated.api.document_api import DocumentApi
-
-        return DocumentApi(_ListFormApiClient(self.documents.api_client))
+        documents = copy.copy(self.documents)
+        documents.api_client = _ListFormApiClient(self.documents.api_client)
+        return documents
 
     # -- stateful chat convenience -------------------------------------------
 
