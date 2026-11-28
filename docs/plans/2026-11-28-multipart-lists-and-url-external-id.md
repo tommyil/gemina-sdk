@@ -143,17 +143,30 @@ uncommitted changes; leave it alone.
      - an invalid id gets FastAPI's 422 before any policy runs;
      - a query `external_id` that differs from the body id gets the existing
        `UnprocessableError`; a matching one is fine.
-   - **Mechanism: one body binding.**
-     - A reader for the three JSON routes parses the body once, with
-       FastAPI's own JSON rule, using Starlette's cached body.
-     - It validates it through `WebDocumentUploadInDTO`, so the id follows
-       the DTO's own alias precedence: with both spellings present,
-       `externalId` wins.
-     - It hands the policies that validated id.
+   - **Mechanism: the handler keeps its one typed body; the policy reader
+     validates only the id.**
+     - The handler keeps `WebDocumentUploadInDTO` as its body parameter.
+       That body is what publishes the required `requestBody` reference in
+       OpenAPI for all three operations (`router.py:410, 494, 613`). A
+       reader that takes the body away from the handler would drop it from
+       the live schema, and `generate.py --check` wouldn't notice, because
+       it reads the frozen snapshot.
+     - FastAPI 0.110.3 parses the JSON before it resolves dependencies.
+       Malformed JSON, a `+json` type and a missing `Content-Type` are
+       handled exactly as today.
+     - The policy reader reads that already-parsed body and resolves the id
+       with the DTO's alias precedence (with both spellings, `externalId`
+       wins). It validates the id with the DTO field's own constraints, taken
+       from the DTO's field definition, not copied.
+     - An invalid id raises FastAPI's `RequestValidationError` with the
+       `("body", "externalId")` location. That way the existing sanitized
+       422 handler answers it (`create_app.py:1249`,
+       `request_validation.py:7`), with one error and no reflected input.
+       Neither policy nor the correlation dependency runs.
      - **Not** declaring the DTO in both a dependency and the handler. Astra
-       tried that on FastAPI 0.110.3: an invalid id gave two identical
-       validation errors, and the sibling correlation dependency still ran.
-       That dependency inserts a correlation row and deletes it later if
+       tried that on 0.110.3: an invalid id gave two identical validation
+       errors, and the sibling correlation dependency still ran. That
+       dependency inserts a correlation row and deletes it later if
        uncommitted (`correlation/utils.py:87, 97`).
      - Authentication still runs before the policies.
    - **Form and multipart routes:** precedence unchanged (form field, then
@@ -171,8 +184,12 @@ uncommitted changes; leave it alone.
      the body id;
    - a query id that differs from the body id gives the 422, and a matching
      one works;
-   - a non-string or over-long id gets exactly one field error (a 422).
-     Neither policy and no correlation dependency runs;
+   - a non-string or over-long id gets exactly one field error, in the
+     existing sanitized 422 envelope with no reflected input. Neither policy
+     and no correlation dependency runs;
+   - malformed JSON gets the same 422 as today;
+   - `create_app().openapi()` still declares a required, resolvable
+     `WebDocumentUploadInDTO` `requestBody` on all three operations;
    - a missing id still gives a 422;
    - multipart behaviour is unchanged.
    - **Idempotent replay.** Seed or wait for a completed original first:
@@ -392,6 +409,12 @@ Label each test as one or the other in its name or docstring.
   `docker run -e GEMINA_API_KEY=<value>` and prints the whole command (and a
   failed run prints it again). Forward variables by name (`-e GEMINA_API_KEY`)
   so values never reach the log.
+- **Fixture:** the checked-in `one-page.pdf` files are 669 bytes, and the
+  backend rejects anything under 1,024 bytes with a 422
+  (`documents/utils.py:247, 255`). The file smokes use a real invoice within
+  the backend's limits instead: the backend's versioned invoice sample,
+  checked against its recorded digest (`onboarding/catalog.py:59`). The URL
+  smoke uses that sample's public URL.
 - **New opt-in scenarios**, paid, like the existing add-on one:
   - each language sends a two-type file;
   - each language sends a URL (needs Phase 1 on staging);
@@ -429,9 +452,10 @@ sites, `DocumentApi.ts:504, 630, 2103, 2229`).
 
 A helper's own multipart code can be removed only when the generated path
 also matches everything else the helper does:
-- filename and MIME type for named and anonymous streams (C#'s generated
-  writer names a non-`FileStream` `no_file_name_provided` and sends no MIME
-  type, `Generated/Client/ApiClient.cs:378`);
+- filename and MIME type for named and anonymous streams. C#'s generated
+  writer names a non-`FileStream` `no_file_name_provided` and sends
+  `application/octet-stream` (`Generated/Client/ApiClient.cs:378`); that is
+  the baseline. Assert the resolved per-format MIME type;
 - failed-result mapping;
 - tolerant response parsing (`DocumentTransport.cs:152, 330`).
 
@@ -441,6 +465,11 @@ into one generation rule.
 
 - Run the Phase 3 acceptance tests with a plain generated Java
   `ApiClient`, since `GeminaApiClient` would otherwise mask the defect.
+- **C#:** `RequestOptions.FormParameters` is a `Dictionary<string, string>`
+  (`RequestOptions.cs:44`). A template that adds one entry per type would
+  throw on the second key. So this needs a repeat-capable collection and a
+  RestSharp writer that uses it (`ApiClient.cs:326`), while keeping the
+  public dictionary for existing callers.
 - Run both C# sync and async operations; they use different list
   serializers (`DocumentApi.cs:2379, 2518`).
 
@@ -475,6 +504,13 @@ Ask before each step.
 
      Fix all three, then compile or type-check them against the published
      packages.
+     - The Python snippet also needs `async def main() -> None`. Without the
+       annotation, mypy skips the body and would pass even with the old
+       enum.
+     - It must pick the extraction by type and handle missing data: the
+       helper returns `empty` and `partial` results, and `data`,
+       `extractions` and `values` are all optional.
+     - Run the checker on that exact snippet.
    - `public/docs/README_sdk_*.md` are synced copies of the READMEs.
    - Leave the console's own `@gemina/sdk` dependency (`^0.8.0`, resolved by
      `@gemina/elements` 0.16.1, which calls it at runtime for the
@@ -495,7 +531,12 @@ Ask before each step.
      replay compares only the file hash and the type set, so reusing one
      completed attempt across languages would hand back the first
      language's result even if a later example dropped its settings.
-   - Then replay that language's own attempt with the same id.
+   - Then replay that language's own attempt with the same id. The replay
+     must really send a **second POST** with the original key, id, bytes and
+     types, so it exercises duplicate detection. The ordinary example skips
+     the submit when it has a saved correlation, and reads an existing
+     FileTag result with a GET (`tutorialExamples.ts:65`). Keep that resume
+     behaviour for users; the test removes the saved state first.
      - Document processing: assert the original correlation comes back.
      - FileTag: a replay returns the saved result, which has no correlation
        field (`filetag/service.py:241`, `filetag/dtos.py:89`). Assert the
@@ -503,8 +544,12 @@ Ask before each step.
    - **A fresh attempt can succeed with dropped settings.** The service fills
      missing options from the account's defaults (`service.py:147`), and
      the first submit records whatever it resolved (`attempt_dal.py:406`).
-     So assert the explicit fields on the outgoing request, and check the
-     first result's extraction metadata against the guide preset.
+     So for document-processing guides, assert the explicit fields on the
+     outgoing request, and check the first result's extraction metadata
+     against the guide preset. FileTag guides have no preset
+     (`extractionSettings` is null, `journeys.py:69`): assert the outgoing
+     query `external_id`, and the returned `documentId` and
+     `documentExtractionId`.
    - **Don't reuse the raw-HTTP example's setup values as they are**
      (`tutorialExamples.ts:11`):
      - its base URL includes `/api/v1`, which the SDKs add themselves;
@@ -569,6 +614,16 @@ Ask before each step.
 - FileTag replay assertions;
 - README result selection by extraction type;
 - the console Python snippet.
+
+**Round 4, 8 findings, all accepted:**
+- the handler keeps its typed body, so the OpenAPI `requestBody` stays;
+- an invalid id becomes FastAPI's `RequestValidationError`, not a 500;
+- a smoke fixture of at least 1,024 bytes;
+- a replay that really sends a second POST;
+- the Python snippet's annotation and missing-data handling;
+- C#'s repeat-capable form collection for Phase 3;
+- the FileTag exception to the preset check;
+- C#'s `application/octet-stream` baseline.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
