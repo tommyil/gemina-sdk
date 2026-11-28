@@ -588,6 +588,15 @@ Label each test as one or the other in its name or docstring.
 - Rejected: a fixture-URL variable for the smoke runs. Staging can fetch the
   canonical public sample, so the variable would be flexibility nobody needs.
 
+**Round 2, 7 findings, all accepted:**
+- Python: building a fresh `DocumentApi` skipped a caller's override of
+  `create_document_processing_request`;
+- Java: an unquoted `name=file` dropped the file silently; a sync submit
+  cleared the request tag; a decorated multipart body was refused;
+- the README `Collections` import;
+- smoke flags: `0` or `false` enabled a paid scenario;
+- a TypeScript test was labelled guard but fails before the fix.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
