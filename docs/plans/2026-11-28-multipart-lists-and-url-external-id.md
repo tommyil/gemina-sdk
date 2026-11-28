@@ -626,7 +626,8 @@ Label each test as one or the other in its name or docstring.
 **Round 4, 5 findings: 3 accepted, 2 rejected.**
 - Accepted:
   - TypeScript splits the types the operation actually appended, so an
-    injected `DocumentApi` that changes them keeps control;
+    injected `DocumentApi` that changes them keeps control (reversed in round
+    5);
   - the smoke harness names an invalid flag without echoing its value;
   - a Java test that passes on the baseline is labelled a guard.
 - Rejected:
@@ -639,6 +640,17 @@ Label each test as one or the other in its name or docstring.
   itself. Neither is a documented extension point. Carrying either through
   needs the shared-serializer change 2b rules out, or more decoding of the
   plain-client path the docs already steer callers away from.
+
+**Round 5, 4 findings, all accepted:**
+- TypeScript: splitting the appended string turned one malformed value
+  (`"ocr,invoice_headers"` from JavaScript) into two paid extractions.
+  - The override uses the caller's list again, which reverses round 4's
+    TypeScript change.
+  - A `DocumentApi` subclass that rewrites the types is rejected, like the
+    matching Python and Java cases in round 4.
+- Java: a null list item was dropped silently on the plain-client path.
+- Python: the 503 tests check that the original exception is re-raised, and
+  the README says which streams keep their filename.
 
 ## Phase 3 (separate decision): fix the generated methods
 
