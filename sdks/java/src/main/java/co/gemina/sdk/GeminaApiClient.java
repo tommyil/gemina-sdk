@@ -34,10 +34,11 @@ import okhttp3.RequestBody;
  * <p>Used automatically by every {@link GeminaClient} constructor that builds
  * its own client. The file submit ({@link GeminaClient#processDocument}, or
  * {@code client.documents().createDocumentProcessingRequest}) sends a correct
- * form whatever {@link ApiClient} you inject (see {@link GeminaDocumentApi}).
- * Direct calls to the other multipart endpoints (the other
- * {@code client.documents()} file routes, {@code fileTag()}, template files)
- * are correct only through an instance of this class.</p>
+ * form whatever {@link ApiClient} you inject (see {@code GeminaDocumentApi}).
+ * The other {@code client.documents()} file routes ({@code /requests/user},
+ * {@code /uploads}, {@code /uploads/user}) send a correct form only through
+ * an instance of this class. FileTag and template uploads send just the file;
+ * they need this class only for the HEIC/HEIF/AVIF Content-Type.</p>
  */
 public class GeminaApiClient extends ApiClient {
 

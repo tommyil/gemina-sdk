@@ -33,7 +33,8 @@ import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
  *
  * <p>The fixtures are the ones the README has to survive: a partial result
  * whose header row has {@code values = null}, a header with a null displayed
- * field, and line items returned before the header.</p>
+ * field, and line items returned before the header. These are guard tests
+ * for the README example, not regressions of an SDK bug.</p>
  */
 class ReadmeQuickstartTest {
 

@@ -100,9 +100,10 @@ public class GeminaClient {
      * configured on it.
      *
      * <p>{@link #processDocument} sends a correct file form through any
-     * {@link ApiClient}. For direct calls to the other multipart endpoints,
-     * pass a {@link GeminaApiClient}: the plain generated one JSON-encodes
-     * their form values and the API rejects them.</p>
+     * {@link ApiClient}. For direct calls to the other document file routes
+     * ({@code /requests/user}, {@code /uploads}, {@code /uploads/user}), pass a
+     * {@link GeminaApiClient}: the plain generated one JSON-encodes their form
+     * values and the API rejects them with a 422.</p>
      */
     public GeminaClient(ApiClient apiClient) {
         if (apiClient == null) {

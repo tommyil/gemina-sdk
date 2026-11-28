@@ -417,9 +417,11 @@ Label each test as one or the other in its name or docstring.
   only auth is the `X-API-Key` header, which never reads it.
 - Scope: `processDocument` and direct
   `client.documents().createDocumentProcessingRequest*` calls are correct
-  with any `ApiClient`. The other three file routes (`/requests/user`,
-  `/uploads`, `/uploads/user`), `fileTag()` and template files are correct
-  only through a `GeminaApiClient`. The 2e `config/README.md` and changelog
+  with any `ApiClient`. The other three document file routes
+  (`/requests/user`, `/uploads`, `/uploads/user`) are correct only through
+  a `GeminaApiClient`. FileTag and template uploads send only the file, so
+  this bug never reached them; they need `GeminaApiClient` only for the
+  HEIC/HEIF/AVIF Content-Type. The 2e `config/README.md` and changelog
   wording should say exactly that.
 
 ### 2d. C# and PHP
