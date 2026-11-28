@@ -38,6 +38,9 @@ exponential backoff until processing finishes, and returns the final typed
 result — one call, no plumbing:
 
 ```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
 using Gemina.Sdk;
 using Gemina.Sdk.Model;
 using Newtonsoft.Json.Linq;
