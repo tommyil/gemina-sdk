@@ -86,8 +86,8 @@ field can be `None` too, which is why the example checks both.
 A path, or a file object opened in binary mode, sends its own filename. Raw
 `bytes` have none, so the SDK names them from their first bytes
 (`document.pdf`, `document.png`, and so on for JPEG, GIF, WebP, HEIC/HEIF and
-AVIF); anything else goes as `file` with no type, which the API refuses as an
-unsupported format. A `(filename, bytes)` pair is not accepted: to choose the
+AVIF); anything else goes as `file` with type `application/octet-stream`, which
+the API refuses as an unsupported format. A `(filename, bytes)` pair is not accepted: to choose the
 name, pass a path or a file object.
 
 To process a document that lives at a URL, wrap it in `UrlSource`:

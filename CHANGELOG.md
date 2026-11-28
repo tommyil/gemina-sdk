@@ -14,10 +14,12 @@ Pre-1.0: minor versions carry features and may change behaviour.
 File uploads with more than one extraction type, Java upload options, and URL
 uploads. No new API surface.
 
-- TypeScript and Python: a file upload with two or more extraction types no
-  longer fails with a 422. Each type is now sent as its own multipart part;
+- TypeScript and Python: a file upload through `processDocument` /
+  `process_document` with two or more extraction types no longer fails with a
+  422. Each type is now sent as its own multipart part;
   before, the types were joined into one comma-separated value. Python also
-  sends booleans as `true` / `false`.
+  sends booleans as `true` / `false`. Direct calls to the generated upload
+  methods still join the types.
 - Java: file uploads with a model type or a template id were rejected with a
   422, because both were sent JSON-quoted (`"velox"`). Every form value is now
   a plain-text part, booleans included. `processDocument` and

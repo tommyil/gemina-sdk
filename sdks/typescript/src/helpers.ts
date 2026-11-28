@@ -682,14 +682,6 @@ function finalizeTerminal(
 }
 
 /**
- * The API reports a terminally-failed document as an HTTP 500 whose body IS
- * a `DocumentProcessingResultOutDTO` with `status: "failed"` — so the
- * generated client throws `ResponseError` before terminal handling can see
- * it. If `error` is that specific shape, return the contract-mandated
- * `GeminaProcessingError` carrying the parsed result; otherwise return the
- * original error unchanged. Callers `throw` whatever comes back.
- */
-/**
  * The generated upload sends a list form field as ONE comma-joined part
  * (`extraction_types=ocr,invoice_headers`), but the API reads one
  * `extraction_types` part per value and rejects the joined string with a 422.
@@ -717,6 +709,14 @@ function sendExtractionTypesAsSeparateParts(
   };
 }
 
+/**
+ * The API reports a terminally-failed document as an HTTP 500 whose body IS
+ * a `DocumentProcessingResultOutDTO` with `status: "failed"` — so the
+ * generated client throws `ResponseError` before terminal handling can see
+ * it. If `error` is that specific shape, return the contract-mandated
+ * `GeminaProcessingError` carrying the parsed result; otherwise return the
+ * original error unchanged. Callers `throw` whatever comes back.
+ */
 async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown> {
   if (!(error instanceof ResponseError)) {
     return error;
