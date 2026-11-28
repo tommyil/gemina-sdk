@@ -172,9 +172,20 @@ uncommitted changes; leave it alone.
        validation error, and the sibling correlation dependency still runs.
        That dependency inserts a correlation row and deletes it later if
        uncommitted (`correlation/utils.py:87, 97`).
-   - Choose the structure that meets R1-R5, most likely the single typed
-     body in a dependency that the policy reader and the handler both use.
-     Record why in the code.
+     - Even with the DTO declared only once, reaching it through **both**
+       the handler and the policy dependency still gave two identical
+       `body.externalId` errors. FastAPI collects sub-dependency errors
+       before it checks its dependency cache (`dependencies/utils.py:590`).
+   - **Structure: one dependency path.** On each of the three JSON routes, a
+     single authenticated dependency:
+     - takes the typed `WebDocumentUploadInDTO`;
+     - checks the query id against the DTO's id;
+     - runs the policies with the DTO's id;
+     - returns the DTO to the handler.
+
+     In Astra's probe on 0.110.3 this gave one error and kept the required
+     OpenAPI body. The handler takes the DTO from that dependency only. The
+     route tests (R1-R5) confirm it in the real app.
    - **Form and multipart routes:** precedence unchanged (form field, then
      query). They keep `get_external_id_from_any`.
 3. **More tests:**
@@ -356,6 +367,14 @@ Label each test as one or the other in its name or docstring.
     documented fallback is chosen instead: assert the documented behaviour.)
   - **URL body:** serialized through Gson, not inspected as a DTO
     (`GeminaClientTest.java:252` checks the DTO today).
+- **The effective client.** `client.documents().setApiClient(...)` publicly
+  replaces the client for that API group (`DocumentApi.java:77`). Today the
+  submit and the polls both use the replacement. So the file submit chooses
+  its transport from `documents().getApiClient()` at call time, never from
+  the constructor argument. If the fallback is chosen instead, it applies to
+  that effective client.
+  - Test: replace the document client with one carrying a different key,
+    and check that both the submit and the polls use it.
 - The default facade hands its `GeminaApiClient` to the generated
   `DocumentApi` (`GeminaClient.java:157`). So the scalar fix also corrects
   direct `client.documents()` calls on all four file routes; a plain
@@ -419,6 +438,11 @@ Label each test as one or the other in its name or docstring.
     before reading `vendorName` or `totalAmount`. Never use
     `extractions[0]`: the backend orders results by creation time, then
     id, not by request order (`documents/utils.py:836, 849`).
+  - Also guard the selected row's `values`. A two-type invoice can return
+    successful line items and an empty header row with `values = null`, as
+    a `partial` result (`documents/utils.py:897`). The Python and C#
+    examples would then index null, and Java would call `values.get(...)`
+    on null. Run each example against that mixed result.
 
 ### 2f. Smoke runs
 
@@ -503,8 +527,28 @@ into one generation rule.
   characters. Fix that check, and add a multibyte parity test for both
   fields, before retiring the PHP helper.
 
+- **More parity points** that the helpers handle today and the generated
+  paths don't:
+  - **C# connection errors:** a refused connection reaches the caller as
+    RestSharp's original exception (`DocumentTransport.cs:308`). The
+    generated path copies the message into an `ApiResponse`, ignores
+    status 0, and can return null `Data` (`ApiClient.cs:406`,
+    `Configuration.cs:53`).
+  - **PHP with Guzzle `http_errors => false`:** a field-error 422 reaches
+    the caller as `ApiException` with its body and headers
+    (`GeminaClient.php:522`). The generated operation returns an
+    `HTTPValidationError` instead (`DocumentApi.php:1054`), and the facade
+    then throws a generic `GeminaException`.
+  - **PHP empty `endUserId`:** the helper sends it, and FastAPI binds it to
+    `None`. The generated check throws `InvalidArgumentException` before
+    sending (`DocumentApi.php:1250`).
+
+Phase 3 gets **its own plan and review loop** before any work. That plan
+starts from the conditions listed here and adds a parity suite covering
+everything each helper does today. Not required for batch G.
+
 Higher risk, since it means five template sets to maintain across generator
-upgrades. Not required for batch G.
+upgrades.
 
 ## Release and follow-ups
 
@@ -565,6 +609,19 @@ Ask before each step.
      replay compares only the file hash and the type set, so reusing one
      completed attempt across languages would hand back the first
      language's result even if a later example dropped its settings.
+   - **An interrupted first run must not upload again.** The current
+     raw-HTTP example saves the correlation id right after the 202, before
+     the first poll (`tutorialExamples.ts:106`). The SDK helpers keep that
+     id to themselves while they poll (`helpers.py:428`,
+     `helpers.ts:548`). So an SDK example stopped mid-poll and rerun would
+     upload the file again.
+     - Batch G's plan must say how each example saves the accepted id
+       before it polls. Options: submit through the generated method and
+       then poll; or a small SDK addition (for example an `onSubmitted`
+       callback) shipped in a later SDK release, which batch G would then
+       wait for.
+     - Test: stop after the 202, rerun the same snippet, and check for a
+       GET on the original correlation with no second POST.
    - **First, each fresh attempt reaches `tutorialComplete`** after the
      promised workflow. Matching metadata isn't enough: the backend needs
      every expected extraction successful or empty, at least one with real
@@ -696,6 +753,16 @@ rejected.**
   every upload route, multipart included, and not introduced here. It's a
   contrived input, and it belongs with the shared external-id validation,
   not with this alias fix.
+
+**Round 6, 7 findings (under the scope rule), all accepted:**
+- Phase 1's single dependency path (the handler-plus-dependency shape
+  duplicated the error);
+- Java uses `documents().getApiClient()` at call time;
+- README null `values` on a `partial` result;
+- batch G saves the accepted id before polling;
+- three Phase 3 parity points (C# connection errors, PHP `http_errors`, PHP
+  empty `endUserId`). Phase 3 now needs its own plan and review loop, so
+  further Phase 3 detail belongs there.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
