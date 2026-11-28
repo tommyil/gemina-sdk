@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import os
+import subprocess
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -48,16 +49,47 @@ class BuildStepCommandTest(unittest.TestCase):
             self.assertIn(flag, smoke.FORWARDED_ENV)
 
 
+class _FailingDocker:
+    """Stands in for the Docker client: records the argv it was given, prints
+    one line and exits 3. Covers both subprocess.run (the harness before the
+    fix) and subprocess.Popen (after), so docker is never actually invoked."""
+
+    def __init__(self) -> None:
+        self.argv: list[str] | None = None
+
+    def run(self, cmd, **kwargs):
+        self.argv = cmd
+        raise subprocess.CalledProcessError(3, cmd)
+
+    def popen(self, cmd, **kwargs):
+        self.argv = cmd
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stdout = iter(["smoke starting\n"])
+        process.returncode = 3
+        return process
+
+
 class RunStepTest(unittest.TestCase):
     def test_printed_command_and_failure_carry_no_key(self) -> None:
-        """Regression: a failed step used to print CalledProcessError, command and key included."""
-        step = {"cmd": [sys.executable, "-c", "print('scenario two-types: OK'); raise SystemExit(3)"]}
+        """Regression: a failed Docker step used to print -e GEMINA_API_KEY=<value>
+        in its command, and again in the CalledProcessError it raised."""
+        step = {"cmd": ["sh", "-c", "python smoke/smoke.py"], "docker_image": "python:3.12-slim"}
+        docker = _FailingDocker()
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"GEMINA_API_KEY": FAKE_KEY}), redirect_stdout(out):
-            with self.assertRaises(smoke.StepFailed) as caught:
-                smoke.run_step("python", step, smoke.REPO_ROOT)
+        with mock.patch.dict(os.environ, {"GEMINA_API_KEY": FAKE_KEY}), redirect_stdout(out), \
+                mock.patch.object(subprocess, "run", docker.run), \
+                mock.patch.object(subprocess, "Popen", docker.popen):
+            with self.assertRaises(Exception) as caught:
+                smoke.run_step("python", step, smoke.REPO_ROOT / "sdks" / "python")
+        printed = out.getvalue()
+        self.assertIn("docker run", printed)
+        self.assertNotIn(FAKE_KEY, printed)
+        # The key is still forwarded, by name.
+        self.assertIn(["-e", "GEMINA_API_KEY"], [docker.argv[i:i + 2] for i in range(len(docker.argv))])
+        self.assertNotIn(FAKE_KEY, str(caught.exception))
+        self.assertIsInstance(caught.exception, smoke.StepFailed)
         self.assertEqual(str(caught.exception), "step exited with status 3")
-        self.assertNotIn(FAKE_KEY, out.getvalue())
 
     def test_returns_the_step_output(self) -> None:
         step = {"cmd": [sys.executable, "-c", "print('scenario url-upload: OK')"]}
