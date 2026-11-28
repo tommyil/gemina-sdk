@@ -70,7 +70,8 @@ async function addOnScenario(client) {
 async function twoTypesScenario(client) {
   const types = ['invoice_headers', 'invoice_line_items'];
   console.log(`two-types: uploading the sample invoice (${types.join(', ')}) ...`);
-  const result = await client.processDocument(await loadSample(), types);
+  // A copy, so the check below always tests both requested types.
+  const result = await client.processDocument(await loadSample(), [...types]);
   console.log(`two-types: documentId=${result.meta?.documentId} status=${result.status}`);
   checkContentType(result);
   checkExtractionTypes(result, types);

@@ -674,6 +674,17 @@ Label each test as one or the other in its name or docstring.
 - the TypeScript README points to `result.status` for the document outcome;
 - three Java FileTag wire tests are labelled `guard_`.
 
+**Round 9, 2 findings: 1 accepted, 1 rejected.**
+- Accepted: the TypeScript two-type smoke passes a copy of the types, so its
+  check always covers both requested types.
+- Rejected: the PHP smoke's paid file scenarios can't find the shared PNG in
+  a standalone checkout of the Packagist mirror.
+  - The mirror is a read-only subtree split for Packagist; the smoke runs
+    from this repo through `tools/smoke.py`.
+  - The default smoke needs no fixture and still runs there.
+  - A second copy of the 392 KB fixture inside `sdks/php` would be
+    duplication for a path nobody uses.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
