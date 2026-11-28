@@ -1,0 +1,391 @@
+package co.gemina.sdk;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import co.gemina.sdk.generated.ApiCallback;
+import co.gemina.sdk.generated.ApiClient;
+import co.gemina.sdk.generated.ApiException;
+import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
+import co.gemina.sdk.generated.model.ModelType;
+import co.gemina.sdk.generated.model.ResponseStatus;
+import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
+
+import okhttp3.OkHttpClient;
+
+/**
+ * Wire tests for file and URL submits: each request is captured at a local
+ * server and its multipart parts (or JSON body) are checked one by one.
+ *
+ * <p>Regression tests failed before the fix: the generated part writer
+ * JSON-encoded {@code model_type}, {@code template_id} and the booleans (so
+ * the API got {@code "velox"} with the quote marks and answered 422), and a
+ * plain generated {@link ApiClient} passed to
+ * {@link GeminaClient#GeminaClient(ApiClient)} also sent the whole
+ * {@code extraction_types} list, JSON-encoded, once per item. Guard tests pass
+ * before and after.</p>
+ */
+class GeminaMultipartWireTest {
+
+    private static final List<UploadExtractionTypeEnum> TWO_TYPES = Arrays.asList(
+            UploadExtractionTypeEnum.INVOICE_HEADERS, UploadExtractionTypeEnum.INVOICE_LINE_ITEMS);
+    private static final UUID TEMPLATE_ID = UUID.fromString("7d3f0c2e-5b8a-4c1d-9e6f-2a4b6c8d0e1f");
+    private static final String EXTERNAL_ID = "invoice-42";
+    private static final byte[] PNG_BYTES = {
+            (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, (byte) 0xff
+    };
+    private static final String SAMPLE_URL =
+            "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png";
+
+    @TempDir
+    Path tempDir;
+
+    private File invoicePng() throws IOException {
+        File file = tempDir.resolve("invoice.png").toFile();
+        Files.write(file.toPath(), PNG_BYTES);
+        return file;
+    }
+
+    /** Every submission field set except evaluation, includeCoordinates and endUserId. */
+    private static ProcessDocumentOptions submissionOptions() {
+        return ProcessDocumentOptions.builder()
+                .externalId(EXTERNAL_ID)
+                .modelType(ModelType.VELOX)
+                .templateId(TEMPLATE_ID)
+                .thinking(true)
+                .correction(false)
+                .sleeper(millis -> { })
+                .build();
+    }
+
+    /** A plain generated client, configured the way an injecting caller would. */
+    private static ApiClient plainApiClient(String baseUrl, String apiKey) {
+        OkHttpClient http = new OkHttpClient.Builder()
+                .addInterceptor(chain -> chain.proceed(chain.request().newBuilder()
+                        .header("X-Interceptor", "seen")
+                        .build()))
+                .build();
+        ApiClient apiClient = new ApiClient(http);
+        apiClient.setBasePath(baseUrl);
+        apiClient.setApiKey(apiKey);
+        apiClient.addDefaultHeader("X-Default", "default-header");
+        apiClient.addDefaultCookie("session", "default-cookie");
+        return apiClient;
+    }
+
+    /**
+     * The test standard for a file submit made with {@link #submissionOptions()}
+     * and {@link #TWO_TYPES}: each part's name, value and media type.
+     */
+    private static void assertSubmissionForm(CaptureServer.Request request, File file) {
+        MultipartForm form = MultipartForm.parse(request);
+
+        List<MultipartForm.Part> types = form.named("extraction_types");
+        assertEquals(2, types.size(), "one bare extraction_types part per value");
+        assertPlainText(types.get(0), "invoice_headers");
+        assertPlainText(types.get(1), "invoice_line_items");
+
+        assertPlainText(form.single("external_id"), EXTERNAL_ID);
+        assertPlainText(form.single("model_type"), "velox");
+        assertPlainText(form.single("template_id"), TEMPLATE_ID.toString());
+        assertPlainText(form.single("thinking"), "true");
+        assertPlainText(form.single("correction"), "false");
+
+        for (String omitted : Arrays.asList("evaluation", "include_coordinates", "end_user_id")) {
+            assertTrue(form.named(omitted).isEmpty(), omitted + " was not set and must not be sent");
+        }
+
+        MultipartForm.Part filePart = form.single("file");
+        assertEquals(file.getName(), filePart.filename);
+        assertEquals("image/png", filePart.mediaType());
+        assertArrayEquals(PNG_BYTES, filePart.body);
+
+        assertEquals(8, form.parts().size(), "unexpected extra parts");
+    }
+
+    private static void assertPlainText(MultipartForm.Part part, String expected) {
+        assertEquals(expected, part.text(), "value of part '" + part.name + "'");
+        assertEquals("text/plain", part.mediaType(), "media type of part '" + part.name + "'");
+    }
+
+    private static List<String> paths(List<CaptureServer.Request> requests) {
+        List<String> paths = new ArrayList<String>();
+        for (CaptureServer.Request request : requests) {
+            paths.add(request.method + " " + request.path);
+        }
+        return paths;
+    }
+
+    private static List<String> submitThenPoll(UUID correlationId) {
+        return Arrays.asList(
+                "POST /api/v1/documents/requests",
+                "GET /api/v1/documents/results/" + correlationId);
+    }
+
+    @Test
+    void regression_defaultClient_sendsEachFormValueAsItsOwnPlainTextPart() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            File file = invoicePng();
+
+            DocumentProcessingResultOutDTO result = client.processDocument(
+                    GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            assertEquals(ResponseStatus.SUCCESS, result.getStatus());
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(submitThenPoll(correlationId), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+            assertEquals("test-api-key", requests.get(0).header("X-API-Key"));
+        }
+    }
+
+    @Test
+    void regression_defaultClient_directDocumentsUploadSendsPlainTextScalars() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            File file = invoicePng();
+
+            client.documents().uploadDocument(EXTERNAL_ID, TWO_TYPES, file,
+                    false, null, null, null, ModelType.VELOX, TEMPLATE_ID, true);
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(Collections.singletonList("POST /api/v1/documents/uploads"), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+        }
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_keepsItsConfigurationAndSendsTheCorrectForm() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient(plainApiClient(server.url(), "injected-key"));
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(submitThenPoll(correlationId), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+            for (CaptureServer.Request request : requests) {
+                String where = request.method + " " + request.path;
+                assertEquals("injected-key", request.header("X-API-Key"), where);
+                assertEquals("default-header", request.header("X-Default"), where);
+                assertEquals(Collections.singletonList("session=default-cookie"), request.headers("Cookie"), where);
+                assertEquals("seen", request.header("X-Interceptor"), where);
+            }
+        }
+    }
+
+    @Test
+    void regression_documentsCustomBaseUrl_receivesTheSubmitAndThePolls() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer clientLevel = CaptureServer.processing(
+                     correlationId, CaptureServer.successResult(correlationId));
+             CaptureServer documentLevel = CaptureServer.processing(
+                     correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient(plainApiClient(clientLevel.url(), "injected-key"));
+            client.documents().setCustomBaseUrl(documentLevel.url());
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            List<CaptureServer.Request> requests = documentLevel.requests();
+            assertEquals(submitThenPoll(correlationId), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+            assertEquals("injected-key", requests.get(0).header("X-API-Key"));
+            assertTrue(clientLevel.requests().isEmpty(),
+                    "the client-level server got " + paths(clientLevel.requests()));
+        }
+    }
+
+    @Test
+    void regression_replacedDocumentsApiClient_carriesTheSubmitAndThePolls() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            // The constructor builds a GeminaApiClient; the replacement is a
+            // plain generated client with another key.
+            GeminaClient client = new GeminaClient("constructor-key", server.url());
+            client.documents().setApiClient(plainApiClient(server.url(), "replacement-key"));
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(submitThenPoll(correlationId), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+            for (CaptureServer.Request request : requests) {
+                assertEquals("replacement-key", request.header("X-API-Key"), request.method + " " + request.path);
+                assertEquals("seen", request.header("X-Interceptor"), request.method + " " + request.path);
+            }
+        }
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_asyncSubmitSendsTheCorrectFormAndReportsUploadProgress()
+            throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient(plainApiClient(server.url(), "injected-key"));
+            File file = invoicePng();
+            CountDownLatch finished = new CountDownLatch(1);
+            AtomicReference<DocumentProcessingResultOutDTO> accepted =
+                    new AtomicReference<DocumentProcessingResultOutDTO>();
+            AtomicReference<ApiException> failure = new AtomicReference<ApiException>();
+            AtomicBoolean uploadDone = new AtomicBoolean();
+
+            client.documents().createDocumentProcessingRequestAsync(EXTERNAL_ID, TWO_TYPES, file,
+                    false, null, null, null, ModelType.VELOX, TEMPLATE_ID, true,
+                    new ApiCallback<DocumentProcessingResultOutDTO>() {
+                        @Override
+                        public void onFailure(ApiException e, int statusCode,
+                                Map<String, List<String>> responseHeaders) {
+                            failure.set(e);
+                            finished.countDown();
+                        }
+
+                        @Override
+                        public void onSuccess(DocumentProcessingResultOutDTO result, int statusCode,
+                                Map<String, List<String>> responseHeaders) {
+                            accepted.set(result);
+                            finished.countDown();
+                        }
+
+                        @Override
+                        public void onUploadProgress(long bytesWritten, long contentLength, boolean done) {
+                            if (done) {
+                                uploadDone.set(true);
+                            }
+                        }
+
+                        @Override
+                        public void onDownloadProgress(long bytesRead, long contentLength, boolean done) {
+                        }
+                    });
+
+            assertTrue(finished.await(10, TimeUnit.SECONDS), "the async submit never completed");
+            assertEquals(null, failure.get());
+            assertEquals(ResponseStatus.PENDING, accepted.get().getStatus());
+            assertTrue(uploadDone.get(), "upload progress never reported done");
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(Collections.singletonList("POST /api/v1/documents/requests"), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+            assertEquals("injected-key", requests.get(0).header("X-API-Key"));
+        }
+    }
+
+    @Test
+    void guard_urlSubmit_serializedJsonBodyCarriesExternalId() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            client.processDocument(GeminaDocumentSource.fromUrl(SAMPLE_URL), TWO_TYPES,
+                    submissionOptions());
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(Arrays.asList(
+                    "POST /api/v1/documents/requests/web",
+                    "GET /api/v1/documents/results/" + correlationId), paths(requests));
+            JsonObject body = JsonParser.parseString(requests.get(0).bodyText()).getAsJsonObject();
+            assertEquals(EXTERNAL_ID, body.get("externalId").getAsString());
+            assertFalse(body.has("external_id"), "the spec's key is externalId: " + body);
+            assertEquals(SAMPLE_URL, body.get("url").getAsString());
+            JsonArray types = body.getAsJsonArray("extractionTypes");
+            assertEquals(2, types.size());
+            assertEquals("invoice_headers", types.get(0).getAsString());
+            assertEquals("invoice_line_items", types.get(1).getAsString());
+            assertEquals("velox", body.get("modelType").getAsString());
+            assertFalse(body.get("correction").getAsBoolean());
+        }
+    }
+
+    @Test
+    void guard_urlSubmit_generatedExternalIdIsSerializedAsExternalId() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            client.processDocument(GeminaDocumentSource.fromUrl(SAMPLE_URL), TWO_TYPES,
+                    ProcessDocumentOptions.builder().sleeper(millis -> { }).build());
+
+            JsonObject body = JsonParser.parseString(server.requests().get(0).bodyText()).getAsJsonObject();
+            UUID.fromString(body.get("externalId").getAsString());
+            assertFalse(body.has("external_id"), "the spec's key is externalId: " + body);
+        }
+    }
+
+    @Test
+    void guard_injectedPlainApiClient_failedResultServedAs500OnFileSubmit_throwsProcessingExceptionOnce()
+            throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String failed = "{\"status\":\"failed\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"},"
+                + "\"errors\":[{\"message\":\"processing blew up\"}]}";
+        try (CaptureServer server = CaptureServer.start(
+                request -> new CaptureServer.Response(500, failed))) {
+            GeminaClient client = new GeminaClient(plainApiClient(server.url(), "injected-key"));
+
+            GeminaProcessingException exception = assertThrows(GeminaProcessingException.class,
+                    () -> client.processDocument(
+                            GeminaDocumentSource.fromFile(invoicePng()), TWO_TYPES, submissionOptions()));
+
+            assertEquals(ResponseStatus.FAILED, exception.getResult().getStatus());
+            assertEquals(correlationId, exception.getResult().getMeta().getCorrelationId());
+            assertEquals(Collections.singletonList("POST /api/v1/documents/requests"), paths(server.requests()));
+        }
+    }
+
+    @Test
+    void guard_injectedPlainApiClient_fieldError422OnFileSubmit_propagatesTheApiExceptionUnchanged()
+            throws Exception {
+        String fieldError = "{\"detail\":[{\"loc\":[\"body\",\"model_type\"],"
+                + "\"msg\":\"Input should be 'gemina'\",\"type\":\"enum\"}]}";
+        try (CaptureServer server = CaptureServer.start(
+                request -> new CaptureServer.Response(422, fieldError))) {
+            GeminaClient client = new GeminaClient(plainApiClient(server.url(), "injected-key"));
+
+            ApiException exception = assertThrows(ApiException.class,
+                    () -> client.processDocument(
+                            GeminaDocumentSource.fromFile(invoicePng()), TWO_TYPES, submissionOptions()));
+
+            assertSame(ApiException.class, exception.getClass());
+            assertEquals(422, exception.getCode());
+            assertEquals(fieldError, exception.getResponseBody());
+            assertEquals(Collections.singletonList("POST /api/v1/documents/requests"), paths(server.requests()));
+        }
+    }
+}
