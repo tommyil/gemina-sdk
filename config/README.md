@@ -65,7 +65,11 @@ fix these by editing generated code):
     file calls on the default client. `GeminaClient.documents()` also
     overrides the `/api/v1/documents/requests` call builder, so
     `processDocument` and `createDocumentProcessingRequest*` are correct with
-    any injected `ApiClient`. With a plain generated `ApiClient`, the other
+    an injected plain generated `ApiClient` too. A client whose own
+    `buildRequestBodyMultipart` returns something other than a
+    `MultipartBody` (a progress wrapper, say) owns its encoding and is sent as
+    it builds it, and a `buildCall` override on a plain client is not kept;
+    extend `GeminaApiClient` for either. With a plain generated `ApiClient`, the other
     document file routes (`/requests/user`, `/uploads`, `/uploads/user`) still
     send JSON-encoded values; inject a `GeminaApiClient` for those.
 

@@ -689,10 +689,10 @@ async def test_url_source_generates_external_id_when_omitted(client):
     assert uuid.UUID(hex=body["externalId"]).hex == body["externalId"]
 
 
-async def test_regression_file_submit_follows_a_replaced_documents_client(client):
-    """Regression: with ``client.documents.api_client`` replaced, the file
-    submit went to the constructor's host and key while the polls went to
-    the replacement, uploading the document to the wrong account."""
+async def test_guard_file_submit_follows_a_replaced_documents_client(client):
+    """Guard: with ``client.documents.api_client`` replaced, the file
+    submit and the polls both use the replacement. A file submit that kept
+    the constructor's client would upload the document to another account."""
     from gemina.generated.api_client import ApiClient
     from gemina.generated.configuration import Configuration
 
@@ -724,10 +724,10 @@ async def test_regression_file_submit_follows_a_replaced_documents_client(client
     ]
 
 
-async def test_regression_instance_override_of_the_file_submit_is_called(client):
-    """Regression: an instance-level override of
+async def test_guard_instance_override_of_the_file_submit_is_called(client):
+    """Guard: an instance-level override of
     ``client.documents.create_document_processing_request`` (a test mock,
-    say) was bypassed and the upload went on the wire."""
+    say) is called, and nothing goes on the wire."""
     from unittest.mock import AsyncMock
 
     fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))

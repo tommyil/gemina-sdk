@@ -31,8 +31,12 @@ import okhttp3.RequestBody;
  *
  * <p>Used automatically by every {@link GeminaClient} constructor that builds
  * its own client. The file submit ({@link GeminaClient#processDocument}, or
- * {@code client.documents().createDocumentProcessingRequest}) sends a correct
- * form whatever {@link ApiClient} you inject (see {@code GeminaDocumentApi}).
+ * {@code client.documents().createDocumentProcessingRequest}) also sends a
+ * correct form through an injected plain generated {@link ApiClient} (see
+ * {@code GeminaDocumentApi}). A client whose own
+ * {@code buildRequestBodyMultipart} returns something other than a
+ * {@code MultipartBody} owns its encoding and is sent as it builds it; extend
+ * this class instead.
  * The other {@code client.documents()} file routes ({@code /requests/user},
  * {@code /uploads}, {@code /uploads/user}) send a correct form only through
  * an instance of this class. FileTag and template uploads send just the file;

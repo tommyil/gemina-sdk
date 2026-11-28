@@ -606,6 +606,23 @@ Label each test as one or the other in its name or docstring.
 - smoke flags: `0` or `false` enabled a paid scenario;
 - a TypeScript test was labelled guard but fails before the fix.
 
+**Round 3, 4 findings: 2 accepted, 2 rejected.**
+- Accepted: the config guide and `GeminaApiClient` Javadoc no longer say
+  "any injected `ApiClient`"; two Python tests that pass on the baseline are
+  labelled guards.
+- Rejected: a Python spy built as `AsyncMock(wraps=<bound original>)` still
+  sends the joined list.
+  - Before this change it sent the joined list too, so it isn't a
+    regression.
+  - Reaching it means changing serialization on the shared `ApiClient` for
+    every caller, which 2b rules out.
+- Rejected: a hand-written Java multipart writer on a plain generated
+  `ApiClient` whose file part depends on another form field.
+  - The default client and `GeminaApiClient` don't go through this path.
+  - It needs a custom writer on a client the docs already tell callers to
+    replace with `GeminaApiClient`.
+  - Each further workaround for that path has opened a new edge (rounds 1-3).
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
