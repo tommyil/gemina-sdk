@@ -668,6 +668,60 @@ async def test_url_source_sends_json_with_external_id_to_web_endpoint(client):
         "modelType": None,
         "templateId": None,
     }
+    assert "external_id" not in json.loads(submit.content)
+
+
+async def test_url_source_generates_external_id_when_omitted(client):
+    """Guard: an omitted id goes out as a generated ``externalId``."""
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    await client.process_document(
+        UrlSource(SAMPLE_URL),
+        [UploadExtractionTypeEnum.INVOICE_HEADERS],
+        _sleep=None,
+        _random=None,
+    )
+
+    body = json.loads(fake.submits[0].content)
+    assert "external_id" not in body
+    assert isinstance(body["externalId"], str)
+    assert uuid.UUID(hex=body["externalId"]).hex == body["externalId"]
+
+
+async def test_regression_file_submit_follows_a_replaced_documents_client(client):
+    """Regression: with ``client.documents.api_client`` replaced, the file
+    submit went to the constructor's host and key while the polls went to
+    the replacement, uploading the document to the wrong account."""
+    from gemina.generated.api_client import ApiClient
+    from gemina.generated.configuration import Configuration
+
+    original = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, original)
+    replacement = ApiClient(
+        Configuration(host="http://doc.test", api_key={"APIKeyHeader": "key-b"})
+    )
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[make_result(ResponseStatus.SUCCESS)],
+    )
+    replacement.rest_client.pool_manager = httpx.AsyncClient(
+        transport=httpx.MockTransport(fake.handle)
+    )
+    client.documents.api_client = replacement
+
+    await client.process_document(
+        PNG_BYTES,
+        [UploadExtractionTypeEnum.INVOICE_HEADERS],
+        _sleep=Recorder().sleep,
+        _random=lambda: 0.5,
+    )
+
+    assert original.requests == []
+    assert [(r.method, str(r.url), r.headers["X-API-Key"]) for r in fake.requests] == [
+        ("POST", "http://doc.test/api/v1/documents/requests", "key-b"),
+        ("GET", f"http://doc.test/api/v1/documents/results/{CORRELATION_ID}", "key-b"),
+    ]
 
 
 async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
