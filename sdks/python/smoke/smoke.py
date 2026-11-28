@@ -61,10 +61,10 @@ async def main() -> int:
             # Opt-in, paid scenarios: each UPLOADS a document and spends
             # credits, so it must never run against production by accident.
             # Enable them explicitly against a staging key that has credits
-            # (tools/smoke.py lists the flags). They run inside the context
-            # manager so the client is still open.
+            # (set a flag to 1; tools/smoke.py lists them). They run inside
+            # the context manager so the client is still open.
             for flag, name, scenario in _SCENARIOS:
-                if os.environ.get(flag):
+                if os.environ.get(flag) == "1":
                     await scenario(client)
                     print(f"scenario {name}: OK")
     except SmokeFailure as exc:

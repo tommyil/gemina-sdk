@@ -103,6 +103,12 @@ class ScenarioTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GEMINA_SMOKE_URL_UPLOAD": "1", "GEMINA_SMOKE_ADD_ON": "1"}, clear=True):
             self.assertEqual(smoke.requested_scenarios(), ["add-on", "url-upload"])
 
+    def test_only_the_value_1_selects_a_scenario(self) -> None:
+        """Regression: any non-empty value, 0 and false included, used to enable a paid scenario."""
+        env = {"GEMINA_SMOKE_TWO_TYPES": "0", "GEMINA_SMOKE_ADD_ON": "false", "GEMINA_SMOKE_URL_UPLOAD": "1"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(smoke.requested_scenarios(), ["url-upload"])
+
     def test_a_requested_scenario_without_its_ok_line_is_missing(self) -> None:
         output = "two-types: uploading ...\nscenario two-types: OK\nurl-upload: submitting ...\n"
         self.assertEqual(smoke.missing_scenarios(output, ["two-types", "url-upload"]), ["url-upload"])
@@ -121,14 +127,15 @@ class MainScenarioSelectionTest(unittest.TestCase):
 
     ENV = {"GEMINA_BASE_URL": "http://stub", "GEMINA_API_KEY": FAKE_KEY, "GEMINA_SMOKE_MODEL_TYPE": "1"}
 
-    def run_main(self, argv: list[str], step_output: str = "") -> tuple[int | str | None, list[str]]:
+    def run_main(self, argv: list[str], step_output: str = "",
+                 env: dict[str, str] | None = None) -> tuple[int | str | None, list[str]]:
         ran = []
 
         def fake_run_step(lang, step, cwd):
             ran.append(lang)
             return step_output
 
-        with mock.patch.dict(os.environ, self.ENV, clear=True), \
+        with mock.patch.dict(os.environ, self.ENV if env is None else env, clear=True), \
                 mock.patch.object(sys, "argv", ["smoke.py", *argv]), \
                 mock.patch.object(smoke, "run_step", fake_run_step), \
                 redirect_stdout(io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
@@ -150,6 +157,23 @@ class MainScenarioSelectionTest(unittest.TestCase):
         code, ran = self.run_main([], step_output="scenario model-type: OK\n")
         self.assertEqual(code, 0)
         self.assertEqual(ran, list(smoke.load_config()))
+
+    def test_a_flag_value_other_than_1_fails_before_any_step(self) -> None:
+        """Regression: GEMINA_SMOKE_TWO_TYPES=yes used to run (any non-empty value enabled it)."""
+        env = {**self.ENV, "GEMINA_SMOKE_MODEL_TYPE": "", "GEMINA_SMOKE_TWO_TYPES": "yes"}
+        code, ran = self.run_main([], env=env)
+        self.assertEqual(ran, [])
+        self.assertNotIn(code, (0, None))
+        self.assertIn("GEMINA_SMOKE_TWO_TYPES", str(code))
+
+    def test_flags_set_to_0_or_false_run_no_paid_scenario(self) -> None:
+        """Regression: 0 and false are rejected like any value other than 1, before any upload."""
+        for value in ("0", "false"):
+            with self.subTest(value=value):
+                env = {**self.ENV, "GEMINA_SMOKE_MODEL_TYPE": value}
+                code, ran = self.run_main([], env=env)
+                self.assertEqual(ran, [])
+                self.assertNotIn(code, (0, None))
 
 
 if __name__ == "__main__":

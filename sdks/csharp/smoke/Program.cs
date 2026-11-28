@@ -3,7 +3,7 @@
 //
 // Opt-in, paid scenarios: each UPLOADS a document and spends credits, so it
 // must never run against production by accident. Enable them explicitly
-// against a staging key that has credits (tools/smoke.py lists the flags).
+// against a staging key that has credits (set a flag to 1; tools/smoke.py lists them).
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -38,7 +38,7 @@ try
 
     foreach (var (flag, name, run) in scenarios)
     {
-        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable(flag)))
+        if (Environment.GetEnvironmentVariable(flag) == "1")
         {
             await run(client);
             Console.WriteLine($"scenario {name}: OK");

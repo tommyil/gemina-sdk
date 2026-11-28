@@ -33,9 +33,9 @@ import java.util.UUID;
  *
  * <p>Opt-in, paid scenarios each UPLOAD a document and spend credits, so they
  * must never run against production by accident. Enable them explicitly
- * against a staging key that has credits ({@code tools/smoke.py} lists the
- * flags): {@code GEMINA_SMOKE_TWO_TYPES}, {@code GEMINA_SMOKE_URL_UPLOAD},
- * {@code GEMINA_SMOKE_MODEL_TYPE}.</p>
+ * against a staging key that has credits by setting a flag to {@code 1}
+ * ({@code tools/smoke.py} lists them): {@code GEMINA_SMOKE_TWO_TYPES},
+ * {@code GEMINA_SMOKE_URL_UPLOAD}, {@code GEMINA_SMOKE_MODEL_TYPE}.</p>
  *
  * <pre>
  * GEMINA_BASE_URL=https://api.staging.gemina.co GEMINA_API_KEY=... \
@@ -101,8 +101,7 @@ public final class Smoke {
 
     private static void runIfRequested(String flag, String name, Scenario scenario, GeminaClient client)
             throws Exception {
-        String value = System.getenv(flag);
-        if (value != null && !value.isEmpty()) {
+        if ("1".equals(System.getenv(flag))) {
             scenario.run(client);
             System.out.println("scenario " + name + ": OK");
         }
