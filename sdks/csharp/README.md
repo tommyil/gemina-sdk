@@ -46,13 +46,29 @@ var client = new GeminaClient("YOUR_API_KEY");
 
 var result = await client.ProcessDocumentAsync(
     GeminaDocumentSource.FromFile("invoice.png"),
-    new List<UploadExtractionTypeEnum> { UploadExtractionTypeEnum.InvoiceHeaders });
+    new List<UploadExtractionTypeEnum>
+    {
+        UploadExtractionTypeEnum.InvoiceHeaders,
+        UploadExtractionTypeEnum.InvoiceLineItems,
+    });
 
-var headers = result.Data.Extractions[0];
 Console.WriteLine($"Status:   {result.Status}");
-Console.WriteLine($"Supplier: {(headers.Values["vendorName"] as JObject)?["value"]}");
-Console.WriteLine($"Total:    {(headers.Values["totalAmount"] as JObject)?["value"]}");
-Console.WriteLine($"Date:     {(headers.Values["invoiceDate"] as JObject)?["value"]}");
+
+// One extraction per requested type, in no fixed order: pick it by type.
+// Its Values are null when that type failed (a Partial result), and a
+// field is null when the invoice doesn't show it.
+var headers = result.Data?.Extractions?
+    .FirstOrDefault(e => e.Meta.ExtractionType == ExtractionTypeModel.InvoiceHeaders)?
+    .Values;
+
+string Field(string name) =>
+    headers != null && headers.TryGetValue(name, out var field) && field is JObject f
+        ? f.Value<string>("value") ?? "n/a"
+        : "n/a";
+
+Console.WriteLine($"Supplier: {Field("vendorName")}");
+Console.WriteLine($"Total:    {Field("totalAmount")}");
+Console.WriteLine($"Date:     {Field("invoiceDate")}");
 ```
 
 Documents that live at a URL are submitted the same way — Gemina fetches them
@@ -60,7 +76,8 @@ server-side:
 
 ```csharp
 var result = await client.ProcessDocumentAsync(
-    GeminaDocumentSource.FromUrl("https://example.com/invoice.pdf"),
+    GeminaDocumentSource.FromUrl(
+        "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png"),
     new List<UploadExtractionTypeEnum> { UploadExtractionTypeEnum.InvoiceHeaders });
 ```
 
@@ -75,9 +92,10 @@ Streams work too: `client.ProcessDocumentAsync(stream, extractionTypes)` or
   (nothing found). A terminal `failed` status is thrown as
   `GeminaProcessingException` instead (see
   [Error handling](#going-deeper)).
-- `Data.Extractions` — one entry per requested extraction type. Each has
-  `Meta.ExtractionType`, its own `Status`, and `Values` — a dictionary of
-  extracted fields where each field carries `value`, `coordinates`, and
+- `Data.Extractions` — one entry per requested extraction type, in no fixed
+  order, so select by `Meta.ExtractionType`, never by index. Each has its own
+  `Status` and `Values` — a dictionary of extracted fields (null when that
+  extraction failed) where each field carries `value`, `coordinates`, and
   `confidence` (e.g. `vendorName`, `invoiceNumber`, `totalAmount`,
   `currency`, `taxes`).
 - `Meta.DocumentId` — the stored document's id; `Meta.CorrelationId` — the
