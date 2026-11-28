@@ -1,5 +1,6 @@
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   Configuration,
@@ -13,6 +14,7 @@ import {
   type DocumentProcessingResultOutDTO,
   type DocumentSource,
   type GeminaClientOptions,
+  type InitOverrideFunction,
   type ProcessDocumentOptions,
   type UploadExtractionTypeEnum,
   WebhooksApi,
@@ -577,18 +579,29 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     ]);
   });
 
-  it('guard: a URL submit sends externalId in its JSON body', async () => {
-    const request = await captureRequest({ url: 'https://files.example.test/invoice.png' }, [
-      'invoice_headers',
-      'invoice_line_items',
-    ]);
+  async function captureUrlBody(options: ProcessDocumentOptions): Promise<Record<string, unknown>> {
+    const request = await captureRequest(
+      { url: 'https://files.example.test/invoice.png' },
+      ['invoice_headers', 'invoice_line_items'],
+      options,
+    );
     expect(request.headers['content-type']).toMatch(/^application\/json/);
     const body = JSON.parse(request.raw) as Record<string, unknown>;
-    expect(typeof body.externalId).toBe('string');
-    expect(body.externalId).not.toBe('');
     expect(body).not.toHaveProperty('external_id');
     expect(body.extractionTypes).toEqual(['invoice_headers', 'invoice_line_items']);
     expect(body.url).toBe('https://files.example.test/invoice.png');
+    return body;
+  }
+
+  it('guard: a URL submit sends the caller-supplied id exactly, as externalId', async () => {
+    const body = await captureUrlBody({ externalId: 'caller-ext-42' });
+    expect(body.externalId).toBe('caller-ext-42');
+  });
+
+  it('guard: a URL submit without an id sends a generated one, as externalId', async () => {
+    const body = await captureUrlBody({});
+    expect(typeof body.externalId).toBe('string');
+    expect(body.externalId).not.toBe('');
   });
 
   it('guard: bare HEIC Blob reaches the wire as document.heic / image/heic', async () => {
@@ -634,6 +647,73 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     const part = await captureFilePartOnWire(new Blob(['not any known format']));
     expect(part.filename).toBe('blob');
     expect(part.type).toBe('application/octet-stream');
+  });
+});
+
+describe('GeminaClient.processDocument — extraction_types request override', () => {
+  // A FormData from another JS realm (an iframe, a vm context) has the same
+  // interface but a different constructor, so `instanceof FormData` is false
+  // for it. Node's vm contexts expose no FormData, so a minimal FormData-like
+  // class is defined inside one.
+  const ForeignFormData = runInNewContext(`(class FormData {
+    constructor() { this.fields = []; }
+    append(name, value) { this.fields.push([name, String(value)]); }
+    delete(name) { this.fields = this.fields.filter(([n]) => n !== name); }
+    getAll(name) { return this.fields.filter(([n]) => n === name).map(([, v]) => v); }
+  })`) as new () => {
+    append(name: string, value: string): void;
+    getAll(name: string): string[];
+  };
+
+  /**
+   * An injected DocumentApi that builds `body` the way the generated upload
+   * does (one comma-joined extraction_types field), runs the helper's request
+   * override on it, and returns the body the override produced.
+   */
+  async function bodyAfterOverride(
+    body: unknown,
+    extractionTypes: UploadExtractionTypeEnum[],
+  ): Promise<unknown> {
+    let overridden: unknown;
+    const documents = {
+      async createDocumentProcessingRequest(
+        params: { extractionTypes: string[] },
+        initOverrides: InitOverrideFunction,
+      ) {
+        (body as { append?: (name: string, value: string) => void }).append?.(
+          'extraction_types',
+          params.extractionTypes.join(','),
+        );
+        const init = await initOverrides({
+          init: { method: 'POST', headers: {}, body },
+          context: { path: '/api/v1/documents/requests', method: 'POST', headers: {}, body },
+        });
+        overridden = init.body;
+        return makeResult(ResponseStatus.Success);
+      },
+    } as unknown as DocumentApi;
+    await makeClient(documents).processDocument(BLOB_SOURCE, extractionTypes);
+    return overridden;
+  }
+
+  it('regression: a FormData from another realm gets one extraction_types part per type', async () => {
+    const body = new ForeignFormData();
+    expect(body).not.toBeInstanceOf(FormData);
+    const result = await bodyAfterOverride(body, ['invoice_headers', 'invoice_line_items']);
+    expect(result).toBe(body);
+    expect(body.getAll('extraction_types')).toEqual(['invoice_headers', 'invoice_line_items']);
+  });
+
+  it('regression: a FormData from another realm still uploads a single type', async () => {
+    const body = new ForeignFormData();
+    await bodyAfterOverride(body, ['invoice_headers']);
+    expect(body.getAll('extraction_types')).toEqual(['invoice_headers']);
+  });
+
+  it('guard: a body that is not FormData-like throws GeminaError', async () => {
+    const promise = bodyAfterOverride({ extraction_types: 'invoice_headers' }, ['invoice_headers']);
+    await expect(promise).rejects.toBeInstanceOf(GeminaError);
+    await expect(promise).rejects.toThrow(/FormData/);
   });
 });
 
