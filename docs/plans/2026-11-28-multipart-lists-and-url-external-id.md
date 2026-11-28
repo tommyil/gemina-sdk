@@ -143,25 +143,36 @@ uncommitted changes; leave it alone.
      - an invalid id gets FastAPI's 422 before any policy runs;
      - a query `external_id` that differs from the body id gets the existing
        `UnprocessableError`; a matching one is fine.
-   - **Mechanism, to settle in implementation:**
-     - (a) A route-specific `external_id_dep` that takes the validated DTO.
-       Only valid if FastAPI doesn't then treat the body as two embedded
-       params; a test proves the plain body is still accepted.
-     - (b) A reader that uses Starlette's cached parsed body, FastAPI's own
-       JSON rule, and the DTO field's validation.
-
-     Pick the one that gives one source of truth; record why.
+   - **Mechanism: one body binding.**
+     - A reader for the three JSON routes parses the body once, with
+       FastAPI's own JSON rule, using Starlette's cached body.
+     - It validates it through `WebDocumentUploadInDTO`, so the id follows
+       the DTO's own alias precedence: with both spellings present,
+       `externalId` wins.
+     - It hands the policies that validated id.
+     - **Not** declaring the DTO in both a dependency and the handler. Astra
+       tried that on FastAPI 0.110.3: an invalid id gave two identical
+       validation errors, and the sibling correlation dependency still ran.
+       That dependency inserts a correlation row and deletes it later if
+       uncommitted (`correlation/utils.py:87, 97`).
+     - Authentication still runs before the policies.
    - **Form and multipart routes:** precedence unchanged (form field, then
      query). They keep `get_external_id_from_any`.
 3. **More tests:**
    - snake_case JSON still works;
    - both spellings with the same value work;
+   - both spellings with **different** values: the uniqueness policy and the
+     handler both receive the DTO's choice (`externalId`). Assert the exact
+     id each one gets. Today the reader takes `external_id` and the DTO
+     takes `externalId` (`utils.py:1493`, `dtos.py:28`).
+   - an invalid `externalId` next to a valid `external_id` follows the DTO's
+     result too;
    - an `application/*+json` body and a body without `Content-Type` both use
      the body id;
    - a query id that differs from the body id gives the 422, and a matching
      one works;
-   - a non-string or over-long id gets a 422 and the duplicate lookup is
-     never called;
+   - a non-string or over-long id gets exactly one field error (a 422).
+     Neither policy and no correlation dependency runs;
    - a missing id still gives a 422;
    - multipart behaviour is unchanged.
    - **Idempotent replay.** Seed or wait for a completed original first:
@@ -251,6 +262,16 @@ Label each test as one or the other in its name or docstring.
     emits one part per list item (`httpx/_multipart.py:247`). Don't pass a
     list of pairs as `data=`: HTTPX then treats it as raw content and
     ignores `files=` (`httpx/_content.py:197`).
+  - **Wire strings only:** every value in `data=` must already be a string.
+    - Keep the generated conversion of enums and UUIDs (`api_client.py:357`)
+      before the list is split.
+    - HTTPX would otherwise send `UploadExtractionTypeEnum.OCR` and
+      `ModelType.VELOX` (checked by Astra with HTTPX 0.28.1).
+  - **Content type:** let HTTPX set `Content-Type` with its boundary. The
+    generated header has none (`rest.py:144` drops it today for the same
+    reason).
+  - **Tests:** pass the public enum objects. Parse the capture using the
+    boundary from the actual request header.
   - **Booleans:** the generated path sends `False` as the bytes `False`
     (`rest.py:159`, checked by Astra at a `MockTransport`). Send `true` and
     `false` explicitly.
@@ -360,6 +381,10 @@ Label each test as one or the other in its name or docstring.
   workflow's check commands locally against that commit before tagging.
 - Each README: show a two-type example where the quickstart shows one, if
   that's clearer.
+  - Then pick the result by its `meta.extractionType` (`invoice_headers`)
+    before reading `vendorName` or `totalAmount`. Never use
+    `extractions[0]`: the backend orders results by creation time, then
+    id, not by request order (`documents/utils.py:836, 849`).
 
 ### 2f. Smoke runs
 
@@ -442,10 +467,14 @@ Ask before each step.
 3. **Console:**
    - `src/config/sdkQuickstart.ts` hardcodes the Java
      `<version>0.17.1</version>`;
-   - the C# and Java snippets there pass `ExtractionTypeModel`, but both
-     helpers take `UploadExtractionTypeEnum` (`GeminaClient.cs:342`,
-     `GeminaClient.java:385`), so the copied snippets don't compile. Fix
-     both and compile them against the published packages.
+   - the C#, Java and Python snippets there pass `ExtractionTypeModel`, but
+     the helpers take `UploadExtractionTypeEnum` (`GeminaClient.cs:342`,
+     `GeminaClient.java:385`, `helpers.py:329`).
+     - C# and Java don't compile.
+     - Python runs, but a type checker rejects it.
+
+     Fix all three, then compile or type-check them against the published
+     packages.
    - `public/docs/README_sdk_*.md` are synced copies of the READMEs.
    - Leave the console's own `@gemina/sdk` dependency (`^0.8.0`, resolved by
      `@gemina/elements` 0.16.1, which calls it at runtime for the
@@ -466,8 +495,24 @@ Ask before each step.
      replay compares only the file hash and the type set, so reusing one
      completed attempt across languages would hand back the first
      language's result even if a later example dropped its settings.
-   - Then replay that language's own attempt with the same id and assert
-     the original correlation comes back.
+   - Then replay that language's own attempt with the same id.
+     - Document processing: assert the original correlation comes back.
+     - FileTag: a replay returns the saved result, which has no correlation
+       field (`filetag/service.py:241`, `filetag/dtos.py:89`). Assert the
+       same `documentId` and `documentExtractionId`.
+   - **A fresh attempt can succeed with dropped settings.** The service fills
+     missing options from the account's defaults (`service.py:147`), and
+     the first submit records whatever it resolved (`attempt_dal.py:406`).
+     So assert the explicit fields on the outgoing request, and check the
+     first result's extraction metadata against the guide preset.
+   - **Don't reuse the raw-HTTP example's setup values as they are**
+     (`tutorialExamples.ts:11`):
+     - its base URL includes `/api/v1`, which the SDKs add themselves;
+     - it sends booleans as strings, and Python's strict validation rejects
+       those.
+
+     Build SDK examples from the API origin and the attempt's real
+     booleans.
 
 ## Staging state left by the investigation
 
@@ -512,3 +557,23 @@ Ask before each step.
 - the exact version-file list (`SdkVersion.java`, PHP from the tag);
 - the console keeps its SDK pin, but for the corrected reason: Elements
   calls the SDK at runtime, though only for reads and validations.
+
+**Round 3, 8 findings, 7 accepted:**
+- a test for both spellings with different values, following the DTO's
+  precedence;
+- Python wire strings and HTTPX's own content type;
+- one body binding (declaring the DTO twice duplicates errors and runs the
+  correlation dependency);
+- batch G: checking the first run's settings, and the raw example's base URL
+  and booleans;
+- FileTag replay assertions;
+- README result selection by extraction type;
+- the console Python snippet.
+
+**Rejected:** canonicalising a re-spelled tutorial UUID on the backend
+(round 3 #4).
+- It's pre-existing.
+- It needs someone to deliberately re-type the attempt UUID in another
+  spelling.
+- The guided examples send the id exactly as the API returns it.
+- This plan doesn't change how ids are canonicalised.
