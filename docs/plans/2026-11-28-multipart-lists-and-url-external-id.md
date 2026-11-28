@@ -143,32 +143,38 @@ uncommitted changes; leave it alone.
      - an invalid id gets FastAPI's 422 before any policy runs;
      - a query `external_id` that differs from the body id gets the existing
        `UnprocessableError`; a matching one is fine.
-   - **Mechanism: the handler keeps its one typed body; the policy reader
-     validates only the id.**
-     - The handler keeps `WebDocumentUploadInDTO` as its body parameter.
-       That body is what publishes the required `requestBody` reference in
-       OpenAPI for all three operations (`router.py:410, 494, 613`). A
-       reader that takes the body away from the handler would drop it from
-       the live schema, and `generate.py --check` wouldn't notice, because
-       it reads the frozen snapshot.
-     - FastAPI 0.110.3 parses the JSON before it resolves dependencies.
-       Malformed JSON, a `+json` type and a missing `Content-Type` are
-       handled exactly as today.
-     - The policy reader reads that already-parsed body and resolves the id
-       with the DTO's alias precedence (with both spellings, `externalId`
-       wins). It validates the id with the DTO field's own constraints, taken
-       from the DTO's field definition, not copied.
-     - An invalid id raises FastAPI's `RequestValidationError` with the
-       `("body", "externalId")` location. That way the existing sanitized
-       422 handler answers it (`create_app.py:1249`,
-       `request_validation.py:7`), with one error and no reflected input.
-       Neither policy nor the correlation dependency runs.
-     - **Not** declaring the DTO in both a dependency and the handler. Astra
-       tried that on 0.110.3: an invalid id gave two identical validation
-       errors, and the sibling correlation dependency still ran. That
-       dependency inserts a correlation row and deletes it later if
+   - **Requirements for the mechanism** (each one has a test in step 3):
+     - (R1) OpenAPI still declares a required, resolvable
+       `WebDocumentUploadInDTO` `requestBody` on all three operations
+       (`router.py:410, 494, 613`). `generate.py --check` can't catch this,
+       because it reads the frozen snapshot.
+     - (R2) There is exactly one typed body binding. The id the policies see
+       is the DTO's validated `external_id`, so it follows the DTO's alias
+       precedence (with both spellings, `externalId` wins) and its field
+       constraints.
+     - (R3) An invalid id gives one field error in the existing sanitized
+       422 envelope (`create_app.py:1249`, `request_validation.py:7`). No
+       policy runs, and no correlation row is left behind.
+     - (R4) Empty input, non-object JSON, and `text/plain` bodies (JSON-looking
+       or not) get a controlled 4xx before any policy runs. Never a 500, and
+       never an id taken from a body the handler would reject.
+     - (R5) Authentication still runs before the policies.
+   - **What's known about FastAPI 0.110.3**, from Astra's in-memory probes
+     in rounds 3-5 and the pinned source:
+     - JSON is parsed before dependencies are solved, but only for a
+       non-empty body with a JSON media type. An empty body or a non-JSON
+       type reaches dependencies unparsed (`fastapi/routing.py:228-245`), so
+       a bare `request.json()` reader returns a 500 there.
+     - A reader that takes only `Request` and removes the body from the
+       handler drops the `requestBody` from OpenAPI.
+     - Moving the single typed body into a dependency keeps it published.
+     - Declaring the DTO in both a dependency and the handler duplicates the
+       validation error, and the sibling correlation dependency still runs.
+       That dependency inserts a correlation row and deletes it later if
        uncommitted (`correlation/utils.py:87, 97`).
-     - Authentication still runs before the policies.
+   - Choose the structure that meets R1-R5, most likely the single typed
+     body in a dependency that the policy reader and the handler both use.
+     Record why in the code.
    - **Form and multipart routes:** precedence unchanged (form field, then
      query). They keep `get_external_id_from_any`.
 3. **More tests:**
@@ -185,9 +191,11 @@ uncommitted changes; leave it alone.
    - a query id that differs from the body id gives the 422, and a matching
      one works;
    - a non-string or over-long id gets exactly one field error, in the
-     existing sanitized 422 envelope with no reflected input. Neither policy
-     and no correlation dependency runs;
+     existing sanitized 422 envelope with no reflected input. No policy runs
+     and no correlation row is left behind (R3);
    - malformed JSON gets the same 422 as today;
+   - empty input, a JSON array, and both kinds of `text/plain` body get a
+     controlled 4xx with no policy run (R4);
    - `create_app().openapi()` still declares a required, resolvable
      `WebDocumentUploadInDTO` `requestBody` on all three operations;
    - a missing id still gives a 422;
@@ -301,7 +309,11 @@ Label each test as one or the other in its name or docstring.
   a fake at the generated operation (`tests/test_helpers.py:98`). Keep
   their coverage, and add tests at `httpx.MockTransport`:
   - a `202` submit followed by polling;
-  - a typed `422`;
+  - **a field-error `422`** (FastAPI's `detail` list): raises
+    `UnprocessableEntityException` carrying `HTTPValidationError`, as today;
+  - **a business-rule `422`** (`status: "failed"`, object `meta`, as for an
+    undersized file, `documents/utils.py:255`): raises
+    `GeminaProcessingError` with the result, as today (`helpers.py:605`);
   - a `500` failed-result body, with exactly one submit;
   - the standard wire assertions, plus host, API key and SDK user agent.
 - **Filename:** check what a raw-bytes source gets.
@@ -335,7 +347,12 @@ Label each test as one or the other in its name or docstring.
     media type;
   - **injected plain `ApiClient`**, set up with a custom base URL, an API
     key, a default header, a cookie and an interceptor. Assert every one
-    reaches the capture server along with the correct body. (Only if the
+    reaches the capture server along with the correct body.
+    - Also set `client.documents().setCustomBaseUrl(...)` to a **second**
+      capture server (`DocumentApi.java:448`). The submit and the polls must
+      both reach that document-level server, and the client-level one must
+      receive neither. That's how the current helper behaves
+      (`GeminaClient.java:578, 664`). (Only if the
     documented fallback is chosen instead: assert the documented behaviour.)
   - **URL body:** serialized through Gson, not inspected as a DTO
     (`GeminaClientTest.java:252` checks the DTO today).
@@ -472,6 +489,19 @@ into one generation rule.
   public dictionary for existing callers.
 - Run both C# sync and async operations; they use different list
   serializers (`DocumentApi.cs:2379, 2518`).
+- **C# single submit:** the generated async POST applies the public
+  `RetryConfiguration.AsyncRetryPolicy` (`ApiClient.cs:617`). The helper's
+  file submit sends exactly once today (`DocumentTransport.cs:306`), and the
+  backend only detects a duplicate after the worker records a
+  `document_id`. So moving the file helper onto the generated path must
+  keep one POST per submit. Test it with a retry policy installed and a
+  transient failure.
+- **PHP multibyte ids:** the generated operation checks `external_id` and
+  `end_user_id` length with `strlen()`, which counts bytes
+  (`DocumentApi.php:1225, 1247`). A 60-character Hebrew id is over 100
+  bytes, but the helper sends it today and the backend accepts up to 100
+  characters. Fix that check, and add a multibyte parity test for both
+  fields, before retiring the PHP helper.
 
 Higher risk, since it means five template sets to maintain across generator
 upgrades. Not required for batch G.
@@ -511,6 +541,10 @@ Ask before each step.
        helper returns `empty` and `partial` results, and `data`,
        `extractions` and `values` are all optional.
      - Run the checker on that exact snippet.
+   - The PHP snippet has the same missing-data problem. It calls
+     `getExtractions()[0]->getValues()` before its `?? 'n/a'` fallback, so a
+     valid `empty` result ends it with a PHP error. Pick `invoice_headers` by
+     type, handle no match, and run the snippet against an empty result.
    - `public/docs/README_sdk_*.md` are synced copies of the READMEs.
    - Leave the console's own `@gemina/sdk` dependency (`^0.8.0`, resolved by
      `@gemina/elements` 0.16.1, which calls it at runtime for the
@@ -531,12 +565,28 @@ Ask before each step.
      replay compares only the file hash and the type set, so reusing one
      completed attempt across languages would hand back the first
      language's result even if a later example dropped its settings.
+   - **First, each fresh attempt reaches `tutorialComplete`** after the
+     promised workflow. Matching metadata isn't enough: the backend needs
+     every expected extraction successful or empty, at least one with real
+     data, and the search or answer delivered for those guides
+     (`onboarding/outcomes.py:13`, `attempt_dal.py:801`,
+     `bindings.py:288, 315`).
    - Then replay that language's own attempt with the same id. The replay
      must really send a **second POST** with the original key, id, bytes and
-     types, so it exercises duplicate detection. The ordinary example skips
-     the submit when it has a saved correlation, and reads an existing
-     FileTag result with a GET (`tutorialExamples.ts:65`). Keep that resume
-     behaviour for users; the test removes the saved state first.
+     types, so it exercises duplicate detection.
+     - The ordinary example skips the submit when it has a saved
+       correlation, and reads an existing FileTag result with a GET
+       (`tutorialExamples.ts:65`).
+     - A copy taken after completion embeds the server's correlation and
+       FileTag document ids, and those win over the local state file
+       (`tutorialExamples.ts:31`). Its 409 handling can also look like
+       progress (`tutorialExamples.ts:55`).
+     - So the replay runs the original pre-submit snippet with local state
+       cleared, or calls the submit explicitly. It asserts the second
+       POST's own response before any follow-up GET: HTTP 202 with the
+       original correlation for document processing, or HTTP 200 with both
+       original ids for FileTag.
+     - Keep the resume behaviour for users.
      - Document processing: assert the original correlation comes back.
      - FileTag: a replay returns the saved result, which has no correlation
        field (`filetag/service.py:241`, `filetag/dtos.py:89`). Assert the
@@ -624,6 +674,28 @@ Ask before each step.
 - C#'s repeat-capable form collection for Phase 3;
 - the FileTag exception to the preset check;
 - C#'s `application/octet-stream` baseline.
+
+**Round 5, 9 findings: 7 accepted, 1 accepted only for Phase 3, 1
+rejected.**
+- **Accepted:**
+  - Phase 1 restated as requirements R1-R5 plus the known FastAPI facts,
+    including empty, non-object and `text/plain` bodies. Round 5's probe
+    showed that moving the single typed body into a dependency keeps the
+    OpenAPI body, which corrects round 4's broader reading.
+  - The Python business-rule 422 guard.
+  - Java's document-level base URL override.
+  - PHP's multibyte id check before Phase 3.
+  - Replay verification through the real second POST.
+  - `tutorialComplete` before the replay.
+  - The PHP quickstart snippet.
+- **Accepted only for Phase 3:** C# submit retries. Today's file helper
+  sends once, so this is a condition on moving it to the generated path.
+  The URL path's opt-in retry is pre-existing, is on a path this plan
+  doesn't change, and needs the caller to install a retry policy.
+- **Rejected:** rejecting NUL characters in URL ids. It's pre-existing on
+  every upload route, multipart included, and not introduced here. It's a
+  contrived input, and it belongs with the shared external-id validation,
+  not with this alias fix.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
