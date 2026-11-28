@@ -209,8 +209,9 @@ uncommitted changes; leave it alone.
      and no correlation row is left behind (R3);
    - malformed JSON gets the same 422 as today;
    - **credit still applies:** valid credentials, valid camelCase JSON and a
-     zero balance give the existing 429 (`policies/credit.py:180`), and the
-     URL is never fetched;
+     zero balance give the existing 429 (`policies/credit.py:180`). The URL
+     is never fetched, and the uniqueness lookup is never called
+     (`uniqueness.py:31, 47, 102`), which proves the order;
    - empty input, a JSON array, and both kinds of `text/plain` body get a
      controlled 4xx with no policy run (R4);
    - `create_app().openapi()` still declares a required, resolvable
@@ -601,7 +602,11 @@ Ask before each step.
      `getExtractions()[0]->getValues()` before its `?? 'n/a'` fallback, so a
      valid `empty` result ends it with a PHP error. Pick `invoice_headers` by
      type, handle no match, and run the snippet against an empty result.
-   - `public/docs/README_sdk_*.md` are synced copies of the READMEs.
+   - `public/docs/README_sdk_*.md` are synced copies of the READMEs, and the
+     sync is manual. Run `tools/sync_console_docs.sh` from the tagged SDK
+     checkout, and include the refreshed copies in the console change.
+     Otherwise the downloadable Java guide stays on 0.17.1 and the Python
+     one keeps `extractions[0]`.
    - Leave the console's own `@gemina/sdk` dependency (`^0.8.0`, resolved by
      `@gemina/elements` 0.16.1, which calls it at runtime for the
      verification panel). That panel only reads extractions and submits
@@ -634,11 +639,17 @@ Ask before each step.
        generated methods still join the types, so the request gets a 422
        before there's an id to save (`document_api.py:997`,
        `DocumentApi.ts:504`).
-     - So in those languages it needs a submit-only entry point or a
-       callback (for example `onSubmitted`) that uses the helper's
-       corrected encoding. That's an SDK addition in a later release, which
-       batch G would wait for. Alternatively, Phase 3 fixes the generated
-       methods.
+     - Options for those languages, for batch G's plan to choose from:
+       - **No new release needed:** call `processDocument` with a zero
+         polling timeout. It submits once with the corrected encoding and
+         raises `GeminaTimeoutError` carrying the correlation id before the
+         first poll (`helpers.ts:630`, `helpers.py:556`, checked by Astra).
+         The example saves the id, then polls through the public result
+         operation. It's the contract's documented resume path
+         (HELPER_CONTRACT §2), but it reads oddly in a teaching example.
+       - **An SDK addition** in a later release: a submit-only entry point,
+         or an `onSubmitted` callback, using the helper's encoding.
+       - **Phase 3**, which fixes the generated methods.
      - Test: stop after the 202, rerun the same snippet, and check for a
        GET on the original correlation with no second POST.
    - **First, each fresh attempt reaches `tutorialComplete`** after the
@@ -788,6 +799,12 @@ rejected.**
 - the batch G option for saving the id is qualified for TypeScript and
   Python, whose generated submit still joins the types;
 - each displayed README and snippet field is guarded against null.
+
+**Round 8, 3 findings, all accepted:**
+- the zero-balance test asserts the uniqueness lookup never ran;
+- batch G can save the id without a new release (zero-timeout resume),
+  listed as an option;
+- the manual console README sync is a release step.
 
 **Rejected:** canonicalising a re-spelled tutorial UUID on the backend
 (round 3 #4).
