@@ -114,42 +114,69 @@ uncommitted changes; leave it alone.
 
 1. **Test first.** Add three route-level tests that post camelCase JSON
    (`{"url": ..., "externalId": ..., "extractionTypes": [...]}`) through the
-   real `get_external_id_from_any` dependency, one each for `/requests/web`,
-   `/uploads/web` and `/requests/user/web`. They must fail on current code
-   with the "external_id is required" 422.
-2. **Fix** `get_external_id_from_any`. The policy (uniqueness, idempotency)
+   real policy dependency, one each for `/requests/web`, `/uploads/web` and
+   `/requests/user/web`.
+   - They must fail on current code with the "external_id is required" 422.
+   - Use the right credentials per route. `/requests/user/web` authenticates
+     with a user JWT plus the matching key **id** (`router.py:615`,
+     `authorization/api.py:210`). The raw-key fixture used for the other two
+     routes would fail auth before it reached the fix.
+2. **Fix: on the three JSON URL routes, the policy id comes from the same
+   validated body the handler uses.** The policies (uniqueness, idempotency)
    and the handler must always see the same id.
-   - Today, for a JSON request, the reader returns the query `external_id`
-     before it looks at the body (`utils.py:1477`). The handler, though,
-     processes the DTO's body id (`router.py:519`). So `?external_id=A` with
-     body `B` checks uniqueness on A and processes B. A matching hash and
-     type set can then hand back A's earlier correlation.
-   - **JSON requests:** the body is the source of truth. Read `externalId`
-     and `external_id`.
-     - If both body keys are present and differ, raise the existing
-       `UnprocessableError` naming both keys.
-     - If a query `external_id` is also present and differs from the body
-       id, raise the same error.
-     - Never pick one silently.
-   - **Form and multipart requests:** precedence is unchanged (form field,
-     then query).
+   - **Why today's reader can't be patched in place.** For a JSON request
+     it returns the query `external_id` before the body (`utils.py:1477`).
+     The handler processes the DTO's body id (`router.py:519`), so
+     `?external_id=A` with body `B` checks uniqueness on A and processes B.
+     A matching hash and type set can then hand back A's earlier correlation.
+   - It also decides "is this JSON" with `"application/json" in content_type`.
+     FastAPI 0.110.3 parses `application/*+json`, and a body with no
+     `Content-Type`, as JSON too (`fastapi/routing.py:231`). A header check
+     would leave those paths on the query id.
+   - It returns any truthy value straight to the policies. The DTO
+     (1-100 character string) is validated only later, so a number or an
+     object could reach the duplicate lookup's string column.
+   - **Required behaviour for the three JSON routes:**
+     - the id the policies get is the DTO's validated `external_id`, parsed
+       from the same body FastAPI accepts (both spellings, through the alias
+       plus `populate_by_name`);
+     - an invalid id gets FastAPI's 422 before any policy runs;
+     - a query `external_id` that differs from the body id gets the existing
+       `UnprocessableError`; a matching one is fine.
+   - **Mechanism, to settle in implementation:**
+     - (a) A route-specific `external_id_dep` that takes the validated DTO.
+       Only valid if FastAPI doesn't then treat the body as two embedded
+       params; a test proves the plain body is still accepted.
+     - (b) A reader that uses Starlette's cached parsed body, FastAPI's own
+       JSON rule, and the DTO field's validation.
+
+     Pick the one that gives one source of truth; record why.
+   - **Form and multipart routes:** precedence unchanged (form field, then
+     query). They keep `get_external_id_from_any`.
 3. **More tests:**
    - snake_case JSON still works;
-   - both body keys with the same value work;
-   - different body keys give the 422;
+   - both spellings with the same value work;
+   - an `application/*+json` body and a body without `Content-Type` both use
+     the body id;
    - a query id that differs from the body id gives the 422, and a matching
      one works;
-   - a missing id still gives the existing 422;
-   - multipart behaviour is unchanged;
-   - an idempotent replay (same id, same file and types) through the route
-     returns the first request's correlation. This checks that the policy and
-     the handler used the same id.
+   - a non-string or over-long id gets a 422 and the duplicate lookup is
+     never called;
+   - a missing id still gives a 422;
+   - multipart behaviour is unchanged.
+   - **Idempotent replay.** Seed or wait for a completed original first:
+     duplicate detection needs the `document_id` the worker writes after
+     dispatch (`uniqueness.py:37`, `service.py:173`), so an immediate
+     second POST doesn't prove anything. Then replay the same id, file and
+     types through the route and assert the original correlation comes back.
 4. Run unit tests with `--asyncio-mode=auto` (without it, async tests skip
    silently). Run the documents and policy integration tests too.
 5. Prod-ready self-review, then the Astra loop.
-6. **Ask first, then push to `staging`** (staging deploys from it). Check
-   the deployed pod has the change: multi-merge deploys race, so grep the
-   pod.
+6. **Ask first, then push to `staging`** (staging deploys from it).
+   - Grep the pod for the change: multi-merge deploys race.
+   - That isn't enough on its own. A real camelCase URL submit, polled to a
+     result, must succeed on staging. The published 0.17.1 TypeScript helper
+     already sends that JSON, so this gate doesn't wait for Phase 2.
 
 ## Phase 2: SDK fixes (`gemina-sdk`, branch `fix/multipart-lists-url-id`)
 
@@ -168,8 +195,15 @@ DTO or a fake API. Assert each multipart part's name and value individually:
 - the file's filename and MIME type are unchanged;
 - for URL uploads, the serialized JSON body carries `externalId`.
 
-Each new test must fail on the current code before the fix (prove it by
-running it against `main`).
+**Two kinds of test:**
+- **Regression tests must fail on `main` before the fix.** These cover the
+  broken encodings: TypeScript and Python multi-type, Java scalars, Java's
+  injected client, and the backend camelCase route.
+- **Guard tests should pass before and after.** These cover the SDK URL
+  keys, the already-correct C# and PHP encodings, and existing error
+  behaviour, so the fix can't break them.
+
+Label each test as one or the other in its name or docstring.
 
 ### 2a. TypeScript
 
@@ -203,17 +237,26 @@ running it against `main`).
     `ApiClient.param_serialize` (`api_client.py:184-220`);
   - the REST layer's timeout and the pooled `AsyncClient` with its
     proxy/TLS settings (`rest.py:123`, `rest.py:180`);
-  - response handling through the generated response map (`202`, typed
-    `422`, and the `500` failed-result body) and the generated exception
-    types;
+  - response handling: the generated response map (`202`, typed `422`
+    through `HTTPValidationError`) and the generated exception types. The
+    map has no `500`; the helper parses a failed-result body out of the
+    raised exception and turns it into `GeminaProcessingError`
+    (`helpers.py:605`). That stays as is.
   - the same tolerant model parsing the poll path uses.
-- Change only the multipart representation. The serializer joins the list
+- **Change only the multipart encoding.** The serializer joins the list
   (`csv`, `api_client.py:499-502`), and `rest.py:161` builds a dict that
-  would keep only the last value even with `multi`. Repeated
-  `extraction_types` must reach HTTPX as a list of pairs, and HTTPX
-  supplies the boundary.
-  - Preferred: a helper-owned `RESTClientObject` (or request hook) that
-    sends the list of pairs, used for this one call.
+  would keep only the last value even with `multi`.
+  - **The HTTPX call:** `files=` holds the existing file tuple, and
+    `data=` is a mapping whose `extraction_types` value is a list. HTTPX
+    emits one part per list item (`httpx/_multipart.py:247`). Don't pass a
+    list of pairs as `data=`: HTTPX then treats it as raw content and
+    ignores `files=` (`httpx/_content.py:197`).
+  - **Booleans:** the generated path sends `False` as the bytes `False`
+    (`rest.py:159`, checked by Astra at a `MockTransport`). Send `true` and
+    `false` explicitly.
+  - **Reuse the existing pooled `AsyncClient`.** Never swap the shared
+    client out during an async call (`helpers.py:221`), since concurrent
+    calls share it.
   - Pick the smallest mechanism that keeps every point above. Record the
     choice in the code comment and in `config/README.md`.
 - **Move the tests to the new boundary.** The polling and error tests inject
@@ -240,15 +283,28 @@ running it against `main`).
   the caller's client as is (`GeminaClient.java:97`). With a plain generated
   `ApiClient`, even `processDocument` uses the broken list and scalar
   writers. Make the helper's file submit correct whatever `ApiClient` was
-  injected, and keep that client's OkHttp client and interceptors. If that
-  can't be done cleanly, document that multipart callers must inject a
-  `GeminaApiClient`, and narrow the changelog claim to match. Decide during
-  implementation and record it.
-- **Wire tests**, for both the default and an injected plain `ApiClient`:
-  - the standard assertions;
-  - each scalar part's media type;
-  - the URL body serialized through Gson, not inspected as a DTO
+  injected, and keep **all** of that client's request configuration:
+  - base URL (`ApiClient.java:1392`);
+  - API-key auth (`ApiClient.java:1358`);
+  - default headers and cookies (`ApiClient.java:1456`);
+  - its OkHttp client and interceptors.
+
+  If that can't be done cleanly, document that multipart callers must inject
+  a `GeminaApiClient`, and narrow the changelog claim to match. Decide
+  during implementation and record it.
+- **Wire tests:**
+  - **default client:** the standard assertions, plus each scalar part's
+    media type;
+  - **injected plain `ApiClient`**, set up with a custom base URL, an API
+    key, a default header, a cookie and an interceptor. Assert every one
+    reaches the capture server along with the correct body. (Only if the
+    documented fallback is chosen instead: assert the documented behaviour.)
+  - **URL body:** serialized through Gson, not inspected as a DTO
     (`GeminaClientTest.java:252` checks the DTO today).
+- The default facade hands its `GeminaApiClient` to the generated
+  `DocumentApi` (`GeminaClient.java:157`). So the scalar fix also corrects
+  direct `client.documents()` calls on all four file routes; a plain
+  generated `ApiClient` stays broken.
 
 ### 2d. C# and PHP
 
@@ -267,9 +323,18 @@ running it against `main`).
   - "a two-type file submit sends one bare `extraction_types` part per value";
   - "scalar options are plain text";
   - "a URL submit sends `externalId`".
-- **`config/README.md`:** correct the multipart note. All five helpers build
-  the file multipart themselves. The generated methods stay wrong in all
-  five, and Phase 3 covers that.
+- **`config/README.md`:** correct the multipart note, per language.
+  - C# and PHP: the helpers build the file multipart themselves.
+  - Python: the helper sends its own multipart through the generated client
+    (2b).
+  - TypeScript: the helper rewrites the generated `FormData` through
+    `initOverrides` (2a).
+  - Java: the `GeminaApiClient` writer fixes the helper and direct
+    `client.documents()` calls; a plain generated `ApiClient` is still
+    broken.
+
+  Direct generated calls stay wrong in TypeScript, Python, C# and PHP, and
+  Phase 3 covers that.
 - **`CHANGELOG.md` v0.17.2:**
   - TypeScript and Python multi-type file uploads fixed;
   - Java model type and template id fixed (and the injected-client outcome
@@ -280,16 +345,19 @@ running it against `main`).
 - **The version bump, in the same release commit.** The release workflow
   checks every one of these against the tag (`release.yml:57-71`), or the tag
   fails before publishing:
-  - `sdks/typescript/package.json` and its `package-lock.json` root version;
-  - `packages/elements/package.json` and its `package-lock.json` root
-    version;
+  - `sdks/typescript/package.json` and `sdks/typescript/src/version.ts`;
+  - `packages/elements/package.json` and `packages/elements/src/version.ts`;
   - `sdks/python/pyproject.toml` and `sdks/python/src/gemina/_version.py`;
-  - `sdks/java/pom.xml` and the Java README's `<version>`;
-  - the C# and PHP manifests and version constants;
-  - `sdks/typescript/src/version.ts` and `packages/elements/src/version.ts`.
+  - `sdks/csharp/src/Gemina.Sdk/Gemina.Sdk.csproj` and
+    `Helpers/SdkVersion.cs`;
+  - `sdks/java/pom.xml`, `SdkVersion.java` and the Java README's
+    `<version>`;
+  - `sdks/php/src/SdkVersion.php`.
 
-  Run the workflow's check commands locally against that commit before
-  tagging.
+  PHP has no manifest version: Packagist takes it from the mirror tag
+  (`release.yml:224`). Also bump both npm lockfile root versions for
+  consistency, even though the workflow doesn't check them. Run the
+  workflow's check commands locally against that commit before tagging.
 - Each README: show a two-type example where the quickstart shows one, if
   that's clearer.
 
@@ -314,8 +382,10 @@ running it against `main`).
 ### 2g. Review
 
 - Unit tests in all five languages.
-- `git diff main --stat -- 'sdks/**/generated/**' sdks/php/lib` is empty,
-  which proves no generated code changed.
+- `git diff --exit-code main -- <every generated destination in
+  config/languages.json>` passes, which proves no generated code changed.
+  Take the paths from that file: C#'s directory is `Generated`, capitalised,
+  and a lowercase glob would miss it.
 - `generate.py --check` on a clean checkout of the implementation commit,
   as CI runs it. It reports every modified file under `sdks/`, so it can't
   run on a dirty tree.
@@ -343,6 +413,11 @@ also matches everything else the helper does:
 When that holds, removing C# `DocumentTransport`'s multipart half, Java's
 list conversion and PHP's `MultipartStream` consolidates five workarounds
 into one generation rule.
+
+- Run the Phase 3 acceptance tests with a plain generated Java
+  `ApiClient`, since `GeminaApiClient` would otherwise mask the defect.
+- Run both C# sync and async operations; they use different list
+  serializers (`DocumentApi.cs:2379, 2518`).
 
 Higher risk, since it means five template sets to maintain across generator
 upgrades. Not required for batch G.
@@ -372,8 +447,11 @@ Ask before each step.
      `GeminaClient.java:385`), so the copied snippets don't compile. Fix
      both and compile them against the published packages.
    - `public/docs/README_sdk_*.md` are synced copies of the READMEs.
-   - The console's own `@gemina/sdk` dependency (`^0.8.0`) is never imported
-     by its code; the SDK appears only in snippet text. Leave it.
+   - Leave the console's own `@gemina/sdk` dependency (`^0.8.0`, resolved by
+     `@gemina/elements` 0.16.1, which calls it at runtime for the
+     verification panel). That panel only reads extractions and submits
+     validations, never a multipart upload or a URL submit, so 0.17.2
+     changes nothing for it.
 4. **Website:** check whether its docs name an SDK version or show a
    one-type example; verify, don't assume.
 5. **Then batch G** (guided examples per language) builds on 0.17.2.
@@ -384,7 +462,12 @@ Ask before each step.
      string exactly (`uniqueness.py:36`). So a re-spelled UUID could miss the
      earlier correlation on a rerun, and an SDK-generated id wouldn't bind
      to the attempt at all.
-   - Include a rerun with the same id in batch G's real runs.
+   - Each language's first real run uses a fresh attempt of its own. A
+     replay compares only the file hash and the type set, so reusing one
+     completed attempt across languages would hand back the first
+     language's result even if a later example dropped its settings.
+   - Then replay that language's own attempt with the same id and assert
+     the original correlation comes back.
 
 ## Staging state left by the investigation
 
@@ -411,5 +494,21 @@ Ask before each step.
 - `generate.py --check` needing a clean tree.
 
 **Rejected, in part:** upgrading the console's own `@gemina/sdk` dependency.
-The console never imports the package; the SDK appears only as text inside
-copy-paste snippets.
+(Round 2 corrected the reason; see below.)
+
+**Round 2, 11 findings, all accepted:**
+- the JSON policy id comes from the validated DTO body, with the
+  `+json` and no-`Content-Type` cases and pre-policy validation;
+- the replay test is seeded with a completed original, and batch G uses
+  fresh attempts per language;
+- the exact HTTPX call and boolean encoding for Python;
+- the injected Java client keeps its base URL, auth, headers and cookies;
+- regression tests are separated from guard tests;
+- the staging gate needs a real camelCase URL run, and `/requests/user/web`
+  needs JWT auth;
+- the per-language `config/README` note, Phase 3 test clients, and C#
+  sync and async;
+- the generated-path diff includes C#'s `Generated`;
+- the exact version-file list (`SdkVersion.java`, PHP from the tag);
+- the console keeps its SDK pin, but for the corrected reason: Elements
+  calls the SDK at runtime, though only for reads and validations.
