@@ -43,6 +43,28 @@ namespace Gemina.Sdk.Tests
             return bytes;
         }
 
+        /// <summary>
+        /// A file with a chosen name inside its own new temp directory, removed
+        /// with that directory on dispose: no clobbering an existing file, no
+        /// collisions between parallel runs, and the basename stays assertable.
+        /// </summary>
+        private sealed class TempFile : IDisposable
+        {
+            private readonly string _directory;
+
+            public TempFile(string fileName, byte[] bytes)
+            {
+                _directory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "gemina-wire-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(_directory);
+                Path = System.IO.Path.Combine(_directory, fileName);
+                File.WriteAllBytes(Path, bytes);
+            }
+
+            public string Path { get; }
+
+            public void Dispose() => Directory.Delete(_directory, recursive: true);
+        }
+
         /// <summary>A stream RestSharp cannot rewind or measure — like a network stream.</summary>
         private sealed class NonSeekableStream : Stream
         {
@@ -76,10 +98,15 @@ namespace Gemina.Sdk.Tests
             public string ContentType;
             /// <summary>The file part's filename (multipart captures only).</summary>
             public string FileName;
+            /// <summary>The file part's content exactly as sent (multipart captures only).</summary>
+            public byte[] FileBytes;
             /// <summary>Every multipart part, in wire order (multipart captures only).</summary>
             public List<MultipartPart> Parts;
             public string Path;
             public string ExternalId;
+            /// <summary>The request body exactly as sent.</summary>
+            public byte[] BodyBytes;
+            /// <summary><see cref="BodyBytes"/> read as UTF-8, for text bodies such as the URL submit's JSON.</summary>
             public string Body;
             public System.Collections.Specialized.NameValueCollection RequestHeaders;
         }
@@ -91,6 +118,9 @@ namespace Gemina.Sdk.Tests
             public string FileName;
             /// <summary>The part's own Content-Type header; null when it has none.</summary>
             public string ContentType;
+            /// <summary>The part's content exactly as sent.</summary>
+            public byte[] Bytes;
+            /// <summary><see cref="Bytes"/> read as UTF-8, for form fields.</summary>
             public string Value;
         }
 
@@ -104,10 +134,11 @@ namespace Gemina.Sdk.Tests
         {
             var captured = await CaptureRequestAsync(call, clientFactory, responseStatus, responseBody, responseHeaders)
                 .ConfigureAwait(false);
-            captured.Parts = ParseMultipart(captured.RequestHeaders["Content-Type"], captured.Body);
+            captured.Parts = ParseMultipart(captured.RequestHeaders["Content-Type"], captured.BodyBytes);
             var file = Assert.Single(captured.Parts, p => p.Name == "file");
             captured.ContentType = file.ContentType;
             captured.FileName = file.FileName;
+            captured.FileBytes = file.Bytes;
             return captured;
         }
 
@@ -127,16 +158,17 @@ namespace Gemina.Sdk.Tests
                 listener.Start();
 
                 var captured = new Captured();
-                string body = null;
+                byte[] body = null;
                 var serverTask = Task.Run(async () =>
                 {
                     var ctx = await listener.GetContextAsync().ConfigureAwait(false);
                     captured.Path = ctx.Request.Url.AbsolutePath;
                     captured.ExternalId = ctx.Request.QueryString["external_id"];
                     captured.RequestHeaders = ctx.Request.Headers;
-                    using (var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8))
+                    using (var buffer = new MemoryStream())
                     {
-                        body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                        await ctx.Request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
+                        body = buffer.ToArray();
                     }
                     ctx.Response.StatusCode = responseStatus;
                     ctx.Response.ContentType = "application/json";
@@ -167,41 +199,49 @@ namespace Gemina.Sdk.Tests
                 listener.Stop();
 
                 Assert.NotNull(body);
-                captured.Body = body;
+                captured.BodyBytes = body;
+                captured.Body = Encoding.UTF8.GetString(body);
                 return captured;
             }
         }
 
         /// <summary>
         /// Splits a multipart/form-data body into its parts by the boundary
-        /// the request declared, keeping each part's name, filename,
-        /// Content-Type and value exactly as sent.
+        /// the request declared, at the byte level so a binary file part is
+        /// kept exactly as sent, along with each part's name, filename and
+        /// Content-Type.
         /// </summary>
-        private static List<MultipartPart> ParseMultipart(string requestContentType, string body)
+        private static List<MultipartPart> ParseMultipart(string requestContentType, byte[] body)
         {
             Assert.NotNull(requestContentType);
             var boundary = Regex.Match(requestContentType, "boundary=\"?(?<b>[^\";]+)\"?");
             Assert.True(boundary.Success, "no multipart boundary in Content-Type: " + requestContentType);
 
-            var sections = body.Split(new[] { "--" + boundary.Groups["b"].Value }, StringSplitOptions.None);
-            Assert.True(sections.Length > 2 && sections[sections.Length - 1].StartsWith("--", StringComparison.Ordinal),
-                "multipart body is not closed by its boundary:\n" + body);
+            // The body opens with "--boundary"; every later delimiter is
+            // "\r\n--boundary" (the CRLF ends the previous part), so a part's
+            // content can't end it early.
+            var dashBoundary = "--" + boundary.Groups["b"].Value;
+            var delimiter = Encoding.ASCII.GetBytes("\r\n" + dashBoundary);
+            var headerBlockEnd = Encoding.ASCII.GetBytes("\r\n\r\n");
+            Assert.True(BytesAt(body, 0, dashBoundary), "multipart body does not open with its boundary");
 
             var parts = new List<MultipartPart>();
-            // sections[0] is the (empty) preamble; the last one is the closing "--".
-            for (var i = 1; i < sections.Length - 1; i++)
+            var position = dashBoundary.Length;
+            while (!BytesAt(body, position, "--"))
             {
-                var section = sections[i];
-                var headerEnd = section.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                Assert.True(section.StartsWith("\r\n", StringComparison.Ordinal) && headerEnd > 0,
-                    "malformed multipart part:\n" + section);
-                Assert.True(section.EndsWith("\r\n", StringComparison.Ordinal), "unterminated multipart part:\n" + section);
+                Assert.True(BytesAt(body, position, "\r\n"), "malformed multipart delimiter at byte " + position);
+                var headersStart = position + 2;
+                var next = IndexOf(body, delimiter, headersStart);
+                Assert.True(next >= 0, "multipart body is not closed by its boundary");
+                var headersEnd = IndexOf(body, headerBlockEnd, headersStart);
+                Assert.True(headersEnd >= headersStart && headersEnd + 4 <= next,
+                    "multipart part without a header block at byte " + headersStart);
 
-                var part = new MultipartPart
-                {
-                    Value = section.Substring(headerEnd + 4, section.Length - headerEnd - 6),
-                };
-                foreach (var header in section.Substring(2, headerEnd - 2).Split(new[] { "\r\n" }, StringSplitOptions.None))
+                var content = new byte[next - (headersEnd + 4)];
+                Array.Copy(body, headersEnd + 4, content, 0, content.Length);
+                var part = new MultipartPart { Bytes = content, Value = Encoding.UTF8.GetString(content) };
+                var head = Encoding.UTF8.GetString(body, headersStart, headersEnd - headersStart);
+                foreach (var header in head.Split(new[] { "\r\n" }, StringSplitOptions.None))
                 {
                     var colon = header.IndexOf(':');
                     Assert.True(colon > 0, "malformed multipart part header: " + header);
@@ -218,11 +258,51 @@ namespace Gemina.Sdk.Tests
                     }
                 }
 
-                Assert.True(part.Name != null, "multipart part without a name:\n" + section);
+                Assert.True(part.Name != null, "multipart part without a name:\n" + head);
                 parts.Add(part);
+                position = next + delimiter.Length;
             }
 
             return parts;
+        }
+
+        /// <summary>The index of <paramref name="needle"/> in <paramref name="haystack"/> at or after <paramref name="from"/>, or -1.</summary>
+        private static int IndexOf(byte[] haystack, byte[] needle, int from)
+        {
+            for (var i = from; i <= haystack.Length - needle.Length; i++)
+            {
+                var j = 0;
+                while (j < needle.Length && haystack[i + j] == needle[j])
+                {
+                    j++;
+                }
+
+                if (j == needle.Length)
+                {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        /// <summary>Whether <paramref name="bytes"/> holds the ASCII text <paramref name="ascii"/> at <paramref name="index"/>.</summary>
+        private static bool BytesAt(byte[] bytes, int index, string ascii)
+        {
+            if (index < 0 || index + ascii.Length > bytes.Length)
+            {
+                return false;
+            }
+
+            for (var k = 0; k < ascii.Length; k++)
+            {
+                if (bytes[index + k] != (byte)ascii[k])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>Reads one Content-Disposition parameter, quoted or bare; null when absent.</summary>
@@ -268,19 +348,13 @@ namespace Gemina.Sdk.Tests
         [Fact]
         public async Task Documents_HeicFile_SendsImageHeicWithRealName()
         {
-            var tmp = Path.Combine(Path.GetTempPath(), "probe-photo.heic");
-            File.WriteAllBytes(tmp, HeicBytes);
-            try
+            using (var tmp = new TempFile("probe-photo.heic", HeicBytes))
             {
                 var captured = await CaptureAsync(
-                    c => c.ProcessDocumentAsync(GeminaDocumentSource.FromFile(tmp), Types));
+                    c => c.ProcessDocumentAsync(GeminaDocumentSource.FromFile(tmp.Path), Types));
 
                 Assert.Equal("image/heic", captured.ContentType);
                 Assert.Equal("probe-photo.heic", captured.FileName);
-            }
-            finally
-            {
-                File.Delete(tmp);
             }
         }
 
@@ -303,12 +377,10 @@ namespace Gemina.Sdk.Tests
             // can't regress to the joined list (TypeScript, Python) or the
             // JSON-quoted scalars (Java) the other SDKs shipped.
             var templateId = Guid.Parse("6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b");
-            var tmp = Path.Combine(Path.GetTempPath(), "probe-two-types.png");
-            File.WriteAllBytes(tmp, PngBytes);
-            try
+            using (var tmp = new TempFile("probe-two-types.png", PngBytes))
             {
                 var captured = await CaptureAsync(c => c.ProcessDocumentAsync(
-                    GeminaDocumentSource.FromFile(tmp),
+                    GeminaDocumentSource.FromFile(tmp.Path),
                     // Not alphabetical, so a sorted or reversed list can't pass.
                     new List<UploadExtractionTypeEnum>
                     {
@@ -345,13 +417,10 @@ namespace Gemina.Sdk.Tests
                     new[] { "correction", "external_id", "extraction_types", "file", "model_type", "template_id", "thinking" },
                     captured.Parts.Select(p => p.Name).Distinct().OrderBy(n => n, StringComparer.Ordinal));
 
-                // The file part is unchanged by the extra fields.
+                // The file part is unchanged by the extra fields, byte for byte.
                 Assert.Equal("image/png", captured.ContentType);
                 Assert.Equal("probe-two-types.png", captured.FileName);
-            }
-            finally
-            {
-                File.Delete(tmp);
+                Assert.Equal(PngBytes, captured.FileBytes);
             }
         }
 
@@ -400,11 +469,9 @@ namespace Gemina.Sdk.Tests
             // Regression: through the raw generated FileTagApi this part went
             // out as application/octet-stream, breaking every FileTag upload
             // against the content-type-driven endpoint.
-            var tmp = Path.Combine(Path.GetTempPath(), "probe-invoice.png");
-            File.WriteAllBytes(tmp, PngBytes);
-            try
+            using (var tmp = new TempFile("probe-invoice.png", PngBytes))
             {
-                using (var fs = File.OpenRead(tmp))
+                using (var fs = File.OpenRead(tmp.Path))
                 {
                     var stream = fs;
                     var captured = await CaptureAsync(
@@ -415,10 +482,6 @@ namespace Gemina.Sdk.Tests
                     Assert.Equal("/api/v1/filetag", captured.Path);
                     Assert.Equal("probe-key", captured.RequestHeaders["X-API-Key"]);
                 }
-            }
-            finally
-            {
-                File.Delete(tmp);
             }
         }
 
