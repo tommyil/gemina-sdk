@@ -1,13 +1,27 @@
 """Offline unit tests for the hand-written helper layer (contract section 3).
 
-The generated API objects are replaced with fakes injected on the client's
-lazy accessors; no network is touched.
+``process_document`` runs the whole generated stack (validation, serializer,
+REST layer, response map) against a fake Gemina API behind
+``httpx.MockTransport``, installed as the client's pooled ``AsyncClient``;
+tests assert on the requests that would go on the network. The add-on suite
+(section 6) replaces the generated ``DocumentApi`` with a fake instead, since
+that path sends no multipart. No network is touched.
+
+Tests named ``test_regression_*`` failed before the multipart list fix
+(two ``extraction_types`` sent as one comma-joined part, booleans sent as
+``True``/``False``); every other test is a guard that passes before and after.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
+from dataclasses import dataclass
+from typing import List, Optional
 
+import httpx
+import pydantic
 import pytest
 
 import gemina.helpers as helpers
@@ -19,6 +33,7 @@ from gemina import (
     GeminaTimeoutError,
     UrlSource,
 )
+from gemina.generated.exceptions import ServiceException, UnprocessableEntityException
 from gemina.generated.models.document_data_out_dto import DocumentDataOutDTO
 from gemina.generated.models.document_processing_meta_out_dto import (
     DocumentProcessingMetaOutDTO,
@@ -26,10 +41,18 @@ from gemina.generated.models.document_processing_meta_out_dto import (
 from gemina.generated.models.document_processing_result_out_dto import (
     DocumentProcessingResultOutDTO,
 )
+from gemina.generated.models.http_validation_error import HTTPValidationError
+from gemina.generated.models.model_type import ModelType
 from gemina.generated.models.upload_extraction_type_enum import UploadExtractionTypeEnum
 from gemina.generated.models.response_status import ResponseStatus
 
 CORRELATION_ID = uuid.uuid4()
+BASE_URL = "http://localhost:1"
+SUBMIT_URL = f"{BASE_URL}/api/v1/documents/requests"
+WEB_SUBMIT_URL = f"{BASE_URL}/api/v1/documents/requests/web"
+POLL_URL = f"{BASE_URL}/api/v1/documents/results/{CORRELATION_ID}"
+
+_NON_TERMINAL = {ResponseStatus.PENDING, ResponseStatus.IN_PROCESS}
 
 
 def make_result(status, correlation_id=CORRELATION_ID, errors=None, data=None):
@@ -42,33 +65,114 @@ def make_result(status, correlation_id=CORRELATION_ID, errors=None, data=None):
     )
 
 
-class FakeDocumentsApi:
-    """Stands in for the generated DocumentApi at the API boundary."""
+# -- the fake API behind httpx.MockTransport ----------------------------------
 
-    def __init__(self, submit_result=None, poll_results=()):
-        self.submit_result = submit_result
-        self.poll_results = list(poll_results)
-        self.submit_calls = []
-        self.web_calls = []
-        self.poll_calls = []
 
-    async def create_document_processing_request(self, **kwargs):
-        self.submit_calls.append(kwargs)
-        return self.submit_result
+@dataclass(frozen=True)
+class Reply:
+    """An explicit HTTP reply: a status code and a raw body."""
 
-    async def create_web_document_processing_request(self, dto):
-        self.web_calls.append(dto)
-        return self.submit_result
+    status: int
+    body: str
 
-    async def get_document_processing_result_by_correlation_id(self, correlation_id):
-        self.poll_calls.append(correlation_id)
-        if len(self.poll_results) > 1:
-            item = self.poll_results.pop(0)
-        else:
-            item = self.poll_results[0]  # keep repeating the last item
+
+class FakeGeminaApi:
+    """The Gemina API behind ``httpx.MockTransport``.
+
+    ``submit`` answers the first POST; ``polls`` answer the result GETs in
+    order, the last one repeating. Each item is a result model (sent as
+    ``202`` from submit, and from a poll ``202`` while non-terminal and
+    ``200`` once terminal, as the API does), a ``Reply``, or an exception the
+    transport raises (a connection error, say).
+    """
+
+    def __init__(self, submit=None, polls=()):
+        self.submit = submit
+        self.polls = list(polls)
+        self.requests: List[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.method == "POST":
+            return self._reply(self.submit, ok_status=202)
+        item = self.polls.pop(0) if len(self.polls) > 1 else self.polls[0]
+        return self._reply(item, ok_status=None)
+
+    @staticmethod
+    def _reply(item, ok_status: Optional[int]) -> httpx.Response:
         if isinstance(item, Exception):
             raise item
-        return item
+        if isinstance(item, Reply):
+            return httpx.Response(
+                item.status,
+                content=item.body.encode(),
+                headers={"Content-Type": "application/json"},
+            )
+        if ok_status is None:
+            ok_status = 202 if item.status in _NON_TERMINAL else 200
+        return httpx.Response(
+            ok_status,
+            content=item.to_json().encode(),
+            headers={"Content-Type": "application/json"},
+        )
+
+    @property
+    def submits(self) -> List[httpx.Request]:
+        return [r for r in self.requests if r.method == "POST"]
+
+    @property
+    def polled(self) -> List[str]:
+        return [str(r.url) for r in self.requests if r.method == "GET"]
+
+
+def serve(client: GeminaClient, fake: FakeGeminaApi) -> httpx.AsyncClient:
+    """Install the fake as the client's pooled ``AsyncClient``, before any
+    request (the REST layer creates its pool lazily on the first one)."""
+    pool = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
+    client.api_client.rest_client.pool_manager = pool
+    return pool
+
+
+@dataclass(frozen=True)
+class Part:
+    name: str
+    value: bytes
+    filename: Optional[str]
+    content_type: Optional[str]
+
+
+def multipart_parts(request: httpx.Request) -> List[Part]:
+    """Split a captured multipart body on the boundary from its own
+    ``Content-Type`` header, returning every part in wire order."""
+    content_type = request.headers["Content-Type"]
+    match = re.fullmatch(r"multipart/form-data; boundary=(\S+)", content_type)
+    assert match, content_type
+    delimiter = b"--" + match.group(1).encode()
+    body = request.content
+    assert body.endswith(delimiter + b"--\r\n")
+    parts = []
+    for chunk in body.split(delimiter)[1:-1]:
+        assert chunk.startswith(b"\r\n") and chunk.endswith(b"\r\n")
+        raw_headers, value = chunk[2:-2].split(b"\r\n\r\n", 1)
+        headers = dict(
+            line.split(": ", 1) for line in raw_headers.decode().split("\r\n")
+        )
+        disposition = headers["Content-Disposition"]
+        filename = re.search(r'; filename="([^"]*)"', disposition)
+        parts.append(
+            Part(
+                name=re.search(r'; name="([^"]*)"', disposition).group(1),
+                value=value,
+                filename=filename.group(1) if filename else None,
+                content_type=headers.get("Content-Type"),
+            )
+        )
+    return parts
+
+
+def text_fields(parts: List[Part]) -> List[tuple]:
+    """The non-file parts as ``(name, text)`` pairs, in wire order."""
+    return [(p.name, p.value.decode()) for p in parts if p.filename is None]
 
 
 class Recorder:
@@ -97,11 +201,164 @@ class FakeClock:
 
 @pytest.fixture
 def client():
-    return GeminaClient("test-api-key", base_url="http://localhost:1")
+    return GeminaClient("test-api-key", base_url=BASE_URL)
 
 
 def install(client, fake):
     client._documents = fake
+
+
+# -- 0. the file submit on the wire -------------------------------------------
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+TEMPLATE_ID = uuid.uuid4()
+
+
+async def test_regression_two_types_send_one_bare_part_per_value(client, tmp_path):
+    """Regression: two extraction types were one ``a,b`` part (a live 422)."""
+    doc = tmp_path / "invoice.png"
+    doc.write_bytes(PNG_BYTES)
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    await client.process_document(
+        doc,
+        [
+            UploadExtractionTypeEnum.INVOICE_HEADERS,
+            UploadExtractionTypeEnum.INVOICE_LINE_ITEMS,
+        ],
+        external_id="inv-42",
+        _sleep=None,
+        _random=None,
+    )
+
+    (submit,) = fake.submits
+    parts = multipart_parts(submit)
+    assert [
+        value for name, value in text_fields(parts) if name == "extraction_types"
+    ] == ["invoice_headers", "invoice_line_items"]
+
+
+async def test_regression_booleans_are_lowercase_text_including_false(client):
+    """Regression: booleans went out as ``True``/``False``."""
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    await client.process_document(
+        PNG_BYTES,
+        [UploadExtractionTypeEnum.INVOICE_HEADERS],
+        thinking=True,
+        evaluation=False,
+        correction=False,
+        include_coordinates=True,
+        _sleep=None,
+        _random=None,
+    )
+
+    fields = dict(text_fields(multipart_parts(fake.submits[0])))
+    assert fields["thinking"] == "true"
+    assert fields["evaluation"] == "false"
+    assert fields["correction"] == "false"
+    assert fields["include_coordinates"] == "true"
+
+
+async def test_file_submit_wire_scalars_file_host_auth_and_user_agent(client, tmp_path):
+    """Guard: every other part, the URL, auth, UA and the shared pool."""
+    doc = tmp_path / "invoice.png"
+    doc.write_bytes(PNG_BYTES)
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    pool = serve(client, fake)
+
+    await client.process_document(
+        doc,
+        [UploadExtractionTypeEnum.CUSTOM_TEMPLATE],
+        external_id="inv-42",
+        template_id=TEMPLATE_ID,
+        model_type=ModelType.VELOX,
+        _sleep=None,
+        _random=None,
+    )
+
+    (submit,) = fake.submits
+    assert str(submit.url) == SUBMIT_URL
+    assert submit.headers["X-API-Key"] == "test-api-key"
+    assert submit.headers["User-Agent"] == f"gemina-sdk-python/{__version__}"
+    assert submit.headers["Accept"] == "application/json"
+    # The REST layer's own timeout, so the request went through it.
+    assert submit.extensions["timeout"]["read"] == 300
+    # The shared pool served the request and is still the client's pool.
+    assert client.api_client.rest_client.pool_manager is pool
+
+    parts = multipart_parts(submit)
+    # Options left out (the four booleans, end_user_id) are not sent at all;
+    # every value is plain text. Booleans: see the regression test above.
+    assert sorted(text_fields(parts)) == sorted(
+        [
+            ("external_id", "inv-42"),
+            ("extraction_types", "custom_template"),
+            ("model_type", "velox"),
+            ("template_id", str(TEMPLATE_ID)),
+        ]
+    )
+    (file_part,) = [p for p in parts if p.filename is not None]
+    assert file_part.name == "file"
+    assert file_part.filename == "invoice.png"
+    assert file_part.content_type == "image/png"
+    assert file_part.value == PNG_BYTES
+
+
+@pytest.mark.parametrize(
+    ("source", "filename", "content_type"),
+    [
+        # Sniffable bytes get a synthetic name with the sniffed extension.
+        (PNG_BYTES, "document.png", "image/png"),
+        # Unrecognised bytes keep the generated client's bare-bytes naming.
+        (b"data", "file", "application/octet-stream"),
+    ],
+)
+async def test_raw_bytes_filename_and_mime_on_the_wire(
+    client, source, filename, content_type
+):
+    """Guard: what an anonymous byte source is named on the wire."""
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    await client.process_document(
+        source, [UploadExtractionTypeEnum.OCR], _sleep=None, _random=None
+    )
+
+    (file_part,) = [p for p in multipart_parts(fake.submits[0]) if p.filename]
+    assert (file_part.filename, file_part.content_type) == (filename, content_type)
+    assert file_part.value == source
+
+
+async def test_filename_bytes_tuple_is_not_a_supported_source(client):
+    """Guard: ``(filename, bytes)`` is not part of the public signature; pass
+    a path or a named binary file object to choose the filename."""
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    with pytest.raises(TypeError, match="Unsupported document source"):
+        await client.process_document(
+            ("invoice.png", PNG_BYTES), [UploadExtractionTypeEnum.OCR]
+        )
+    assert fake.requests == []
+
+
+async def test_string_boolean_fails_local_validation_without_a_request(client):
+    """Guard: ``thinking="false"`` (a string, as the raw-HTTP tutorial builds
+    it) is refused by the generated ``@validate_call`` before any request; a
+    bypassed validation would turn it into a paid submit."""
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    with pytest.raises(pydantic.ValidationError):
+        await client.process_document(
+            PNG_BYTES,
+            [UploadExtractionTypeEnum.INVOICE_HEADERS],
+            thinking="false",
+        )
+    assert fake.requests == []
 
 
 # -- 1. happy path -----------------------------------------------------------
@@ -111,15 +368,15 @@ async def test_happy_path_submit_two_nonterminal_polls_then_success(client):
     success = make_result(
         ResponseStatus.SUCCESS, data=DocumentDataOutDTO(extractions=[])
     )
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[
             make_result(ResponseStatus.IN_PROCESS),
             make_result(ResponseStatus.PENDING),
             success,
         ],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     result = await client.process_document(
@@ -129,27 +386,26 @@ async def test_happy_path_submit_two_nonterminal_polls_then_success(client):
         _random=lambda: 0.5,  # jitter factor exactly 1.0
     )
 
-    assert result is success
+    assert result.model_dump() == success.model_dump()
     assert result.status == ResponseStatus.SUCCESS
-    # submitted once via the file endpoint, never via web
-    assert len(fake.submit_calls) == 1
-    assert fake.web_calls == []
+    # submitted once (202) via the file endpoint, never via web
+    assert [str(r.url) for r in fake.submits] == [SUBMIT_URL]
     # polled with the correlation id from the submit response, three times
-    assert fake.poll_calls == [CORRELATION_ID] * 3
+    assert fake.polled == [POLL_URL] * 3
     assert len(recorder.waits) == 3
 
 
 async def test_submit_already_terminal_skips_polling(client):
     success = make_result(ResponseStatus.SUCCESS)
-    fake = FakeDocumentsApi(submit_result=success)
-    install(client, fake)
+    fake = FakeGeminaApi(submit=success)
+    serve(client, fake)
 
     result = await client.process_document(
         b"data", [UploadExtractionTypeEnum.OCR], _sleep=None, _random=None
     )
 
-    assert result is success
-    assert fake.poll_calls == []
+    assert result.model_dump() == success.model_dump()
+    assert fake.polled == []
 
 
 # -- 2. terminal failed ------------------------------------------------------
@@ -157,11 +413,11 @@ async def test_submit_already_terminal_skips_polling(client):
 
 async def test_failed_raises_processing_error_with_result(client):
     failed = make_result(ResponseStatus.FAILED, errors=[{"code": "unreadable"}])
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[failed],
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[failed],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     with pytest.raises(GeminaProcessingError) as excinfo:
@@ -172,22 +428,95 @@ async def test_failed_raises_processing_error_with_result(client):
             _random=lambda: 0.5,
         )
 
-    assert excinfo.value.result is failed
+    assert excinfo.value.result.model_dump() == failed.model_dump()
     assert excinfo.value.result.errors == [{"code": "unreadable"}]
 
 
 async def test_failed_on_submit_raises_without_polling(client):
     failed = make_result(ResponseStatus.FAILED, errors=[{"code": "bad_file"}])
-    fake = FakeDocumentsApi(submit_result=failed)
-    install(client, fake)
+    fake = FakeGeminaApi(submit=failed)
+    serve(client, fake)
 
     with pytest.raises(GeminaProcessingError) as excinfo:
         await client.process_document(
             b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
         )
 
-    assert excinfo.value.result is failed
-    assert fake.poll_calls == []
+    assert excinfo.value.result.model_dump() == failed.model_dump()
+    assert fake.polled == []
+
+
+async def test_failed_result_served_as_500_on_submit_raises_processing_error(client):
+    """Guard: a terminal ``failed`` body on a 500 submit (the generated map has
+    no 500) becomes ``GeminaProcessingError``, sent exactly once."""
+    failed = make_result(ResponseStatus.FAILED, errors=[{"code": "engine_error"}])
+    fake = FakeGeminaApi(submit=Reply(500, failed.to_json()))
+    serve(client, fake)
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.process_document(
+            b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
+        )
+
+    assert excinfo.value.result.errors == [{"code": "engine_error"}]
+    assert isinstance(excinfo.value.__cause__, ServiceException)
+    assert len(fake.submits) == 1
+    assert fake.polled == []
+
+
+async def test_field_error_422_raises_unprocessable_with_validation_error(client):
+    """Guard: FastAPI's field-error 422 stays the generated
+    ``UnprocessableEntityException`` carrying ``HTTPValidationError``."""
+    body = {
+        "detail": [
+            {
+                "loc": ["body", "extraction_types", 0],
+                "msg": "Input should be 'ocr', 'invoice_headers' or ...",
+                "type": "enum",
+            }
+        ]
+    }
+    fake = FakeGeminaApi(submit=Reply(422, json.dumps(body)))
+    serve(client, fake)
+
+    with pytest.raises(UnprocessableEntityException) as excinfo:
+        await client.process_document(
+            b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
+        )
+
+    assert isinstance(excinfo.value.data, HTTPValidationError)
+    assert excinfo.value.data.detail[0].loc[1].actual_instance == "extraction_types"
+    assert len(fake.submits) == 1
+    assert fake.polled == []
+
+
+async def test_business_rule_422_raises_processing_error_with_result(client):
+    """Guard: a business-rule 422 (the API's failed envelope with an object
+    ``meta``, as for an undersized file) becomes ``GeminaProcessingError``."""
+    body = {
+        "status": "failed",
+        "meta": {"externalId": None, "correlationId": None, "userId": None},
+        "data": None,
+        "errors": [
+            {
+                "error_code": "UNPROCESSABLE_ERROR",
+                "description": "File size cannot be lower than 1KB. "
+                "Please try uploading a larger file.",
+            }
+        ],
+    }
+    fake = FakeGeminaApi(submit=Reply(422, json.dumps(body)))
+    serve(client, fake)
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.process_document(
+            b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
+        )
+
+    assert excinfo.value.result.status == ResponseStatus.FAILED
+    assert excinfo.value.result.errors[0]["error_code"] == "UNPROCESSABLE_ERROR"
+    assert isinstance(excinfo.value.__cause__, UnprocessableEntityException)
+    assert len(fake.submits) == 1
 
 
 # -- 3. timeout ---------------------------------------------------------------
@@ -199,11 +528,11 @@ async def test_timeout_raises_with_correlation_id_and_last_result(
     clock = FakeClock()
     monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
     last = make_result(ResponseStatus.IN_PROCESS)
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.PENDING),
-        poll_results=[last],  # never terminal
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.PENDING),
+        polls=[last],  # never terminal
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder(clock=clock)
 
     with pytest.raises(GeminaTimeoutError) as excinfo:
@@ -217,8 +546,8 @@ async def test_timeout_raises_with_correlation_id_and_last_result(
 
     # waits 2.0 (t=2.0), poll; wait 3.0 (t=5.0 >= 4.0) -> timeout at loop top
     assert excinfo.value.correlation_id == CORRELATION_ID
-    assert excinfo.value.last_result is last
-    assert fake.poll_calls == [CORRELATION_ID] * 2
+    assert excinfo.value.last_result.model_dump() == last.model_dump()
+    assert fake.polled == [POLL_URL] * 2
     assert recorder.waits == pytest.approx([2.0, 3.0])
 
 
@@ -227,12 +556,12 @@ async def test_timeout_raises_with_correlation_id_and_last_result(
 
 async def test_backoff_schedule_grows_1_5x_capped_at_max(client):
     n_polls = 8
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[make_result(ResponseStatus.IN_PROCESS)] * (n_polls - 1)
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[make_result(ResponseStatus.IN_PROCESS)] * (n_polls - 1)
         + [make_result(ResponseStatus.SUCCESS)],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     await client.process_document(
@@ -250,12 +579,12 @@ async def test_backoff_schedule_grows_1_5x_capped_at_max(client):
 async def test_backoff_jitter_stays_within_bounds(client):
     # cycle through the extremes and a midpoint of random()'s range
     randoms = [0.0, 1.0, 0.25, 0.75, 0.5, 0.0, 1.0]
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[make_result(ResponseStatus.IN_PROCESS)] * (len(randoms) - 1)
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[make_result(ResponseStatus.IN_PROCESS)] * (len(randoms) - 1)
         + [make_result(ResponseStatus.SUCCESS)],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
     values = iter(randoms)
 
@@ -275,12 +604,12 @@ async def test_backoff_jitter_stays_within_bounds(client):
 
 
 async def test_custom_polling_knobs(client):
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[make_result(ResponseStatus.IN_PROCESS)] * 3
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[make_result(ResponseStatus.IN_PROCESS)] * 3
         + [make_result(ResponseStatus.SUCCESS)],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     await client.process_document(
@@ -297,55 +626,55 @@ async def test_custom_polling_knobs(client):
 
 # -- 5. URL source routes to the web endpoint ---------------------------------
 
+SAMPLE_URL = (
+    "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/"
+    "sample-invoice-1.png"
+)
 
-async def test_url_source_routes_to_web_endpoint(client):
-    fake = FakeDocumentsApi(submit_result=make_result(ResponseStatus.SUCCESS))
-    install(client, fake)
+
+async def test_url_source_sends_json_with_external_id_to_web_endpoint(client):
+    """Guard: the URL submit's JSON body carries ``externalId``."""
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
 
     await client.process_document(
-        UrlSource("https://example.com/invoice.pdf"),
-        [UploadExtractionTypeEnum.INVOICE_HEADERS],
+        UrlSource(SAMPLE_URL),
+        [
+            UploadExtractionTypeEnum.INVOICE_HEADERS,
+            UploadExtractionTypeEnum.INVOICE_LINE_ITEMS,
+        ],
         external_id="inv-42",
         end_user_id="user-7",
+        evaluation=False,
         _sleep=None,
         _random=None,
     )
 
-    assert fake.submit_calls == []
-    assert len(fake.web_calls) == 1
-    dto = fake.web_calls[0]
-    assert dto.url == "https://example.com/invoice.pdf"
-    assert dto.external_id == "inv-42"
-    assert dto.end_user_id == "user-7"
-    assert dto.extraction_types == [UploadExtractionTypeEnum.INVOICE_HEADERS]
-
-
-async def test_file_path_routes_to_multipart_endpoint(client, tmp_path):
-    doc = tmp_path / "invoice.png"
-    doc.write_bytes(b"\x89PNG-fake")
-    fake = FakeDocumentsApi(submit_result=make_result(ResponseStatus.SUCCESS))
-    install(client, fake)
-
-    await client.process_document(
-        doc,  # pathlib.Path
-        [UploadExtractionTypeEnum.INVOICE_HEADERS],
-        _sleep=None,
-        _random=None,
-    )
-
-    assert fake.web_calls == []
-    assert len(fake.submit_calls) == 1
-    call = fake.submit_calls[0]
-    assert call["file"] == str(doc)  # generated client opens paths itself
-    assert call["extraction_types"] == [UploadExtractionTypeEnum.INVOICE_HEADERS]
-    assert call["external_id"]  # auto-generated when omitted
+    (submit,) = fake.submits
+    assert str(submit.url) == WEB_SUBMIT_URL
+    assert submit.headers["Content-Type"] == "application/json"
+    assert submit.headers["X-API-Key"] == "test-api-key"
+    # The helper passes every option to the DTO, so options left out go as
+    # explicit nulls, which the API reads as "use the account setting".
+    assert json.loads(submit.content) == {
+        "url": SAMPLE_URL,
+        "externalId": "inv-42",
+        "endUserId": "user-7",
+        "extractionTypes": ["invoice_headers", "invoice_line_items"],
+        "evaluation": False,
+        "thinking": None,
+        "correction": None,
+        "includeCoordinates": None,
+        "modelType": None,
+        "templateId": None,
+    }
 
 
 async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
     doc = tmp_path / "receipt.pdf"
     doc.write_bytes(b"%PDF-fake")
-    fake = FakeDocumentsApi(submit_result=make_result(ResponseStatus.SUCCESS))
-    install(client, fake)
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
 
     with open(doc, "rb") as handle:
         await client.process_document(
@@ -355,7 +684,24 @@ async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
             _random=None,
         )
 
-    assert fake.submit_calls[0]["file"] == ("receipt.pdf", b"%PDF-fake")
+    (file_part,) = [p for p in multipart_parts(fake.submits[0]) if p.filename]
+    assert (file_part.filename, file_part.content_type) == (
+        "receipt.pdf",
+        "application/pdf",
+    )
+    assert file_part.value == b"%PDF-fake"
+
+
+async def test_external_id_generated_when_omitted(client):
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.SUCCESS))
+    serve(client, fake)
+
+    await client.process_document(
+        b"data", [UploadExtractionTypeEnum.OCR], _sleep=None, _random=None
+    )
+
+    fields = dict(text_fields(multipart_parts(fake.submits[0])))
+    assert re.fullmatch(r"[0-9a-f]{32}", fields["external_id"])
 
 
 # -- 5b. anonymous byte sources get a sniffed filename ------------------------
@@ -365,7 +711,6 @@ async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
 # ingress (declared MIME OR extension) 415s even for supported formats.
 
 HEIC_BYTES = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"
-PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
 
 
 def test_heic_bytes_get_synthetic_filename():
@@ -435,21 +780,12 @@ async def test_failed_result_served_as_http_error_raises_processing_error(client
     # The live API serves terminal `failed` results with an HTTP 500, which
     # the generated client turns into ServiceException before terminal
     # handling sees it. The helper must unwrap it into GeminaProcessingError.
-    from gemina.generated.exceptions import ServiceException
-
     failed = make_result(ResponseStatus.FAILED, errors=[{"code": "engine_error"}])
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[Reply(500, failed.to_json())],
     )
-
-    async def raise_500(correlation_id):
-        fake.poll_calls.append(correlation_id)
-        raise ServiceException(
-            status=500, reason="Internal Server Error", body=failed.to_json()
-        )
-
-    fake.get_document_processing_result_by_correlation_id = raise_500
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     with pytest.raises(GeminaProcessingError) as excinfo:
@@ -464,31 +800,23 @@ async def test_failed_result_served_as_http_error_raises_processing_error(client
     assert excinfo.value.result.errors == [{"code": "engine_error"}]
     assert excinfo.value.result.meta.correlation_id == CORRELATION_ID
     # terminal `failed` is never treated as transient: exactly one poll
-    assert len(fake.poll_calls) == 1
+    assert len(fake.polled) == 1
 
 
 # -- transient poll failures are retried ---------------------------------------
 
 
 async def test_transient_poll_errors_retried_then_success(client):
-    import httpx
-
-    from gemina.generated.exceptions import ServiceException
-
     success = make_result(ResponseStatus.SUCCESS)
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[
-            ServiceException(
-                status=503,
-                reason="Service Unavailable",
-                body="upstream connect error",  # not a result body
-            ),
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[
+            Reply(503, "upstream connect error"),  # not a result body
             httpx.ConnectError("connection reset by peer"),
             success,
         ],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     result = await client.process_document(
@@ -498,26 +826,19 @@ async def test_transient_poll_errors_retried_then_success(client):
         _random=lambda: 0.5,
     )
 
-    assert result is success
-    assert fake.poll_calls == [CORRELATION_ID] * 3
+    assert result.model_dump() == success.model_dump()
+    assert fake.polled == [POLL_URL] * 3
     # backoff schedule keeps growing across failed attempts
     assert recorder.waits == pytest.approx([2.0, 3.0, 4.5])
 
 
 async def test_three_consecutive_transient_errors_rethrow_last_unchanged(client):
-    from gemina.generated.exceptions import ServiceException
-
-    blips = [
-        ServiceException(
-            status=503, reason="Service Unavailable", body='{"detail": "blip"}'
-        )
-        for _ in range(3)
-    ]
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=list(blips),
+    blips = [Reply(503, json.dumps({"detail": f"blip {n}"})) for n in range(3)]
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=list(blips),
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     with pytest.raises(ServiceException) as excinfo:
@@ -528,31 +849,27 @@ async def test_three_consecutive_transient_errors_rethrow_last_unchanged(client)
             _random=lambda: 0.5,
         )
 
-    assert excinfo.value is blips[2]  # the last error, unchanged
-    assert fake.poll_calls == [CORRELATION_ID] * 3
+    # the last error, unchanged
+    assert excinfo.value.status == 503
+    assert excinfo.value.body == blips[2].body
+    assert fake.polled == [POLL_URL] * 3
 
 
 async def test_transient_failure_counter_resets_on_successful_poll(client):
-    from gemina.generated.exceptions import ServiceException
-
-    def blip():
-        return ServiceException(
-            status=502, reason="Bad Gateway", body='{"detail": "lb blip"}'
-        )
-
+    blip = Reply(502, json.dumps({"detail": "lb blip"}))
     success = make_result(ResponseStatus.SUCCESS)
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS),
-        poll_results=[
-            blip(),
-            blip(),
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[
+            blip,
+            blip,
             make_result(ResponseStatus.IN_PROCESS),  # resets the counter
-            blip(),
-            blip(),
+            blip,
+            blip,
             success,
         ],
     )
-    install(client, fake)
+    serve(client, fake)
     recorder = Recorder()
 
     result = await client.process_document(
@@ -562,43 +879,33 @@ async def test_transient_failure_counter_resets_on_successful_poll(client):
         _random=lambda: 0.5,
     )
 
-    assert result is success
-    assert fake.poll_calls == [CORRELATION_ID] * 6
+    assert result.model_dump() == success.model_dump()
+    assert fake.polled == [POLL_URL] * 6
 
 
 async def test_submit_errors_are_not_retried(client):
-    from gemina.generated.exceptions import ServiceException
-
-    fake = FakeDocumentsApi()
-    boom = ServiceException(
-        status=503, reason="Service Unavailable", body='{"detail": "upstream down"}'
-    )
-
-    async def submit_raises(**kwargs):
-        fake.submit_calls.append(kwargs)
-        raise boom
-
-    fake.create_document_processing_request = submit_raises
-    install(client, fake)
+    body = json.dumps({"detail": "upstream down"})
+    fake = FakeGeminaApi(submit=Reply(503, body))
+    serve(client, fake)
 
     with pytest.raises(ServiceException) as excinfo:
         await client.process_document(
             b"data", [UploadExtractionTypeEnum.INVOICE_HEADERS], _sleep=None, _random=None
         )
 
-    assert excinfo.value is boom
-    assert len(fake.submit_calls) == 1  # single attempt, passed through
-    assert fake.poll_calls == []
+    assert (excinfo.value.status, excinfo.value.body) == (503, body)
+    assert len(fake.submits) == 1  # single attempt, passed through
+    assert fake.polled == []
 
 
 # -- malformed responses / bad input ------------------------------------------
 
 
 async def test_nonterminal_submit_without_correlation_id_raises(client):
-    fake = FakeDocumentsApi(
-        submit_result=make_result(ResponseStatus.IN_PROCESS, correlation_id=None)
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS, correlation_id=None)
     )
-    install(client, fake)
+    serve(client, fake)
 
     with pytest.raises(GeminaError) as excinfo:
         await client.process_document(
@@ -608,9 +915,11 @@ async def test_nonterminal_submit_without_correlation_id_raises(client):
 
 
 async def test_empty_extraction_types_rejected(client):
-    install(client, FakeDocumentsApi())
+    fake = FakeGeminaApi()
+    serve(client, fake)
     with pytest.raises(ValueError):
         await client.process_document(b"data", [])
+    assert fake.requests == []
 
 
 # -- facade wiring -------------------------------------------------------------
@@ -618,7 +927,7 @@ async def test_empty_extraction_types_rejected(client):
 
 def test_configuration_api_key_host_and_user_agent(client):
     assert client.configuration.api_key == {"APIKeyHeader": "test-api-key"}
-    assert client.configuration.host == "http://localhost:1"
+    assert client.configuration.host == BASE_URL
     assert client.api_client.user_agent == f"gemina-sdk-python/{__version__}"
     # Auth comes solely from Configuration's declared security schemes; the
     # facade must not inject credential default headers (every protected op
@@ -629,7 +938,7 @@ def test_configuration_api_key_host_and_user_agent(client):
 
 
 def test_with_session_token_uses_bearer_scheme():
-    client = GeminaClient.with_session_token("tok-123", base_url="http://localhost:1")
+    client = GeminaClient.with_session_token("tok-123", base_url=BASE_URL)
     assert client.configuration.access_token == "tok-123"
     assert client.configuration.api_key == {}
     auth = client.configuration.auth_settings()
