@@ -696,7 +696,7 @@ function sendExtractionTypesAsSeparateParts(
 ): InitOverrideFunction {
   return async ({ init }) => {
     const body: unknown = init.body;
-    if (!(body instanceof FormData)) {
+    if (!isFormDataLike(body)) {
       throw new GeminaError(
         'Internal error: the generated document upload did not build a FormData body',
       );
@@ -705,8 +705,22 @@ function sendExtractionTypesAsSeparateParts(
     for (const extractionType of extractionTypes) {
       body.append('extraction_types', extractionType);
     }
-    return { body };
+    return { body: init.body };
   };
+}
+
+/**
+ * Checked by shape, not `instanceof FormData`: a FormData built in another JS
+ * realm (an iframe, a vm context) has a different constructor but is just as
+ * valid a body. These two methods are all the override uses.
+ */
+function isFormDataLike(body: unknown): body is Pick<FormData, 'append' | 'delete'> {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    typeof (body as FormData).append === 'function' &&
+    typeof (body as FormData).delete === 'function'
+  );
 }
 
 /**
