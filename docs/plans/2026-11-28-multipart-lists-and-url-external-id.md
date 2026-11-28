@@ -685,6 +685,8 @@ Label each test as one or the other in its name or docstring.
   - A second copy of the 392 KB fixture inside `sdks/php` would be
     duplication for a path nobody uses.
 
+**Round 10: no findings.** The SDK review loop is closed.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
