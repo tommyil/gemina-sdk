@@ -139,21 +139,19 @@ final class GeminaDocumentApi extends DocumentApi {
     }
 
     /**
-     * The value's wire string ({@link ApiClient#parameterToString}) as a
-     * plain-text part, the way the generated writer sends a {@code String};
-     * one part per item of a list, none for an unset value.
+     * Each of the value's {@link GeminaApiClient#partValues} as a plain-text
+     * part holding its {@link ApiClient#parameterToString} wire string, the
+     * way {@link GeminaApiClient} sends it. Only an unset option (a
+     * {@code null} value) is left out; a {@code null} list item is sent as an
+     * empty part, as the default client sends it.
      */
     private static void addTextParts(MultipartBody.Builder form, ApiClient apiClient, String name, Object value) {
         if (value == null) {
             return;
         }
-        if (value instanceof List) {
-            for (Object item : (List<?>) value) {
-                addTextParts(form, apiClient, name, item);
-            }
-            return;
+        for (Object item : GeminaApiClient.partValues(value)) {
+            form.addPart(Headers.of("Content-Disposition", "form-data; name=\"" + name + "\""),
+                    RequestBody.create(apiClient.parameterToString(item), TEXT_PLAIN));
         }
-        form.addPart(Headers.of("Content-Disposition", "form-data; name=\"" + name + "\""),
-                RequestBody.create(apiClient.parameterToString(value), TEXT_PLAIN));
     }
 }

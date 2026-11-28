@@ -1,6 +1,7 @@
 package co.gemina.sdk;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,16 +57,22 @@ public class GeminaApiClient extends ApiClient {
     public RequestBody buildRequestBodyMultipart(Map<String, Object> formParams) {
         MultipartBody.Builder mpBuilder = new MultipartBody.Builder().setType(MultipartBody.FORM);
         for (Map.Entry<String, Object> param : formParams.entrySet()) {
-            Object value = param.getValue();
-            if (value instanceof List) {
-                for (Object item : (List<?>) value) {
-                    addFormPart(mpBuilder, param.getKey(), item);
-                }
-            } else {
-                addFormPart(mpBuilder, param.getKey(), value);
+            for (Object item : partValues(param.getValue())) {
+                addFormPart(mpBuilder, param.getKey(), item);
             }
         }
         return mpBuilder.build();
+    }
+
+    /**
+     * The values one form field is sent as, one part each: every item of a
+     * list, in order, or the value itself. Nothing is skipped: a {@code null}
+     * item becomes an empty part ({@link #parameterToString} of {@code null}),
+     * which the API rejects, instead of a shorter list it would accept. Shared
+     * with {@code GeminaDocumentApi}'s writer for plain clients.
+     */
+    static List<?> partValues(Object value) {
+        return value instanceof List ? (List<?>) value : Collections.singletonList(value);
     }
 
     private void addFormPart(MultipartBody.Builder mpBuilder, String key, Object value) {
