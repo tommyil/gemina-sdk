@@ -103,7 +103,11 @@ public class GeminaClient {
      * {@link ApiClient}. For direct calls to the other document file routes
      * ({@code /requests/user}, {@code /uploads}, {@code /uploads/user}), pass a
      * {@link GeminaApiClient}: the plain generated one JSON-encodes their form
-     * values and the API rejects them with a 422.</p>
+     * values and the API rejects them with a 422. Extend
+     * {@link GeminaApiClient} too if your client overrides {@code buildCall}:
+     * the file submit has to rebuild a plain client's call to correct its
+     * body, so a {@code buildCall} override (a per-call timeout, say) does
+     * not reach it.</p>
      */
     public GeminaClient(ApiClient apiClient) {
         if (apiClient == null) {

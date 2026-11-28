@@ -7,8 +7,6 @@ import java.util.Map;
 
 import co.gemina.sdk.generated.ApiClient;
 
-import okhttp3.Headers;
-import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.RequestBody;
 
@@ -42,50 +40,35 @@ import okhttp3.RequestBody;
  */
 public class GeminaApiClient extends ApiClient {
 
-    private static final MediaType TEXT_PLAIN = MediaType.get("text/plain");
-
+    /**
+     * One part per value, and one per item of a list. Files go through the
+     * inherited {@code addPartToMultiPartBuilder(..., File)} hook, so a
+     * subclass that customizes the file part keeps doing so. Every other
+     * value is sent as its {@link #parameterToString} wire string (an enum's
+     * value, a UUID's {@code toString}, {@code true}/{@code false}), which the
+     * inherited hook writes as a plain-text part.
+     */
     @Override
     public RequestBody buildRequestBodyMultipart(Map<String, Object> formParams) {
-        return multipartForm(this, formParams);
-    }
-
-    /**
-     * The multipart body for {@code formParams}, as the API reads a form.
-     * {@code client} supplies the value formatting
-     * ({@link ApiClient#parameterToString}: an enum's value, a UUID's
-     * {@code toString}, {@code true}/{@code false}) and the file Content-Type
-     * guess, so a request built for a plain generated client keeps that
-     * client's own behaviour for both.
-     *
-     * @param client     the client the request is built for
-     * @param formParams form field name to value: a {@link File}, a scalar,
-     *                   or a {@link List} of either (one part per item)
-     */
-    static MultipartBody multipartForm(ApiClient client, Map<String, Object> formParams) {
-        MultipartBody.Builder body = new MultipartBody.Builder().setType(MultipartBody.FORM);
+        MultipartBody.Builder mpBuilder = new MultipartBody.Builder().setType(MultipartBody.FORM);
         for (Map.Entry<String, Object> param : formParams.entrySet()) {
             Object value = param.getValue();
             if (value instanceof List) {
                 for (Object item : (List<?>) value) {
-                    addFormPart(client, body, param.getKey(), item);
+                    addFormPart(mpBuilder, param.getKey(), item);
                 }
             } else {
-                addFormPart(client, body, param.getKey(), value);
+                addFormPart(mpBuilder, param.getKey(), value);
             }
         }
-        return body.build();
+        return mpBuilder.build();
     }
 
-    /** One part: a file with its name and Content-Type, or the value's wire string as plain text. */
-    private static void addFormPart(ApiClient client, MultipartBody.Builder body, String name, Object value) {
+    private void addFormPart(MultipartBody.Builder mpBuilder, String key, Object value) {
         if (value instanceof File) {
-            File file = (File) value;
-            Headers headers = Headers.of("Content-Disposition",
-                    "form-data; name=\"" + name + "\"; filename=\"" + file.getName() + "\"");
-            body.addPart(headers, RequestBody.create(file, MediaType.parse(client.guessContentTypeFromFile(file))));
+            addPartToMultiPartBuilder(mpBuilder, key, (File) value);
         } else {
-            Headers headers = Headers.of("Content-Disposition", "form-data; name=\"" + name + "\"");
-            body.addPart(headers, RequestBody.create(client.parameterToString(value), TEXT_PLAIN));
+            addPartToMultiPartBuilder(mpBuilder, key, (Object) parameterToString(value));
         }
     }
 

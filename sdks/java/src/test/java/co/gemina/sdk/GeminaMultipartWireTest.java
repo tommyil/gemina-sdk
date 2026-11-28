@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -33,14 +34,19 @@ import com.google.gson.JsonParser;
 import co.gemina.sdk.generated.ApiCallback;
 import co.gemina.sdk.generated.ApiClient;
 import co.gemina.sdk.generated.ApiException;
+import co.gemina.sdk.generated.Pair;
 import co.gemina.sdk.generated.api.DocumentApi;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 import co.gemina.sdk.generated.model.ModelType;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 
+import okhttp3.Call;
+import okhttp3.Headers;
+import okhttp3.MediaType;
 import okhttp3.MultipartBody;
 import okhttp3.OkHttpClient;
+import okhttp3.RequestBody;
 
 /**
  * Wire tests for file and URL submits: each request is captured at a local
@@ -464,6 +470,125 @@ class GeminaMultipartWireTest {
             assertEquals(422, exception.getCode());
             assertEquals(fieldError, exception.getResponseBody());
             assertEquals(Collections.singletonList("POST /api/v1/documents/requests"), paths(server.requests()));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Hooks of an injected client: its buildCall and its file-part writer.
+    // ------------------------------------------------------------------
+
+    private static final String NEUTRAL_FILENAME = "document.png";
+
+    /** A file-part writer that hides the on-disk filename, as a privacy-minded caller might. */
+    private static void addNeutralFilePart(MultipartBody.Builder mpBuilder, String key, File file) {
+        Headers headers = Headers.of("Content-Disposition",
+                "form-data; name=\"" + key + "\"; filename=\"" + NEUTRAL_FILENAME + "\"");
+        mpBuilder.addPart(headers, RequestBody.create(file, MediaType.get("image/png")));
+    }
+
+    /** A GeminaApiClient whose file parts carry a neutral filename. */
+    private static final class NeutralFilenameGeminaApiClient extends GeminaApiClient {
+        @Override
+        protected void addPartToMultiPartBuilder(MultipartBody.Builder mpBuilder, String key, File file) {
+            addNeutralFilePart(mpBuilder, key, file);
+        }
+    }
+
+    /** A plain generated client whose file parts carry a neutral filename. */
+    private static final class NeutralFilenamePlainApiClient extends ApiClient {
+        @Override
+        protected void addPartToMultiPartBuilder(MultipartBody.Builder mpBuilder, String key, File file) {
+            addNeutralFilePart(mpBuilder, key, file);
+        }
+    }
+
+    /** A GeminaApiClient that gives every call it finalizes a short call timeout. */
+    private static final class PerCallTimeoutGeminaApiClient extends GeminaApiClient {
+        @Override
+        public Call buildCall(String baseUrl, String path, String method, List<Pair> queryParams,
+                List<Pair> collectionQueryParams, Object body, Map<String, String> headerParams,
+                Map<String, String> cookieParams, Map<String, Object> formParams, String[] authNames,
+                ApiCallback callback) throws ApiException {
+            Call call = super.buildCall(baseUrl, path, method, queryParams, collectionQueryParams, body,
+                    headerParams, cookieParams, formParams, authNames, callback);
+            call.timeout().timeout(200, TimeUnit.MILLISECONDS);
+            return call;
+        }
+    }
+
+    @Test
+    void regression_injectedGeminaApiClient_perCallTimeoutSetInBuildCallAppliesToTheFileSubmit()
+            throws Exception {
+        try (CaptureServer server = CaptureServer.start(request -> {
+            try {
+                Thread.sleep(2000); // longer than the per-call timeout
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new CaptureServer.Response(500, "{\"detail\":\"too late\"}");
+        })) {
+            GeminaApiClient apiClient = new PerCallTimeoutGeminaApiClient();
+            apiClient.setBasePath(server.url());
+            apiClient.setApiKey("injected-key");
+            GeminaClient client = new GeminaClient(apiClient);
+
+            ApiException exception = assertThrows(ApiException.class,
+                    () -> client.processDocument(
+                            GeminaDocumentSource.fromFile(invoicePng()), TWO_TYPES, submissionOptions()));
+
+            assertTrue(exception.getCause() instanceof InterruptedIOException,
+                    "expected the call timeout, got " + exception.getCause());
+        }
+    }
+
+    @Test
+    void regression_injectedGeminaApiClient_fileHookNamesTheFileOnDocumentAndFileTagUploads()
+            throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaApiClient apiClient = new NeutralFilenameGeminaApiClient();
+            apiClient.setBasePath(server.url());
+            apiClient.setApiKey("injected-key");
+            GeminaClient client = new GeminaClient(apiClient);
+            File file = invoicePng();
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+            assertThrows(ApiException.class, () -> client.fileTag().tagDocument(file)); // 404 at this server
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(Arrays.asList(
+                    "POST /api/v1/documents/requests",
+                    "GET /api/v1/documents/results/" + correlationId,
+                    "POST /api/v1/filetag"), paths(requests));
+            assertEquals(NEUTRAL_FILENAME, MultipartForm.parse(requests.get(0)).single("file").filename);
+            assertPlainText(MultipartForm.parse(requests.get(0)).single("model_type"), "velox");
+            assertEquals(NEUTRAL_FILENAME, MultipartForm.parse(requests.get(2)).single("file").filename);
+        }
+    }
+
+    @Test
+    void regression_injectedPlainApiClient_fileHookIsKeptOnTheFileSubmit() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            ApiClient apiClient = new NeutralFilenamePlainApiClient();
+            apiClient.setBasePath(server.url());
+            apiClient.setApiKey("injected-key");
+            GeminaClient client = new GeminaClient(apiClient);
+
+            client.processDocument(GeminaDocumentSource.fromFile(invoicePng()), TWO_TYPES, submissionOptions());
+
+            MultipartForm form = MultipartForm.parse(server.requests().get(0));
+            MultipartForm.Part filePart = form.single("file");
+            assertEquals(NEUTRAL_FILENAME, filePart.filename);
+            assertArrayEquals(PNG_BYTES, filePart.body);
+            List<MultipartForm.Part> types = form.named("extraction_types");
+            assertEquals(2, types.size());
+            assertPlainText(types.get(0), "invoice_headers");
+            assertPlainText(types.get(1), "invoice_line_items");
+            assertPlainText(form.single("model_type"), "velox");
+            assertEquals(8, form.parts().size(), "unexpected extra parts");
         }
     }
 }
