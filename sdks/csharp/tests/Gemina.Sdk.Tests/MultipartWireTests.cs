@@ -1,19 +1,22 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Gemina.Sdk.Model;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace Gemina.Sdk.Tests
 {
     /// <summary>
-    /// Wire-level regression tests: capture the raw multipart request the SDK
-    /// actually sends and pin the file part's Content-Type and filename.
-    /// Covers both upload paths — <c>ProcessDocumentAsync</c> (DocumentTransport)
+    /// Wire-level tests: capture the raw request the SDK actually sends. For
+    /// multipart uploads they parse every part (the file part's Content-Type
+    /// and filename, and each form field's name and value); for URL uploads
+    /// they read the serialized JSON body. Covers both upload paths — <c>ProcessDocumentAsync</c> (DocumentTransport)
     /// and <c>client.FileTag</c> (FileTagApiWithTypedUploads), the latter
     /// having historically sent every upload as
     /// <c>application/octet-stream</c> via the generated code.
@@ -69,14 +72,47 @@ namespace Gemina.Sdk.Tests
 
         private sealed class Captured
         {
+            /// <summary>The file part's Content-Type (multipart captures only).</summary>
             public string ContentType;
+            /// <summary>The file part's filename (multipart captures only).</summary>
             public string FileName;
+            /// <summary>Every multipart part, in wire order (multipart captures only).</summary>
+            public List<MultipartPart> Parts;
             public string Path;
             public string ExternalId;
+            public string Body;
             public System.Collections.Specialized.NameValueCollection RequestHeaders;
         }
 
+        private sealed class MultipartPart
+        {
+            public string Name;
+            /// <summary>Null for a plain form field.</summary>
+            public string FileName;
+            /// <summary>The part's own Content-Type header; null when it has none.</summary>
+            public string ContentType;
+            public string Value;
+        }
+
+        /// <summary>Captures a multipart request and parses its parts; the file part must be present.</summary>
         private static async Task<Captured> CaptureAsync(
+            Func<GeminaClient, Task> call,
+            Func<string, GeminaClient> clientFactory = null,
+            int responseStatus = 500,
+            string responseBody = "{}",
+            IDictionary<string, string> responseHeaders = null)
+        {
+            var captured = await CaptureRequestAsync(call, clientFactory, responseStatus, responseBody, responseHeaders)
+                .ConfigureAwait(false);
+            captured.Parts = ParseMultipart(captured.RequestHeaders["Content-Type"], captured.Body);
+            var file = Assert.Single(captured.Parts, p => p.Name == "file");
+            captured.ContentType = file.ContentType;
+            captured.FileName = file.FileName;
+            return captured;
+        }
+
+        /// <summary>Captures the raw request the SDK sends: path, query, headers and the whole body.</summary>
+        private static async Task<Captured> CaptureRequestAsync(
             Func<GeminaClient, Task> call,
             Func<string, GeminaClient> clientFactory = null,
             int responseStatus = 500,
@@ -131,18 +167,79 @@ namespace Gemina.Sdk.Tests
                 listener.Stop();
 
                 Assert.NotNull(body);
-                // RestSharp part order: Content-Type precedes Content-Disposition.
-                var match = Regex.Match(
-                    body,
-                    "Content-Type: (?<ct>[^\\r\\n]+)\\r?\\n" +
-                    "Content-Disposition: form-data; name=\"?file\"?; filename=\"?(?<fn>[^\"\\r\\n]*)\"?",
-                    RegexOptions.IgnoreCase);
-                Assert.True(match.Success, "file part not found in captured body:\n" + body);
-                captured.ContentType = match.Groups["ct"].Value.Trim();
-                captured.FileName = match.Groups["fn"].Value;
+                captured.Body = body;
                 return captured;
             }
         }
+
+        /// <summary>
+        /// Splits a multipart/form-data body into its parts by the boundary
+        /// the request declared, keeping each part's name, filename,
+        /// Content-Type and value exactly as sent.
+        /// </summary>
+        private static List<MultipartPart> ParseMultipart(string requestContentType, string body)
+        {
+            Assert.NotNull(requestContentType);
+            var boundary = Regex.Match(requestContentType, "boundary=\"?(?<b>[^\";]+)\"?");
+            Assert.True(boundary.Success, "no multipart boundary in Content-Type: " + requestContentType);
+
+            var sections = body.Split(new[] { "--" + boundary.Groups["b"].Value }, StringSplitOptions.None);
+            Assert.True(sections.Length > 2 && sections[sections.Length - 1].StartsWith("--", StringComparison.Ordinal),
+                "multipart body is not closed by its boundary:\n" + body);
+
+            var parts = new List<MultipartPart>();
+            // sections[0] is the (empty) preamble; the last one is the closing "--".
+            for (var i = 1; i < sections.Length - 1; i++)
+            {
+                var section = sections[i];
+                var headerEnd = section.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                Assert.True(section.StartsWith("\r\n", StringComparison.Ordinal) && headerEnd > 0,
+                    "malformed multipart part:\n" + section);
+                Assert.True(section.EndsWith("\r\n", StringComparison.Ordinal), "unterminated multipart part:\n" + section);
+
+                var part = new MultipartPart
+                {
+                    Value = section.Substring(headerEnd + 4, section.Length - headerEnd - 6),
+                };
+                foreach (var header in section.Substring(2, headerEnd - 2).Split(new[] { "\r\n" }, StringSplitOptions.None))
+                {
+                    var colon = header.IndexOf(':');
+                    Assert.True(colon > 0, "malformed multipart part header: " + header);
+                    var headerName = header.Substring(0, colon).Trim();
+                    var headerValue = header.Substring(colon + 1).Trim();
+                    if (headerName.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+                    {
+                        part.ContentType = headerValue;
+                    }
+                    else if (headerName.Equals("Content-Disposition", StringComparison.OrdinalIgnoreCase))
+                    {
+                        part.Name = DispositionParameter(headerValue, "name");
+                        part.FileName = DispositionParameter(headerValue, "filename");
+                    }
+                }
+
+                Assert.True(part.Name != null, "multipart part without a name:\n" + section);
+                parts.Add(part);
+            }
+
+            return parts;
+        }
+
+        /// <summary>Reads one Content-Disposition parameter, quoted or bare; null when absent.</summary>
+        private static string DispositionParameter(string disposition, string parameter)
+        {
+            var match = Regex.Match(
+                disposition,
+                "(?:^|;)\\s*" + parameter + "=(?:\"(?<v>[^\"]*)\"|(?<v>[^;\\s]*))",
+                RegexOptions.IgnoreCase);
+            return match.Success ? match.Groups["v"].Value : null;
+        }
+
+        private static List<string> ValuesOf(IEnumerable<MultipartPart> parts, string name)
+            => parts.Where(p => p.Name == name).Select(p => p.Value).ToList();
+
+        private static string SingleValue(IEnumerable<MultipartPart> parts, string name)
+            => Assert.Single(parts, p => p.Name == name).Value;
 
         private static int GetFreePort()
         {
@@ -195,6 +292,104 @@ namespace Gemina.Sdk.Tests
 
             Assert.Equal("image/png", captured.ContentType);
             Assert.Equal("document.png", captured.FileName);
+        }
+
+        [Fact]
+        public async Task Documents_Guard_TwoTypesWithOptions_SendsEachValueAsItsOwnPlainPart()
+        {
+            // Guard (passes before and after the 0.17.2 multipart fix):
+            // DocumentTransport builds this body itself, so it already sends
+            // what FastAPI's List[...] = Form(...) needs. Pins it so a change
+            // can't regress to the joined list (TypeScript, Python) or the
+            // JSON-quoted scalars (Java) the other SDKs shipped.
+            var templateId = Guid.Parse("6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b");
+            var tmp = Path.Combine(Path.GetTempPath(), "probe-two-types.png");
+            File.WriteAllBytes(tmp, PngBytes);
+            try
+            {
+                var captured = await CaptureAsync(c => c.ProcessDocumentAsync(
+                    GeminaDocumentSource.FromFile(tmp),
+                    // Not alphabetical, so a sorted or reversed list can't pass.
+                    new List<UploadExtractionTypeEnum>
+                    {
+                        UploadExtractionTypeEnum.InvoiceLineItems,
+                        UploadExtractionTypeEnum.InvoiceHeaders,
+                    },
+                    new ProcessDocumentOptions
+                    {
+                        ExternalId = "wire-two-types",
+                        ModelType = ModelType.Velox,
+                        TemplateId = templateId,
+                        Thinking = true,
+                        Correction = false,
+                    }));
+
+                // Two bare extraction_types parts, one value each, in request order.
+                Assert.Equal(new[] { "invoice_line_items", "invoice_headers" }, ValuesOf(captured.Parts, "extraction_types"));
+
+                // Scalars as plain text, booleans lowercase, the explicit false included.
+                Assert.Equal("velox", SingleValue(captured.Parts, "model_type"));
+                Assert.Equal("6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b", SingleValue(captured.Parts, "template_id"));
+                Assert.Equal("true", SingleValue(captured.Parts, "thinking"));
+                Assert.Equal("false", SingleValue(captured.Parts, "correction"));
+                Assert.Equal("wire-two-types", SingleValue(captured.Parts, "external_id"));
+                Assert.All(captured.Parts.Where(p => p.Name != "file"), p =>
+                {
+                    Assert.Null(p.FileName);
+                    Assert.True(p.ContentType == null || p.ContentType.StartsWith("text/plain", StringComparison.Ordinal),
+                        $"{p.Name} sent as {p.ContentType}, not a plain form field");
+                });
+
+                // Options left out (evaluation, include_coordinates, end_user_id) are not sent at all.
+                Assert.Equal(
+                    new[] { "correction", "external_id", "extraction_types", "file", "model_type", "template_id", "thinking" },
+                    captured.Parts.Select(p => p.Name).Distinct().OrderBy(n => n, StringComparer.Ordinal));
+
+                // The file part is unchanged by the extra fields.
+                Assert.Equal("image/png", captured.ContentType);
+                Assert.Equal("probe-two-types.png", captured.FileName);
+            }
+            finally
+            {
+                File.Delete(tmp);
+            }
+        }
+
+        // ---- Documents by URL (POST /api/v1/documents/requests/web, JSON) ----
+
+        private const string SampleUrl =
+            "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png";
+
+        [Fact]
+        public async Task DocumentsByUrl_Guard_SerializedBodyCarriesCallersExternalId()
+        {
+            // Guard: the URL body has always used the spec's camelCase
+            // "externalId"; the backend reader that only read "external_id"
+            // was the bug, fixed server-side. Pins the key on the wire.
+            var captured = await CaptureRequestAsync(c => c.ProcessDocumentAsync(
+                GeminaDocumentSource.FromUrl(SampleUrl), Types,
+                new ProcessDocumentOptions { ExternalId = "wire-url-42" }));
+
+            Assert.Equal("/api/v1/documents/requests/web", captured.Path);
+            var body = JObject.Parse(captured.Body);
+            Assert.Equal("wire-url-42", (string)body["externalId"]);
+            Assert.Null(body["external_id"]);
+            Assert.Equal(SampleUrl, (string)body["url"]);
+            Assert.Equal(new[] { "invoice_headers" }, body["extractionTypes"].ToObject<string[]>());
+        }
+
+        [Fact]
+        public async Task DocumentsByUrl_Guard_SerializedBodyCarriesGeneratedExternalIdWhenOmitted()
+        {
+            // Guard: with no ExternalId the SDK generates one, and it goes on
+            // the wire under the same camelCase key.
+            var captured = await CaptureRequestAsync(c => c.ProcessDocumentAsync(
+                GeminaDocumentSource.FromUrl(SampleUrl), Types));
+
+            var body = JObject.Parse(captured.Body);
+            Assert.True(Guid.TryParse((string)body["externalId"], out _),
+                "externalId missing or not a generated GUID in: " + captured.Body);
+            Assert.Null(body["external_id"]);
         }
 
         // ---- FileTag raw-key path (POST /api/v1/filetag) ----
