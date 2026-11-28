@@ -398,6 +398,32 @@ Label each test as one or the other in its name or docstring.
   direct `client.documents()` calls on all four file routes; a plain
   generated `ApiClient` stays broken.
 
+**Decided during implementation: fix the injected client, no fallback.**
+- `GeminaClient.documents()` now builds a package-private
+  `GeminaDocumentApi extends DocumentApi` (the `GeminaFileTagApi` pattern;
+  the declared return type stays `DocumentApi`). It overrides the public
+  `createDocumentProcessingRequestCall`, which the generated sync,
+  `WithHttpInfo` and async methods all build their call through.
+- The override calls the generated builder on `getApiClient()`, the group's
+  client at call time, and keeps that request: base URL or
+  `setCustomBaseUrl`, API key, default headers and cookies, callback tag.
+  It replaces only the body, written by `GeminaApiClient`'s static writer
+  with that client's `parameterToString` and file Content-Type guess. The
+  call runs on that client's OkHttp client, so its interceptors apply.
+- Why: no copy of the client's config is needed. Default headers and
+  cookies have no public getters, so a copy could never be complete. The
+  existing mocked `GeminaClientTest`s keep working unchanged.
+- The generated builder passes its own body to the auth step. This route's
+  only auth is the `X-API-Key` header, which never reads it.
+- Scope: `processDocument` and direct
+  `client.documents().createDocumentProcessingRequest*` calls are correct
+  with any `ApiClient`. The other three document file routes
+  (`/requests/user`, `/uploads`, `/uploads/user`) are correct only through
+  a `GeminaApiClient`. FileTag and template uploads send only the file, so
+  this bug never reached them; they need `GeminaApiClient` only for the
+  HEIC/HEIF/AVIF Content-Type. The 2e `config/README.md` and changelog
+  wording should say exactly that.
+
 ### 2d. C# and PHP
 
 - No production code change.

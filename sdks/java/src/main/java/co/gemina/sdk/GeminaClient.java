@@ -98,6 +98,12 @@ public class GeminaClient {
      * Escape hatch: wrap a pre-built generated {@link ApiClient} (custom
      * OkHttpClient, proxies, interceptors, ...). Authentication must already be
      * configured on it.
+     *
+     * <p>{@link #processDocument} sends a correct file form through any
+     * {@link ApiClient}. For direct calls to the other document file routes
+     * ({@code /requests/user}, {@code /uploads}, {@code /uploads/user}), pass a
+     * {@link GeminaApiClient}: the plain generated one JSON-encodes their form
+     * values and the API rejects them with a 422.</p>
      */
     public GeminaClient(ApiClient apiClient) {
         if (apiClient == null) {
@@ -156,7 +162,7 @@ public class GeminaClient {
 
     public synchronized DocumentApi documents() {
         if (documentApi == null) {
-            documentApi = new DocumentApi(apiClient);
+            documentApi = new GeminaDocumentApi(apiClient);
         }
         return documentApi;
     }
