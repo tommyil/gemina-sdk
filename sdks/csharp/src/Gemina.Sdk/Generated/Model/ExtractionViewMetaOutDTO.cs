@@ -60,8 +60,8 @@ namespace Gemina.Sdk.Model
         /// <summary>
         /// Gets or Sets PurgeReason
         /// </summary>
-        [DataMember(Name = "purgeReason", IsRequired = true, EmitDefaultValue = true)]
-        public PurgeReasonModel PurgeReason { get; set; }
+        [DataMember(Name = "purgeReason", EmitDefaultValue = true)]
+        public PurgeReasonModel? PurgeReason { get; set; }
         /// <summary>
         /// Initializes a new instance of the <see cref="ExtractionViewMetaOutDTO" /> class.
         /// </summary>
@@ -86,12 +86,12 @@ namespace Gemina.Sdk.Model
         /// <param name="processingStatus">processingStatus (required).</param>
         /// <param name="processorClass">processorClass (required).</param>
         /// <param name="purgeAt">purgeAt (required).</param>
-        /// <param name="purgeReason">purgeReason (required).</param>
+        /// <param name="purgeReason">purgeReason.</param>
         /// <param name="purgedAt">purgedAt (required).</param>
         /// <param name="thinking">thinking (required).</param>
         /// <param name="validated">validated (default to false).</param>
         /// <param name="validationFeedback">validationFeedback.</param>
-        public ExtractionViewMetaOutDTO(bool correction = default, int? costCents = default, string costExplanation = default, DateTime createdAt = default, string creditsConsumed = default, bool evaluation = default, Guid? extractionId = default, ExtractionTypeModel extractionType = default, bool includeCoordinates = default, decimal? latencySeconds = default, CreditMeter? meter = default, ModelType modelType = default, int? numberOfFields = default, ResponseStatus processingStatus = default, string processorClass = default, DateTime? purgeAt = default, PurgeReasonModel purgeReason = default, DateTime? purgedAt = default, bool thinking = default, bool validated = false, ValidationSchemaModel validationFeedback = default)
+        public ExtractionViewMetaOutDTO(bool correction = default, int? costCents = default, string costExplanation = default, DateTime createdAt = default, string creditsConsumed = default, bool evaluation = default, Guid? extractionId = default, ExtractionTypeModel extractionType = default, bool includeCoordinates = default, decimal? latencySeconds = default, CreditMeter? meter = default, ModelType modelType = default, int? numberOfFields = default, ResponseStatus processingStatus = default, string processorClass = default, DateTime? purgeAt = default, PurgeReasonModel? purgeReason = default, DateTime? purgedAt = default, bool thinking = default, bool validated = false, ValidationSchemaModel validationFeedback = default)
         {
             this.Correction = correction;
             this.CreatedAt = createdAt;
@@ -112,7 +112,6 @@ namespace Gemina.Sdk.Model
                 throw new ArgumentNullException("purgeAt is a required property for ExtractionViewMetaOutDTO and cannot be null");
             }
             this.PurgeAt = purgeAt;
-            this.PurgeReason = purgeReason;
             // to ensure "purgedAt" is required (not null)
             if (purgedAt == null)
             {
@@ -127,6 +126,7 @@ namespace Gemina.Sdk.Model
             this.LatencySeconds = latencySeconds;
             this.Meter = meter;
             this.NumberOfFields = numberOfFields;
+            this.PurgeReason = purgeReason;
             this.Validated = validated;
             this.ValidationFeedback = validationFeedback;
         }

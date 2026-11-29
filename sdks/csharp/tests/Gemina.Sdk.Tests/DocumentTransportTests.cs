@@ -6,8 +6,7 @@ namespace Gemina.Sdk.Tests
 {
     /// <summary>
     /// Offline tests for the transport's response mapping (contract §2.4a and
-    /// the null-tolerant deserialization): crafted HTTP status + body pairs,
-    /// no network.
+    /// result parsing): crafted HTTP status + body pairs, no network.
     /// </summary>
     public class DocumentTransportTests
     {
@@ -24,9 +23,8 @@ namespace Gemina.Sdk.Tests
             "\"meta\":{\"correlationId\":\"" + CorrelationId + "\"}," +
             "\"data\":null,\"errors\":[]}";
 
-        // Mirrors a real completed poll body: purgeReason/purgedAt are null but
-        // the generated model types purgeReason as a non-nullable enum — the
-        // null-tolerant serializer settings must keep parsing (round-1 defect).
+        // Mirrors a real completed poll body: purgeReason and purgedAt are null
+        // until the extraction's content is purged.
         private const string SuccessBodyWithNullPurgeReason =
             "{\"status\":\"success\"," +
             "\"meta\":{\"correlationId\":\"" + CorrelationId + "\",\"documentId\":\"28677df7-033a-409f-8b70-1568ddd17ea0\"}," +
@@ -119,13 +117,14 @@ namespace Gemina.Sdk.Tests
         }
 
         [Fact]
-        public void HandleResponse_200WithNullPurgeReason_ParsesDespiteNonNullableGeneratedEnum()
+        public void HandleResponse_200WithNullPurgeReason_ReadsItAsNull()
         {
             var result = DocumentTransport.HandleResponse(200, SuccessBodyWithNullPurgeReason, "GetDocumentProcessingResultByCorrelationId");
 
             Assert.Equal(ResponseStatus.Success, result.Status);
             var extraction = Assert.Single(result.Data.Extractions);
             Assert.Equal(ExtractionTypeModel.InvoiceHeaders, extraction.Meta.ExtractionType);
+            Assert.Null(extraction.Meta.PurgeReason);
             Assert.True(extraction.Values.ContainsKey("totalAmount"));
         }
 

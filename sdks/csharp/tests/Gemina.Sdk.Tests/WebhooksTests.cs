@@ -171,11 +171,11 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(JTokenType.Null, wireMeta["purgeReason"].Type);
             Assert.Equal(JTokenType.String, wireMeta["purgeAt"].Type);
             Assert.Equal("2026-08-03T17:20:13.180624", (string)wireMeta["purgeAt"]);
-            // The typed side: what the polling path's reader gives for the same JSON. PurgeReason is a
-            // generated enum that cannot be null, so it is compared, not asserted null.
+            // The typed side: what the polling path's reader gives for the same JSON.
             var polled = DocumentTransport.HandleResponse(200, webhook.Raw["data"]["result"].ToString(Formatting.None), "test");
             var meta = data.Result.Data.Extractions[0].Meta;
-            Assert.Equal(polled.Data.Extractions[0].Meta.PurgeReason, meta.PurgeReason);
+            Assert.Null(meta.PurgeReason);
+            Assert.Null(polled.Data.Extractions[0].Meta.PurgeReason);
             Assert.Equal(polled.Data.Extractions[0].Meta.PurgeAt, meta.PurgeAt);
             Assert.Equal(Guid.Parse("28677df7-033a-409f-8b70-1568ddd17ea0"), data.Result.Meta.DocumentId);
         }

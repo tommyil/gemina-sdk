@@ -8,6 +8,8 @@
 directly (the generator prints a "3.1 support is beta" warning; harmless).
 No 3.0 down-convert step is needed. `tools/generate.py` retains a
 `downconvert` config hook per language in case a future generator regresses.
+C# gets the 3.1 spec after one transform (`optional_nullable_enum_refs`, see
+"C# required nullable enums" below).
 
 Every choice below was validated by: generate → compile in Docker → (Python)
 live smoke call against production.
@@ -76,13 +78,27 @@ fix these by editing generated code):
   Direct generated multipart calls stay wrong in TypeScript, Python, C# and
   PHP. Fixing the generated methods is a separate decision (Phase 3 of
   `docs/plans/2026-11-28-multipart-lists-and-url-external-id.md`).
-- **C# nullable referenced enums**: `anyOf [$ref-to-enum, null]` generates a
-  NON-nullable enum property (`PurgeReasonModel`); a null in the payload then
-  silently nulls the whole deserialized object. Tried and failed: 3.0
-  down-convert with both `allOf`-wrapped and `$ref`-sibling `nullable: true`
-  (the `_normalize_nullables` pass in `tools/generate.py` remains available).
-  Containment: the C# helper's `DocumentTransport` deserializes with a
-  null-tolerant error handler and exposes `GetProcessingResultAsync`.
+- **C# required nullable enums**: for a property that is in `required` AND
+  typed `anyOf [$ref-to-enum, null]`, the csharp generator emits a
+  NON-nullable enum (`PurgeReasonModel`), and a null in the payload then
+  silently nulls the whole deserialized object. The same property outside
+  `required` generates as `PurgeReasonModel?`. 3.0 down-convert with
+  `nullable: true` (`allOf`-wrapped or `$ref`-sibling) did not help.
+  Fix: the C#-only spec transform `optional_nullable_enum_refs` in
+  `tools/generate.py` (enabled by `"optional_nullable_enum_refs": true` in
+  `languages.json`) drops every such property from `required` before
+  generating, writing `.build/<spec>-csharp.json`. On the current spec it
+  touches exactly `purgeReason` on `ExtractionMetaOutDTO` and
+  `ExtractionViewMetaOutDTO` (the run logs each one). It is per language
+  because the others already read these fields as nullable, and dropping
+  `required` API-side would loosen their models. The cost:
+  `DataMember.IsRequired` is gone, so a response that omits `purgeReason`
+  reads as null, the same as an explicit `null`; the API always sends the
+  key. The generated poll (`client.Documents`, `new DocumentApi(cfg)`) and
+  the helpers' reader (`DocumentTransport`, `GetProcessingResultAsync`) both
+  read `purgeReason: null` as null. The helpers' reader still differs in
+  its error mapping (a `failed` result served as a 500 throws
+  `GeminaProcessingException`) and reads unknown enum values (below).
 - **typescript-fetch bearer tokens**: the oauth2 template sends `accessToken`
   verbatim (no `Bearer ` prefix); the TS facade prepends it.
 - **Unknown enum values** (`enumUnknownDefaultCase: true` in the Python, C#,

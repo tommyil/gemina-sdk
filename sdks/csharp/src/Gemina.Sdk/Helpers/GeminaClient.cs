@@ -423,13 +423,11 @@ namespace Gemina.Sdk
                 templateId: options.TemplateId,
                 thinking: options.Thinking);
 
-            // Route through DocumentTransport (not the generated client): the
-            // add-on response is a document view whose extraction meta carries
-            // purgeReason: null, which the generated deserializer rejects
-            // (returning Data == null). The transport also surfaces endpoint
-            // rejections (404/409/410/422/429) as a plain ApiException
-            // instead of misreading the error envelope as a terminal failed
-            // result — the add-on POST never returns one.
+            // Route through DocumentTransport, the seam the tests inject. It
+            // surfaces endpoint rejections (404/409/410/422/429) as a plain
+            // ApiException, never mapping the error envelope to a terminal
+            // failed result as the poll does — the add-on POST never returns
+            // one.
             var submitted = await Transport
                 .AddExtractionsAsync(documentId, body, cancellationToken)
                 .ConfigureAwait(false);
@@ -532,10 +530,14 @@ namespace Gemina.Sdk
         /// running.
         /// </summary>
         /// <remarks>
-        /// Prefer this over the generated
+        /// Reads the same response as the generated
         /// <c>Documents.GetDocumentProcessingResultByCorrelationIdAsync</c>,
-        /// which silently returns <c>null</c> for finished documents (see
-        /// <see cref="DocumentTransport"/>).
+        /// with the waiting helpers' error mapping: a terminal <c>failed</c>
+        /// result (usually served as an HTTP 500) throws
+        /// <see cref="GeminaProcessingException"/> carrying the result, where
+        /// the generated call throws a plain <c>ApiException</c>. An
+        /// extraction's <c>Meta.PurgeReason</c> is null until its content is
+        /// purged.
         /// </remarks>
         /// <param name="correlationId">The processing request's correlation id.</param>
         /// <param name="cancellationToken">Cancels the request.</param>

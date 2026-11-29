@@ -51,15 +51,15 @@ namespace Gemina.Sdk
     ///    code JSON-serializes the whole list into a single field, which the
     ///    server rejects with a 422.
     ///
-    /// 2. <b>Result polling</b> — completed results carry
-    ///    <c>extractions[*].meta.purgeReason: null</c>, but the generated
-    ///    <c>ExtractionMetaOutDTO.PurgeReason</c> is a non-nullable enum (an
-    ///    OpenAPI-3.1 nullable-enum generator defect). Json.NET throws,
-    ///    RestSharp swallows the error, and
-    ///    <c>GetDocumentProcessingResultByCorrelationIdAsync</c> silently
-    ///    returns <c>null</c> for every finished document. This transport
-    ///    deserializes with an error handler that tolerates nulls in such
-    ///    wrongly-non-nullable members (leaving them at their default).
+    /// 2. <b>Result polling</b> — a terminal <c>failed</c> result usually
+    ///    arrives as an HTTP 500 whose body is the result (contract §2.4a).
+    ///    The generated <c>GetDocumentProcessingResultByCorrelationIdAsync</c>
+    ///    turns that into a plain <see cref="ApiException"/>; this transport
+    ///    throws <see cref="GeminaProcessingException"/> carrying the parsed
+    ///    result, and rethrows pure transport failures instead of returning a
+    ///    status-0 response. It reads every body with
+    ///    <see cref="SerializerSettings"/>, so an enum value the API adds later
+    ///    reads as <c>UnknownDefaultOpenApi</c> (contract §6).
     /// </summary>
     internal sealed class DocumentTransport : IDocumentTransport
     {
@@ -67,25 +67,15 @@ namespace Gemina.Sdk
         private const string ResultPathTemplate = "/api/v1/documents/results/{0}";
         private const string AddExtractionsPathTemplate = "/api/v1/documents/{0}/extractions";
 
-        // Mirrors the generated ApiClient's serializer settings, plus the
-        // null-tolerance described on the class. Internal so that
-        // FileTagTransport reads its results the same way, and GeminaWebhooks
-        // reads a webhook's result exactly as polling does.
+        // Mirrors the generated ApiClient's serializer settings, with the
+        // unknown-enum contract resolver. Internal so that FileTagTransport
+        // reads its results the same way, and GeminaWebhooks reads a
+        // webhook's result exactly as polling does.
         internal static readonly JsonSerializerSettings SerializerSettings = new JsonSerializerSettings
         {
             ConstructorHandling = ConstructorHandling.AllowNonPublicDefaultConstructor,
             // Reads an enum value the API added later as UnknownDefaultOpenApi.
             ContractResolver = UnknownEnumValues.NewContractResolver(),
-            Error = (sender, args) =>
-            {
-                var message = args.ErrorContext.Error?.Message;
-                if (message != null && message.StartsWith("Cannot convert null value", StringComparison.Ordinal))
-                {
-                    // A null in a member the generated model wrongly types as
-                    // non-nullable (e.g. purgeReason) — keep the default value.
-                    args.ErrorContext.Handled = true;
-                }
-            },
         };
 
         private readonly IReadableConfiguration _configuration;
@@ -238,10 +228,8 @@ namespace Gemina.Sdk
                         $"Malformed server response: HTTP {statusCode} from AddDocumentExtractions with an empty body.");
                 }
 
-                // Deserialize with the null-tolerant settings: the add-on response
-                // is a document view whose data.extractions[*].meta.purgeReason is
-                // null, which the generated client's deserializer rejects (it
-                // silently returns Data == null).
+                // Read with the shared settings, so an enum value the API adds
+                // later does not fail the response (contract §6).
                 var result = JsonConvert.DeserializeObject<DocumentAddExtractionsOutDTO>(
                     response.Content, SerializerSettings);
                 if (result == null)

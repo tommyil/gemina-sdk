@@ -47,8 +47,8 @@ namespace Gemina.Sdk.Model
         /// <summary>
         /// Gets or Sets PurgeReason
         /// </summary>
-        [DataMember(Name = "purgeReason", IsRequired = true, EmitDefaultValue = true)]
-        public PurgeReasonModel PurgeReason { get; set; }
+        [DataMember(Name = "purgeReason", EmitDefaultValue = true)]
+        public PurgeReasonModel? PurgeReason { get; set; }
         /// <summary>
         /// Initializes a new instance of the <see cref="ExtractionMetaOutDTO" /> class.
         /// </summary>
@@ -67,12 +67,12 @@ namespace Gemina.Sdk.Model
         /// <param name="numberOfFields">numberOfFields.</param>
         /// <param name="processorClass">processorClass (required).</param>
         /// <param name="purgeAt">purgeAt (required).</param>
-        /// <param name="purgeReason">purgeReason (required).</param>
+        /// <param name="purgeReason">purgeReason.</param>
         /// <param name="purgedAt">purgedAt (required).</param>
         /// <param name="thinking">thinking (required).</param>
         /// <param name="validated">validated (default to false).</param>
         /// <param name="validationFeedback">validationFeedback.</param>
-        public ExtractionMetaOutDTO(bool correction = default, bool evaluation = default, Guid? extractionId = default, ExtractionTypeModel extractionType = default, bool includeCoordinates = default, decimal? latencySeconds = default, ModelType modelType = default, int? numberOfFields = default, string processorClass = default, DateTime? purgeAt = default, PurgeReasonModel purgeReason = default, DateTime? purgedAt = default, bool thinking = default, bool validated = false, ValidationSchemaModel validationFeedback = default)
+        public ExtractionMetaOutDTO(bool correction = default, bool evaluation = default, Guid? extractionId = default, ExtractionTypeModel extractionType = default, bool includeCoordinates = default, decimal? latencySeconds = default, ModelType modelType = default, int? numberOfFields = default, string processorClass = default, DateTime? purgeAt = default, PurgeReasonModel? purgeReason = default, DateTime? purgedAt = default, bool thinking = default, bool validated = false, ValidationSchemaModel validationFeedback = default)
         {
             this.Correction = correction;
             this.Evaluation = evaluation;
@@ -91,7 +91,6 @@ namespace Gemina.Sdk.Model
                 throw new ArgumentNullException("purgeAt is a required property for ExtractionMetaOutDTO and cannot be null");
             }
             this.PurgeAt = purgeAt;
-            this.PurgeReason = purgeReason;
             // to ensure "purgedAt" is required (not null)
             if (purgedAt == null)
             {
@@ -102,6 +101,7 @@ namespace Gemina.Sdk.Model
             this.ExtractionId = extractionId;
             this.LatencySeconds = latencySeconds;
             this.NumberOfFields = numberOfFields;
+            this.PurgeReason = purgeReason;
             this.Validated = validated;
             this.ValidationFeedback = validationFeedback;
         }
