@@ -167,9 +167,10 @@ class _ListFormApiClient:
 
 @dataclass(frozen=True)
 class _SubmitResponse:
-    """One 2xx submit response as received: its status and body text."""
+    """One submit response as received: its status (``None`` when the
+    generated exception carried none) and body text."""
 
-    status: int
+    status: Optional[int]
     body: str
 
 
@@ -212,6 +213,8 @@ class _SubmitResponseView:
             raise GeminaError(
                 "Malformed server response: the submit response body is not UTF-8 text",
                 http_status=response_data.status,
+                # The body as text, as the other SDKs' HTTP clients read it.
+                response_body=response_data.data.decode("utf-8", errors="replace"),
             ) from exc
         self.response = _SubmitResponse(response_data.status, body)
         envelope = _json_object(body)

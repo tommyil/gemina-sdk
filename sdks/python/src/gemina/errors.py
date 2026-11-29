@@ -28,8 +28,9 @@ class GeminaError(Exception):
             for, when the helper read one (``submit_document``'s processing
             and malformed-response errors); ``None`` otherwise, including
             when an overridden submit returned only a result.
-        response_body: That response's body as received, as text; ``None``
-            when ``http_status`` is.
+        response_body: That response's body as received, as text (a body
+            that is not UTF-8 is decoded with replacement characters);
+            ``None`` when ``http_status`` is.
     """
 
     def __init__(

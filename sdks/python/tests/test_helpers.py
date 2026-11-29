@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import subprocess
+import sys
 import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -913,29 +915,58 @@ def test_nameless_file_like_with_unknown_bytes_passes_through():
     assert helpers._coerce_file_source(io.BytesIO(b"data")) == b"data"
 
 
-@pytest.fixture
-def bare_mimetypes(monkeypatch):
-    """The ``mimetypes`` registry as on a platform with no MIME files.
+#: The API's upload formats (gemina-api-v2 src/app/common/media/formats.py),
+#: written out here rather than read from the SDK, so a mapping the SDK drops
+#: fails the test.
+API_UPLOAD_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+    ".hif": "image/heic",
+    ".heif": "image/heif",
+    ".avif": "image/avif",
+}
 
-    ``mimetypes.init(files=[])`` would still read the system's files (it adds
-    ``knownfiles``), so the module's registry is swapped for a fresh
-    ``MimeTypes``, which holds only CPython's built-in table. The module-level
-    ``guess_type`` the generated serializer calls (``api_client.py``
-    ``files_parameters``) and ``add_type`` both go through it. The real
-    registry is restored afterwards.
-    """
-    import mimetypes
+#: Run in a fresh interpreter: the ``mimetypes`` registry is replaced by a
+#: fresh ``MimeTypes`` (only CPython's built-in table: ``init(files=[])``
+#: would still read the system's files) before ``gemina`` is imported, so
+#: every mapping it shows comes from importing the SDK. It prints what the
+#: registry and the generated serializer's file parts say for each extension.
+_IMPORT_PROBE = """
+import json, mimetypes, sys, tempfile, pathlib
+mimetypes._db = mimetypes.MimeTypes()
+import gemina
+from gemina.generated.api_client import ApiClient
+extensions = json.loads(sys.argv[1])
+with tempfile.TemporaryDirectory() as directory:
+    parts = {}
+    for extension in extensions:
+        path = pathlib.Path(directory, "scan" + extension)
+        path.write_bytes(b"x")
+        ((_, (_, _, part_type)),) = ApiClient().files_parameters({"file": str(path)})
+        parts[extension] = part_type
+print(json.dumps({
+    "registry": {e: mimetypes.guess_type("scan" + e)[0] for e in extensions},
+    "parts": parts,
+}))
+"""
 
-    monkeypatch.setattr(mimetypes, "_db", mimetypes.MimeTypes())
 
+def test_importing_the_sdk_registers_every_api_upload_type():
+    probe = subprocess.run(
+        [sys.executable, "-I", "-c", _IMPORT_PROBE, json.dumps(sorted(API_UPLOAD_MEDIA_TYPES))],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    seen = json.loads(probe.stdout)
 
-def test_every_api_upload_type_is_registered_with_mimetypes(bare_mimetypes):
-    import mimetypes
-
-    helpers._register_upload_media_types()
-
-    for extension, media_type in helpers._UPLOAD_MEDIA_TYPES:
-        assert mimetypes.guess_type(f"scan{extension}")[0] == media_type, extension
+    assert seen["registry"] == API_UPLOAD_MEDIA_TYPES
+    assert seen["parts"] == API_UPLOAD_MEDIA_TYPES
 
 
 @pytest.mark.parametrize(
@@ -950,9 +981,9 @@ def test_every_api_upload_type_is_registered_with_mimetypes(bare_mimetypes):
     ],
 )
 async def test_generated_file_tag_upload_types_the_part_from_the_api_table(
-    client, tmp_path, bare_mimetypes, filename, media_type
+    client, tmp_path, filename, media_type
 ):
-    helpers._register_upload_media_types()
+    # The registry as the SDK's import left it, on this platform.
     path = tmp_path / filename
     path.write_bytes(PNG_BYTES)
     fake = FakeGeminaApi(submit=Reply(500, '{"detail": "not needed by this test"}'))
@@ -1633,6 +1664,8 @@ async def test_new_submit_2xx_body_that_is_not_utf8_is_malformed(client):
 
     assert not isinstance(excinfo.value, GeminaProcessingError)
     assert excinfo.value.http_status == 200
+    # Regression: the body was left None although the status was set.
+    assert excinfo.value.response_body == "\ufffd\ufffd"
     assert isinstance(excinfo.value.__cause__, UnicodeDecodeError)
 
 

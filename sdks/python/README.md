@@ -511,8 +511,9 @@ async def list_documents():
 ```
 
 **Templates.** The API picks a template file's conversion by its extension,
-so give the `client.templates` uploads a path (or a file opened from one)
-whose name ends in the file's real extension (`invoice.pdf`, `scan.png`).
+so give the `client.templates` uploads a path, or a `(filename, bytes)`
+tuple, whose name ends in the file's real extension (`invoice.pdf`,
+`scan.png`). An open file object is not accepted there.
 
 **Submit without waiting.** `submit_document` takes the same arguments as
 `process_document` (minus the polling knobs), submits once and returns the
@@ -531,10 +532,13 @@ result = await client.documents.get_document_processing_result_by_correlation_id
 )
 ```
 
-The API's failure envelope raises `GeminaProcessingError` and any other HTTP
-error the generated `ApiException`, as in `process_document`. The SDK's own
-errors from a submit also carry `http_status` and `response_body`, the
-response exactly as received.
+The API's failure envelope raises `GeminaProcessingError`, and any other HTTP
+error the generated `ApiException`. That differs from `process_document`,
+which maps a failed HTTP response only when it has a `meta` object: the API's
+409 for a guided upload with the wrong types (`meta: null`) is a
+`GeminaProcessingError` here and an `ApiException` there. The SDK's own errors
+from a submit also carry `http_status` and `response_body`, the response
+exactly as received.
 
 **Polling knobs.** `process_document` accepts `timeout_seconds` (default 300),
 `initial_interval_seconds` (default 2.0) and `max_interval_seconds` (default
