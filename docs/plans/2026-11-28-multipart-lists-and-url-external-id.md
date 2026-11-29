@@ -964,6 +964,19 @@ Ask before each step.
     Maven Central and Packagist all serve 0.17.2.
   - The published `@gemina/sdk` 0.17.2 sent a two-type file to production:
     `success`, both types, 6 line items.
+- **Console (2026-11-29):** gemina-console `27118ca`, pushed with batch F
+  and deployed by Cloudflare Pages.
+  - The snippets were fixed and checked against the published 0.17.2
+    packages: `tsc --strict`, `mypy --strict`, `dotnet build`, `javac` and
+    `php`. The old C# and Java snippets fail to compile, as a negative
+    control.
+  - Python and PHP were run against empty, partial and null-field results.
+  - The exact TypeScript snippet ran against production.
+  - The guides were synced from `v0.17.2`.
+  - A probe of 6 SDKs × 8 widths × Chromium, Firefox and WebKit passed all
+    147 checks.
+  - Astra: no findings.
+  - The live bundle and the Java guide serve the new text.
 - **Was left for release:** the SDK release commit (version bump to 0.17.2, CHANGELOG date, backend
   commit and deploy date), merge to `main`, tag `v0.17.2`; then the console
   step.
