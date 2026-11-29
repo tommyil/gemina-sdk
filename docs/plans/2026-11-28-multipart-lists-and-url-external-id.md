@@ -706,6 +706,10 @@ accurate form-reader error, and exact 401 descriptions.
   - Making correlation creation wait for the body and the policies is a wider
     change than this fix.
 
+**Round 2, 1 finding, accepted:** the `/uploads/web` route tests left
+cancelled futures in the process-wide `listener.WAITERS`. Each test now gets
+its own registry, and the tests assert what each route registers.
+
 ## Phase 3 (separate decision): fix the generated methods
 
 Template overrides, or a spec-normalization pass in `generate.py` that
