@@ -475,6 +475,31 @@ class GeminaClientTest {
     }
 
     @Test
+    void guard_slowSubmitTimesOutAgainstTheDeadlineThatStartedBeforeIt() throws Exception {
+        // The deadline starts before the submit, so a submit slower than the
+        // whole timeout leaves no time to poll: the timeout carries the
+        // accepted result, and neither a wait nor a poll happens.
+        UUID correlationId = UUID.randomUUID();
+        DocumentProcessingResultOutDTO accepted = result(ResponseStatus.IN_PROCESS, correlationId);
+        when(documentApi.createDocumentProcessingRequest(
+                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
+                isNull(), isNull(), isNull(), isNull()))
+                .thenAnswer(invocation -> {
+                    Thread.sleep(300);
+                    return accepted;
+                });
+
+        GeminaTimeoutException timeout = assertThrows(GeminaTimeoutException.class,
+                () -> client.processDocument(GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES,
+                        options().timeoutSeconds(0.2).build()));
+
+        assertEquals(correlationId, timeout.getCorrelationId());
+        assertSame(accepted, timeout.getLastResult());
+        assertTrue(sleeper.sleeps.isEmpty());
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationId(any());
+    }
+
+    @Test
     void webhooksGroupIsTheGeneratedApiAndIsCached() {
         GeminaClient client = new GeminaClient("my-key");
         co.gemina.sdk.generated.api.WebhooksApi webhooks = client.webhooks();

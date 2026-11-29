@@ -3,9 +3,12 @@ package co.gemina.sdk;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 
 /**
- * Thrown by {@link GeminaClient#processDocument} when the document reaches the
- * terminal {@code failed} status. The full result is attached — its
- * {@code errors} list has the details.
+ * Thrown by {@link GeminaClient#processDocument} and
+ * {@link GeminaClient#submitDocument} when the document reaches the terminal
+ * {@code failed} status. The full result is attached: its {@code errors} list
+ * has the details (each entry's {@code error_code} and {@code description}),
+ * and {@code getMeta().getCorrelationId()} the request's id when the API sent
+ * one.
  */
 public class GeminaProcessingException extends GeminaException {
 
@@ -15,6 +18,19 @@ public class GeminaProcessingException extends GeminaException {
 
     public GeminaProcessingException(DocumentProcessingResultOutDTO result) {
         super(buildMessage(result));
+        this.result = result;
+    }
+
+    /**
+     * The failed result and the HTTP response it was read from.
+     *
+     * @param httpStatus   the response's HTTP status
+     * @param responseBody the response's body, exactly as received
+     * @param cause        the underlying cause, or {@code null}
+     */
+    public GeminaProcessingException(DocumentProcessingResultOutDTO result, int httpStatus, String responseBody,
+            Throwable cause) {
+        super(buildMessage(result), httpStatus, responseBody, cause);
         this.result = result;
     }
 
