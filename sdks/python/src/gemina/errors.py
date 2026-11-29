@@ -21,23 +21,52 @@ GeminaWebhookVerificationReason = Literal[
 
 
 class GeminaError(Exception):
-    """Base class for all hand-written Gemina SDK errors."""
+    """Base class for all hand-written Gemina SDK errors.
+
+    Attributes:
+        http_status: The HTTP status of the response this error was raised
+            for, when the helper read one (``submit_document``'s processing
+            and malformed-response errors); ``None`` otherwise, including
+            when an overridden submit returned only a result.
+        response_body: That response's body as received, as text; ``None``
+            when ``http_status`` is.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        http_status: Optional[int] = None,
+        response_body: Optional[str] = None,
+    ) -> None:
+        super().__init__(*args)
+        self.http_status = http_status
+        self.response_body = response_body
 
 
 class GeminaProcessingError(GeminaError):
     """Document processing finished with a terminal ``failed`` status.
 
     Attributes:
-        result: The full ``DocumentProcessingResultOutDTO``; its ``errors``
-            list carries the failure details.
+        result: The full ``DocumentProcessingResultOutDTO``. Its ``errors``
+            list carries the failure details (each entry's ``error_code`` and
+            ``description``), and ``meta.correlation_id`` the request's id
+            when the API sent one.
     """
 
-    def __init__(self, result: Any) -> None:
+    def __init__(
+        self,
+        result: Any,
+        *,
+        http_status: Optional[int] = None,
+        response_body: Optional[str] = None,
+    ) -> None:
         self.result = result
         errors = getattr(result, "errors", None)
         super().__init__(
             "Document processing finished with status 'failed'"
-            + (f": {errors!r}" if errors else "")
+            + (f": {errors!r}" if errors else ""),
+            http_status=http_status,
+            response_body=response_body,
         )
 
 

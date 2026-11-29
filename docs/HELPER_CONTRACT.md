@@ -171,10 +171,12 @@ decides, read from its raw body before any model validation:
    `307` without `Location`.
 3. **Any other 2xx body that is not a JSON object, or says `failed`,** raises
    the malformed-response `GeminaError`, with the status and body.
-4. **Otherwise the typed result:** `success`, `partial` and `empty` are
-   returned as they are. Any other status (`pending`, `in_process`, or one the
-   SDK doesn't know) is returned when it carries `meta.correlationId`;
-   without one it raises the malformed-response `GeminaError`.
+4. **Otherwise the typed result,** read from the body; a body the
+   language's model can't read raises the malformed-response `GeminaError`,
+   with the status and body. `success`, `partial` and `empty` are returned
+   as they are. Any other status (`pending`, `in_process`, or one the SDK
+   doesn't know) is returned when it carries `meta.correlationId`; without
+   one it raises the malformed-response `GeminaError`.
 
 `processDocument` keeps its own mapping (step 4a above) and its own
 per-language rule for an unknown status, on the same private POST, and its
