@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.18.0 — <release date>
+## v0.18.0 — 2026-11-29
 
 Non-ASCII and linked file names, resume without a file, C# results with no
 purge reason, and `submitDocument`, which returns the request id before any
