@@ -41,18 +41,24 @@ waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
   first and read the result later with the generated result call. It takes
   `processDocument`'s options minus the polling knobs (C#, Java and PHP reuse
   `ProcessDocumentOptions` and ignore them; TypeScript adds
-  `SubmitDocumentOptions`).
+  `SubmitDocumentOptions`). C# takes a `GeminaDocumentSource` only: wrap a
+  stream with `GeminaDocumentSource.FromStream`.
   - The API's failure envelope raises the processing error, with any HTTP
     status and with or without `meta`. Any other non-2xx raises the
-    generated client's HTTP error. A 2xx body that can't be read as a result,
-    or a non-final one without a correlation id, raises the
-    malformed-response error.
+    generated client's HTTP error, with its status and headers. A 2xx body
+    that can't be read as a result, or a non-final one without a
+    correlation id, raises the malformed-response error.
+  - Its mapping is stricter than `processDocument`'s, so the two can raise
+    different errors for the same response; each README gives the case.
   - Rules: `docs/HELPER_CONTRACT.md` §2; tests: §4 #9.
 - **Errors carry the response.** The SDK's errors have the HTTP status and
   the body exactly as received: `httpStatus` / `responseBody` (Python
   `http_status` / `response_body`, C# `HttpStatus` / `ResponseBody`, Java and
   PHP `getHttpStatus()` / `getResponseBody()`). `submitDocument` sets them on
-  the errors it raises from a response; elsewhere they are empty. The
+  the errors it raises from a response; elsewhere they are empty. For a
+  non-2xx, C#'s processing exception also has the `ApiException`, with the
+  response's headers, as its `InnerException`, and Python's error has it as
+  `__cause__`. The
   processing error's result still has each error's `error_code` and
   `description` and the correlation id, so a `CONFLICT_ERROR` 409 can be told
   from a 500 with the same id.
@@ -83,6 +89,9 @@ waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
 - Non-ASCII file names were stored garbled (as `=?utf-8?B?…?=`), on
   `ProcessDocumentAsync`, `client.FileTag` and the generated calls. RestSharp
   now also writes `filename*`, which the API reads.
+- The `ApiException` from `ProcessDocumentAsync`'s file submit and from its
+  polling now carries the response headers (`Retry-After` on a 429, say), as
+  the generated calls' do.
 
 ### Java
 
@@ -118,8 +127,8 @@ waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
   `generateTemplateFromUrlQueued()`.
 - New: `GeminaClient::sendRaw($request)` sends a request built by a generated
   `...Request()` method and returns the response exactly as sent, whatever
-  its status. Use it when you need a body unchanged: the models read
-  `values: {}` back as `[]`.
+  its status; a 3xx is returned, not followed. Use it when you need a body
+  unchanged: the models read `values: {}` back as `[]`.
 - `processDocument` now honours the `Configuration`'s client certificate,
   private key and debug settings, as the generated calls do.
 

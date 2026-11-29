@@ -34,8 +34,9 @@ Constructor: `(apiKey, baseUrl = "https://api.gemina.co", options?)`.
   a request built by a generated `...Request()` method and returns the
   response exactly as sent, whatever its status. It uses the facade's own
   Guzzle client, the send options a generated call adds (debug stream, client
-  certificate and key, from the generated `Configuration`) and
-  `http_errors => false`; a transfer error with no response raises the
+  certificate and key, from the generated `Configuration`),
+  `http_errors => false` and `allow_redirects => false`, so a 3xx is returned
+  rather than followed; a transfer error with no response raises the
   generated `ApiException`. It exists because the PHP models can't return a
   body unchanged (`{}` reads back as `[]`) and the facade's Guzzle client is
   private. The other four SDKs expose raw responses natively.
@@ -128,8 +129,11 @@ received. `submitDocument` sets them on the processing and malformed-response
 errors it raises from a response it read. They are empty (null, `None`,
 `undefined`) everywhere else: on `processDocument`'s and the poll's errors,
 and when an injected override returned only a result, with no response to
-read. Python also chains the generated `ApiException` as `__cause__` when the
-response was a non-2xx.
+read. Python's body is the text decoded as UTF-8, with replacement
+characters for a body that isn't. For a non-2xx, Python and C# also chain the
+HTTP error: Python the generated `ApiException` as `__cause__`, C# the
+`ApiException` the generated client builds for the response (status, body
+and headers) as `InnerException`, on both submit routes.
 
 ### Testability requirement
 
@@ -168,7 +172,11 @@ decides, read from its raw body before any model validation:
 2. **Any other status outside 200–299** raises the generated client's native
    HTTP error, unchanged: FastAPI's 422 `detail` list, a proxy's HTML, an
    empty body, a `failed` body whose `errors` is not a list of objects, a
-   `307` without `Location`.
+   `307` without `Location`. It keeps the response's status and headers,
+   also when the body can't be read (Java: cut off mid-read; TypeScript:
+   cut off, or already read by an injected `DocumentApi`). PHP attaches the
+   422's typed validation error as `getResponseObject()`, as the generated
+   call does.
 3. **Any other 2xx body that is not a JSON object, or says `failed`,** raises
    the malformed-response `GeminaError`, with the status and body.
 4. **Otherwise the typed result,** read from the body; a body the
@@ -185,8 +193,9 @@ timeout still carries the accepted result.
 The response is captured per call on the SDK's own transport, while the
 submit still dispatches through the typed generated call, so an injected
 override keeps working:
-- **TypeScript:** a per-call middleware on the SDK's own `DocumentApi`; an
-  injected `apis.documents` is called as it is.
+- **TypeScript:** a per-call middleware on the SDK's own `DocumentApi`
+  reads a 2xx body; any other status is read from the generated
+  `ResponseError`. An injected `apis.documents` is called as it is.
 - **Python:** a per-call view of the API client, which also reads any 2xx
   body on both routes (the deserializer's `2XX` fallback; the generated map
   has only 202 and 422). An instance or subclass override of the generated
