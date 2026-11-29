@@ -179,10 +179,8 @@ public final class Smoke {
             throw new SmokeFailure("hebrew-filename needs a UTF-8 locale for file names (sun.jnu.encoding is "
                     + encoding + "); set LANG=C.UTF-8");
         }
-        Path directory = Files.createTempDirectory("gemina-smoke-");
-        Path copy = directory.resolve(HEBREW_FILE_NAME);
-        try {
-            File file = Files.copy(verifiedSample().toPath(), copy).toFile();
+        try (TempCopy copy = new TempCopy(HEBREW_FILE_NAME)) {
+            File file = Files.copy(verifiedSample().toPath(), copy.file).toFile();
 
             System.out.println("hebrew-filename: processDocument(" + HEBREW_FILE_NAME + ", [invoice_headers]) ...");
             DocumentProcessingResultOutDTO result = client.processDocument(
@@ -197,8 +195,26 @@ public final class Smoke {
             System.out.println("hebrew-filename: tagged documentId=" + tagged.getDocumentId());
             DocumentPrimaryViewOutDTO document = client.documents().getDocument(tagged.getDocumentId());
             checkFileName("tagged document meta", document.getMeta().getFilename());
-        } finally {
-            Files.deleteIfExists(copy);
+        }
+    }
+
+    /**
+     * A file path in a new temporary directory, both deleted on close. As a
+     * try-with-resources resource, a cleanup failure after a scenario failure
+     * is attached to it as suppressed rather than replacing it.
+     */
+    private static final class TempCopy implements AutoCloseable {
+        private final Path directory;
+        final Path file;
+
+        TempCopy(String name) throws IOException {
+            directory = Files.createTempDirectory("gemina-smoke-");
+            file = directory.resolve(name);
+        }
+
+        @Override
+        public void close() throws IOException {
+            Files.deleteIfExists(file);
             Files.delete(directory);
         }
     }

@@ -47,13 +47,20 @@ final class SubmitResponses {
     /**
      * Executes the generated submit call and reads its whole response,
      * whatever its status. An I/O failure is raised as {@link ApiException},
-     * as the generated {@code execute} raises it.
+     * as the generated client raises it: with no response, it wraps the
+     * cause alone; when the body fails mid-read, it also keeps the
+     * response's status and headers.
      */
     static SubmitResponse execute(Call call) throws ApiException {
         try (Response response = call.execute()) {
             ResponseBody body = response.body();
-            return new SubmitResponse(response.code(), response.message(), response.headers().toMultimap(),
-                    body == null ? null : body.string());
+            String text;
+            try {
+                text = body == null ? null : body.string();
+            } catch (IOException e) {
+                throw new ApiException(response.message(), e, response.code(), response.headers().toMultimap());
+            }
+            return new SubmitResponse(response.code(), response.message(), response.headers().toMultimap(), text);
         } catch (IOException e) {
             throw new ApiException(e);
         }

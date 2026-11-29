@@ -6,8 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -396,6 +402,98 @@ class GeminaSubmitDocumentTest {
                 assertEquals(ACCEPTED_CORRELATION_ID, heldError.getResult().getMeta().getCorrelationId());
             } finally {
                 executor.shutdownNow();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void new_aBodyCutOffMidReadKeepsTheResponseStatusAndHeaders(boolean url) throws Exception {
+        // Regression: a body read that failed after the response arrived was
+        // raised like a request that got no response, without its status or
+        // headers, so a caller couldn't read the 429's Retry-After.
+        try (TruncatedReplyServer server = TruncatedReplyServer.start(429, "Retry-After: 30", "{\"detail\":\"slow")) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            GeminaDocumentSource source = source(url);
+
+            ApiException error = assertThrows(ApiException.class, () -> client.submitDocument(source, TYPES, null));
+
+            assertEquals(429, error.getCode());
+            assertEquals(Collections.singletonList("30"), error.getResponseHeaders().get("retry-after"));
+            assertInstanceOf(IOException.class, error.getCause());
+        }
+    }
+
+    /**
+     * Answers one request with a status line and headers, then part of a body
+     * whose Content-Length promises 100 bytes more, and closes the
+     * connection: the client's body read fails after the response arrived.
+     */
+    private static final class TruncatedReplyServer implements AutoCloseable {
+        private final ServerSocket socket;
+        private final Thread thread;
+        private volatile IOException failure;
+
+        private TruncatedReplyServer(int status, String header, String partialBody) throws IOException {
+            socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+            thread = new Thread(() -> {
+                try (Socket connection = socket.accept()) {
+                    InputStream in = connection.getInputStream();
+                    readRequest(in);
+                    byte[] body = partialBody.getBytes(StandardCharsets.UTF_8);
+                    OutputStream out = connection.getOutputStream();
+                    out.write(("HTTP/1.1 " + status + " Error\r\nContent-Type: application/json\r\n" + header
+                            + "\r\nContent-Length: " + (body.length + 100) + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+                    out.write(body);
+                    out.flush();
+                } catch (IOException e) {
+                    failure = e;
+                }
+            });
+            thread.start();
+        }
+
+        static TruncatedReplyServer start(int status, String header, String partialBody) throws IOException {
+            return new TruncatedReplyServer(status, header, partialBody);
+        }
+
+        String url() {
+            return "http://127.0.0.1:" + socket.getLocalPort();
+        }
+
+        /** Reads the request head and its Content-Length body, so the client finishes sending. */
+        private static void readRequest(InputStream in) throws IOException {
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            while (!head.toString("US-ASCII").endsWith("\r\n\r\n")) {
+                int next = in.read();
+                if (next < 0) {
+                    throw new IOException("the request ended inside its headers");
+                }
+                head.write(next);
+            }
+            long length = -1;
+            for (String line : head.toString("US-ASCII").split("\r\n")) {
+                if (line.toLowerCase(java.util.Locale.ROOT).startsWith("content-length:")) {
+                    length = Long.parseLong(line.substring("content-length:".length()).trim());
+                }
+            }
+            if (length < 0) {
+                throw new IOException("the request has no Content-Length");
+            }
+            for (long read = 0; read < length; read++) {
+                if (in.read() < 0) {
+                    throw new IOException("the request body ended early");
+                }
+            }
+        }
+
+        @Override
+        public void close() throws Exception {
+            socket.close();
+            thread.join(10_000);
+            if (failure != null) {
+                throw failure;
             }
         }
     }

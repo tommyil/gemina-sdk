@@ -532,9 +532,12 @@ DocumentProcessingResultOutDTO result = client.documents()
         .getDocumentProcessingResultByCorrelationId(correlationId);
 ```
 
-The API's failure envelope throws `GeminaProcessingException` and any other
-HTTP error the generated `ApiException`, as in `processDocument`. The SDK's
-own exceptions from a submit also carry `getHttpStatus()` and
+The API's failure envelope throws `GeminaProcessingException`, and any other
+HTTP error the generated `ApiException`. That differs from `processDocument`,
+which maps a failed HTTP response only when it has a `meta` object: the API's
+409 for a guided upload with the wrong types (`meta: null`) is a
+`GeminaProcessingException` here and an `ApiException` there. The SDK's own
+exceptions from a submit also carry `getHttpStatus()` and
 `getResponseBody()`, the response exactly as received.
 
 **Polling knobs.** `processDocument` accepts options — including
