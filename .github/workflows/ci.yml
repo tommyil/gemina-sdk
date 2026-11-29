@@ -73,6 +73,10 @@ jobs:
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: sdks/java } }
+    # Java 17 encodes file names with the locale's charset (sun.jnu.encoding);
+    # the non-ASCII filename wire tests need a UTF-8 locale, stated here
+    # rather than assumed from the runner image.
+    env: { LANG: C.UTF-8 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
