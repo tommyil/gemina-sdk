@@ -1,0 +1,14 @@
+# SDK 0.18.0 (bug 5): PurgeReason becomes PurgeReasonModel? on both extraction meta models.
+Gemina.Sdk.Model.ExtractionMetaOutDTO::.ctor
+Gemina.Sdk.Model.ExtractionMetaOutDTO::get_PurgeReason
+Gemina.Sdk.Model.ExtractionMetaOutDTO::set_PurgeReason
+Gemina.Sdk.Model.ExtractionViewMetaOutDTO::.ctor
+Gemina.Sdk.Model.ExtractionViewMetaOutDTO::get_PurgeReason
+Gemina.Sdk.Model.ExtractionViewMetaOutDTO::set_PurgeReason
+# SDK 0.18.0 (bug 8, task 5): SubmitDocumentAsync and the response accessors on the errors. Additions only;
+# the .ctor keys are new overloads (the existing constructors are unchanged).
+Gemina.Sdk.GeminaClient::SubmitDocumentAsync
+Gemina.Sdk.GeminaException::.ctor
+Gemina.Sdk.GeminaException::get_HttpStatus
+Gemina.Sdk.GeminaException::get_ResponseBody
+Gemina.Sdk.GeminaProcessingException::.ctor
