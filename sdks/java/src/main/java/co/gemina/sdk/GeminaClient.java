@@ -99,8 +99,8 @@ public class GeminaClient {
      * OkHttpClient, proxies, interceptors, ...). Authentication must already be
      * configured on it.
      *
-     * <p>{@link #processDocument} sends a correct file form through any
-     * {@link ApiClient}. For direct calls to the other document file routes
+     * <p>{@link #processDocument} sends a correct file form through a plain
+     * generated {@link ApiClient} too (with the limits below). For direct calls to the other document file routes
      * ({@code /requests/user}, {@code /uploads}, {@code /uploads/user}), pass a
      * {@link GeminaApiClient}: the plain generated one JSON-encodes their form
      * values and the API rejects them with a 422. Extend

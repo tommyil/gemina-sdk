@@ -22,8 +22,9 @@ import okhttp3.RequestBody;
 /**
  * The document group {@link GeminaClient#documents()} hands out. It sends a
  * correct form on {@code POST /api/v1/documents/requests}, the file submit
- * {@link GeminaClient#processDocument} uses, whatever {@link ApiClient} it
- * holds.
+ * {@link GeminaClient#processDocument} uses, with a {@link GeminaApiClient}
+ * or a plain generated {@link ApiClient} (the exceptions are listed on
+ * {@link #createDocumentProcessingRequestCall}).
  *
  * <p>The generated request writer is a method of the {@link ApiClient}, so a
  * plain generated client (passed to {@link GeminaClient#GeminaClient(ApiClient)}
