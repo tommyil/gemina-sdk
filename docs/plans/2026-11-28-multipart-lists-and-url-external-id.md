@@ -955,7 +955,16 @@ Ask before each step.
   - A live camelCase URL upload with the published 0.17.1 TypeScript SDK on
     `api.gemina.co` returned `success`, `image/png`, with the right supplier
     and total.
-- **Left for release (ask first):** the SDK release commit (version bump to 0.17.2, CHANGELOG date, backend
+- **SDK v0.17.2 released (2026-11-29):** release commit `a8cdf69`, merged to
+  `main` as `531a113`. The changelog's "Unreleased" TypeScript
+  `SharedArrayBuffer` typing note from `main` moved into v0.17.2.
+  - Every CI job passed on the merge commit before the push.
+  - Tag `v0.17.2`: all 8 release jobs passed.
+  - npm (`@gemina/sdk`, `@gemina/elements`, both `latest`), PyPI, NuGet,
+    Maven Central and Packagist all serve 0.17.2.
+  - The published `@gemina/sdk` 0.17.2 sent a two-type file to production:
+    `success`, both types, 6 line items.
+- **Was left for release:** the SDK release commit (version bump to 0.17.2, CHANGELOG date, backend
   commit and deploy date), merge to `main`, tag `v0.17.2`; then the console
   step.
 
