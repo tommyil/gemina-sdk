@@ -221,10 +221,10 @@ namespace Gemina.Sdk
         }
 
         /// <summary>
-        /// FileTag document tagging. Returns a decorator that fixes the
-        /// upload calls — the generated multipart path sends every file as
-        /// <c>application/octet-stream</c>, which the content-type-driven
-        /// FileTag endpoint rejects (see <see cref="FileTagApiWithTypedUploads"/>).
+        /// FileTag document tagging. Returns a decorator whose upload calls
+        /// use the helper transport, which resolves each part's content type
+        /// for the content-type-driven FileTag endpoint (see
+        /// <see cref="FileTagApiWithTypedUploads"/>).
         /// The internal setter accepts any <see cref="IFileTagApi"/> unwrapped,
         /// for tests.
         /// </summary>

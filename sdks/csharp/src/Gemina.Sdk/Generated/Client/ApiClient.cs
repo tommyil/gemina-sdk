@@ -377,10 +377,12 @@ namespace Gemina.Sdk.Client
                     {
                         var bytes = ClientUtils.ReadAsBytes(file);
                         var fileStream = file as FileStream;
-                        if (fileStream != null)
-                            request.AddFile(fileParam.Key, bytes, global::System.IO.Path.GetFileName(fileStream.Name));
-                        else
-                            request.AddFile(fileParam.Key, bytes, "no_file_name_provided");
+                        // Gemina override (config/templates/csharp): the part's type comes from
+                        // its bytes or extension, an unnamed stream is named "document" plus the
+                        // sniffed extension, and filename* carries a non-ASCII name as UTF-8.
+                        string fileName = fileStream != null ? global::System.IO.Path.GetFileName(fileStream.Name) : null;
+                        var contentType = global::Gemina.Sdk.MediaTypeResolver.ResolveContentTypeAndFileName(bytes, ref fileName);
+                        request.AddFile(fileParam.Key, bytes, fileName, contentType, new FileParameterOptions { DisableFilenameStar = false });
                     }
                 }
             }

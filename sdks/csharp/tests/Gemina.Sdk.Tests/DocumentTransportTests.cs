@@ -18,7 +18,7 @@ namespace Gemina.Sdk.Tests
             "\"data\":null," +
             "\"errors\":[{\"error_code\":\"PROCESSING_ERROR\",\"description\":\"unreadable document\"}]}";
 
-        private const string InProcessResultBody =
+        internal const string InProcessResultBody =
             "{\"status\":\"in_process\"," +
             "\"meta\":{\"correlationId\":\"" + CorrelationId + "\"}," +
             "\"data\":null,\"errors\":[]}";

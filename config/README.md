@@ -78,6 +78,32 @@ fix these by editing generated code):
   Direct generated multipart calls stay wrong in TypeScript, Python, C# and
   PHP. Fixing the generated methods is a separate decision (Phase 3 of
   `docs/plans/2026-11-28-multipart-lists-and-url-external-id.md`).
+- **C# generated multipart: file parts and fileless requests.** Two fixes on
+  the generated `ApiClient`, for every generated multipart operation
+  (resume, FileTag, the document routes, templates); the form-field encoding
+  above is unchanged:
+  - **File parts** (`config/templates/csharp/ApiClient.mustache`): the stock
+    writer called `AddFile` with no content type (every part went out as
+    `application/octet-stream`), named a non-`FileStream` part
+    `no_file_name_provided`, and wrote a non-ASCII name only as RFC 2047
+    `filename="=?utf-8?B?…?="`, which the API stores literally. The override
+    resolves the type and a missing name with the helpers'
+    `MediaTypeResolver` (recognised bytes win over the extension; an unnamed
+    stream becomes `document` plus the sniffed extension) and passes
+    `DisableFilenameStar = false`, so RestSharp also writes
+    `filename*=utf-8''…`, which the API prefers. The helper transports pass
+    the same option. The file is the v7.23.0 original with only that writer
+    block changed: re-copy and re-apply it when the generator is bumped.
+  - **Fileless requests** (`Helpers/ApiClientInterceptors.cs`): a hand-written
+    half of the generated `partial class ApiClient` implements its
+    `InterceptRequest` hook, which runs just before sending on the path sync
+    and async calls share. A multipart request with no files and no form or
+    body parameters (resume with no file) would go out as RestSharp's
+    zero-part body, which the API answers with a 400. The hook turns
+    `AlwaysMultipartFormData` off and removes the multipart Content-Type, so
+    it goes out with no body; an empty body under a boundary-less multipart
+    type would also be a 400. Auth, operation servers, retry policies and
+    `WithHttpInfo` results stay on the generated path.
 - **C# required nullable enums**: for a property that is in `required` AND
   typed `anyOf [$ref-to-enum, null]`, the csharp generator emits a
   NON-nullable enum (`PurgeReasonModel`), and a null in the payload then

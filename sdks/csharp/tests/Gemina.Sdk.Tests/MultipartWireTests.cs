@@ -3,11 +3,17 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Gemina.Sdk.Api;
+using Gemina.Sdk.Client;
+using Gemina.Sdk.Client.Auth;
 using Gemina.Sdk.Model;
 using Newtonsoft.Json.Linq;
+using Polly;
+using RestSharp;
 using Xunit;
 
 namespace Gemina.Sdk.Tests
@@ -116,12 +122,29 @@ namespace Gemina.Sdk.Tests
             public string Name;
             /// <summary>Null for a plain form field.</summary>
             public string FileName;
+            /// <summary>The RFC 5987 <c>filename*</c> parameter, decoded; null when absent.</summary>
+            public string FileNameStar;
             /// <summary>The part's own Content-Type header; null when it has none.</summary>
             public string ContentType;
             /// <summary>The part's content exactly as sent.</summary>
             public byte[] Bytes;
             /// <summary><see cref="Bytes"/> read as UTF-8, for form fields.</summary>
             public string Value;
+        }
+
+        /// <summary>One scripted response of the capture server.</summary>
+        private sealed class Reply
+        {
+            public Reply(int status, string body = "{}", IDictionary<string, string> headers = null)
+            {
+                Status = status;
+                Body = body;
+                Headers = headers;
+            }
+
+            public int Status { get; }
+            public string Body { get; }
+            public IDictionary<string, string> Headers { get; }
         }
 
         /// <summary>Captures a multipart request and parses its parts; the file part must be present.</summary>
@@ -134,6 +157,12 @@ namespace Gemina.Sdk.Tests
         {
             var captured = await CaptureRequestAsync(call, clientFactory, responseStatus, responseBody, responseHeaders)
                 .ConfigureAwait(false);
+            return WithFilePart(captured);
+        }
+
+        /// <summary>Parses <paramref name="captured"/>'s multipart body; the file part must be present.</summary>
+        private static Captured WithFilePart(Captured captured)
+        {
             captured.Parts = ParseMultipart(captured.RequestHeaders["Content-Type"], captured.BodyBytes);
             var file = Assert.Single(captured.Parts, p => p.Name == "file");
             captured.ContentType = file.ContentType;
@@ -142,13 +171,40 @@ namespace Gemina.Sdk.Tests
             return captured;
         }
 
-        /// <summary>Captures the raw request the SDK sends: path, query, headers and the whole body.</summary>
+        /// <summary>
+        /// Captures the raw request the SDK sends: path, query, headers and the whole body.
+        /// The call's exception is ignored (the default reply is a 500).
+        /// </summary>
         private static async Task<Captured> CaptureRequestAsync(
             Func<GeminaClient, Task> call,
             Func<string, GeminaClient> clientFactory = null,
             int responseStatus = 500,
             string responseBody = "{}",
             IDictionary<string, string> responseHeaders = null)
+        {
+            var captured = await CaptureRequestsAsync(
+                async baseUrl =>
+                {
+                    var client = clientFactory != null ? clientFactory(baseUrl) : new GeminaClient("probe-key", baseUrl);
+                    try
+                    {
+                        await call(client).ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        // Expected for the default 500 response.
+                    }
+                },
+                new Reply(responseStatus, responseBody, responseHeaders)).ConfigureAwait(false);
+            return Assert.Single(captured);
+        }
+
+        /// <summary>
+        /// Runs <paramref name="call"/> against a loopback server (its base URL, no trailing
+        /// slash) that answers exactly <c>replies.Length</c> requests, in order, and captures
+        /// each one. The call's exceptions propagate.
+        /// </summary>
+        private static async Task<List<Captured>> CaptureRequestsAsync(Func<string, Task> call, params Reply[] replies)
         {
             var port = GetFreePort();
             var prefix = $"http://127.0.0.1:{port}/";
@@ -157,51 +213,48 @@ namespace Gemina.Sdk.Tests
                 listener.Prefixes.Add(prefix);
                 listener.Start();
 
-                var captured = new Captured();
-                byte[] body = null;
+                var captures = new List<Captured>();
                 var serverTask = Task.Run(async () =>
                 {
-                    var ctx = await listener.GetContextAsync().ConfigureAwait(false);
-                    captured.Path = ctx.Request.Url.AbsolutePath;
-                    captured.ExternalId = ctx.Request.QueryString["external_id"];
-                    captured.RequestHeaders = ctx.Request.Headers;
-                    using (var buffer = new MemoryStream())
+                    foreach (var reply in replies)
                     {
-                        await ctx.Request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
-                        body = buffer.ToArray();
-                    }
-                    ctx.Response.StatusCode = responseStatus;
-                    ctx.Response.ContentType = "application/json";
-                    if (responseHeaders != null)
-                    {
-                        foreach (var header in responseHeaders)
+                        var ctx = await listener.GetContextAsync().ConfigureAwait(false);
+                        var captured = new Captured
                         {
-                            ctx.Response.AddHeader(header.Key, header.Value);
+                            Path = ctx.Request.Url.AbsolutePath,
+                            ExternalId = ctx.Request.QueryString["external_id"],
+                            RequestHeaders = ctx.Request.Headers,
+                        };
+                        using (var buffer = new MemoryStream())
+                        {
+                            await ctx.Request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
+                            captured.BodyBytes = buffer.ToArray();
                         }
+                        captured.Body = Encoding.UTF8.GetString(captured.BodyBytes);
+                        captures.Add(captured);
+
+                        ctx.Response.StatusCode = reply.Status;
+                        ctx.Response.ContentType = "application/json";
+                        if (reply.Headers != null)
+                        {
+                            foreach (var header in reply.Headers)
+                            {
+                                ctx.Response.AddHeader(header.Key, header.Value);
+                            }
+                        }
+                        var payload = Encoding.UTF8.GetBytes(reply.Body);
+                        await ctx.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
+                        ctx.Response.Close();
                     }
-                    var payload = Encoding.UTF8.GetBytes(responseBody);
-                    await ctx.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
-                    ctx.Response.Close();
                 });
 
-                var baseUrl = prefix.TrimEnd('/');
-                var client = clientFactory != null ? clientFactory(baseUrl) : new GeminaClient("probe-key", baseUrl);
-                try
-                {
-                    await call(client).ConfigureAwait(false);
-                }
-                catch (Exception)
-                {
-                    // Expected for the default 500 response.
-                }
+                await call(prefix.TrimEnd('/')).ConfigureAwait(false);
 
+                var served = await Task.WhenAny(serverTask, Task.Delay(TimeSpan.FromSeconds(30))).ConfigureAwait(false);
+                Assert.True(served == serverTask, $"expected {replies.Length} request(s), received {captures.Count}");
                 await serverTask.ConfigureAwait(false);
                 listener.Stop();
-
-                Assert.NotNull(body);
-                captured.BodyBytes = body;
-                captured.Body = Encoding.UTF8.GetString(body);
-                return captured;
+                return captures;
             }
         }
 
@@ -255,6 +308,7 @@ namespace Gemina.Sdk.Tests
                     {
                         part.Name = DispositionParameter(headerValue, "name");
                         part.FileName = DispositionParameter(headerValue, "filename");
+                        part.FileNameStar = ExtendedDispositionParameter(headerValue, "filename");
                     }
                 }
 
@@ -313,6 +367,25 @@ namespace Gemina.Sdk.Tests
                 "(?:^|;)\\s*" + parameter + "=(?:\"(?<v>[^\"]*)\"|(?<v>[^;\\s]*))",
                 RegexOptions.IgnoreCase);
             return match.Success ? match.Groups["v"].Value : null;
+        }
+
+        /// <summary>
+        /// Reads one RFC 5987 extended parameter (<c>filename*=utf-8''%D7%97...</c>) and
+        /// decodes it; null when absent. Only UTF-8 is accepted, as the API reads it.
+        /// </summary>
+        private static string ExtendedDispositionParameter(string disposition, string parameter)
+        {
+            var match = Regex.Match(
+                disposition,
+                "(?:^|;)\\s*" + parameter + "\\*=(?<charset>[^']*)'[^']*'(?<v>[^;\\s]*)",
+                RegexOptions.IgnoreCase);
+            if (!match.Success)
+            {
+                return null;
+            }
+
+            Assert.Equal("utf-8", match.Groups["charset"].Value, ignoreCase: true);
+            return Uri.UnescapeDataString(match.Groups["v"].Value);
         }
 
         private static List<string> ValuesOf(IEnumerable<MultipartPart> parts, string name)
@@ -549,5 +622,278 @@ namespace Gemina.Sdk.Tests
             Assert.Equal("image/heic", captured.ContentType);
             Assert.Equal("document.heic", captured.FileName);
         }
+
+        // ---- Hebrew filenames on the helper transports (filename*) ----
+
+        private const string HebrewName = "חשבונית.png";
+
+        [Fact]
+        public async Task Documents_HebrewFileName_FilenameStarCarriesTheFullBasename()
+        {
+            // Defect (bug 7): RestSharp wrote only filename="=?utf-8?B?...?=",
+            // which the API stores literally.
+            using (var tmp = new TempFile(HebrewName, PngBytes))
+            {
+                var captured = await CaptureAsync(
+                    c => c.ProcessDocumentAsync(GeminaDocumentSource.FromFile(tmp.Path), Types));
+
+                Assert.Equal(HebrewName, Assert.Single(captured.Parts, p => p.Name == "file").FileNameStar);
+                Assert.Equal("image/png", captured.ContentType);
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task FileTag_HebrewFileName_FilenameStarCarriesTheFullBasename(bool sync)
+        {
+            // Defect (bug 7), as on the documents path.
+            using (var tmp = new TempFile(HebrewName, PngBytes))
+            using (var fs = File.OpenRead(tmp.Path))
+            {
+                var captured = await CaptureAsync(c => sync
+                    ? Task.Run(() => c.FileTag.TagDocument(fs))
+                    : c.FileTag.TagDocumentAsync(fs));
+
+                Assert.Equal(HebrewName, Assert.Single(captured.Parts, p => p.Name == "file").FileNameStar);
+                Assert.Equal("image/png", captured.ContentType);
+            }
+        }
+
+        // ---- Generated multipart calls: resume (POST /api/v1/documents/tutorials/{id}/resume) ----
+        //
+        // These go through the generated DocumentApi on the default client
+        // (client.Documents), so they exercise the ApiClient.mustache file-part
+        // writer (config/templates/csharp) and the InterceptRequest hook
+        // (Helpers/ApiClientInterceptors.cs).
+
+        private static readonly Guid AttemptId = Guid.Parse("0b6f4f8e-6d0a-4c39-9b7e-2f1d3c5a7e90");
+        private static readonly string ResumePath = $"/api/v1/documents/tutorials/{AttemptId}/resume";
+
+        private static readonly byte[] PdfBytes = Encoding.ASCII.GetBytes("%PDF-1.7\n%resume probe\n%%EOF\n");
+
+        private static Task<ApiResponse<DocumentProcessingResultOutDTO>> ResumeAsync(IDocumentApi documents, Stream file, bool sync)
+            => sync
+                ? Task.Run(() => documents.ResumeTutorialRequestWithHttpInfo(AttemptId, file))
+                : documents.ResumeTutorialRequestWithHttpInfoAsync(AttemptId, file);
+
+        /// <summary>Resumes through the default client against a server that answers one 200 in-process body.</summary>
+        private static async Task<(Captured Request, ApiResponse<DocumentProcessingResultOutDTO> Response)> CaptureResumeAsync(Stream file, bool sync)
+        {
+            ApiResponse<DocumentProcessingResultOutDTO> response = null;
+            var captured = await CaptureRequestsAsync(
+                async baseUrl => { response = await ResumeAsync(new GeminaClient("probe-key", baseUrl).Documents, file, sync); },
+                new Reply(200, DocumentTransportTests.InProcessResultBody));
+            return (Assert.Single(captured), response);
+        }
+
+        private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+        /// <summary>The request went out with no body and no multipart Content-Type (bodyless, as the API accepts).</summary>
+        private static void AssertBodyless(Captured request)
+        {
+            Assert.Empty(request.BodyBytes);
+            Assert.Null(request.RequestHeaders["Content-Type"]);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GeneratedResume_NoFile_SendsNoBodyAndNoMultipartContentType(bool sync)
+        {
+            // Defect (bug 3): sent RestSharp's zero-part multipart body
+            // (--b\r\n\r\n--b--\r\n), which the API answers with a 400.
+            var (request, response) = await CaptureResumeAsync(null, sync);
+
+            Assert.Equal(ResumePath, request.Path);
+            AssertBodyless(request);
+            Assert.Equal("probe-key", request.RequestHeaders["X-API-Key"]);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(Guid.Parse("aacc54d2-1bee-4114-8c80-92cb5148a098"), response.Data.Meta.CorrelationId);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GeneratedResume_FileStream_SendsOnePartWithItsNameTypeAndBytes(bool sync)
+        {
+            // Defect (bug 4): the generated writer sent every part as
+            // application/octet-stream.
+            using (var tmp = new TempFile("probe-resume.pdf", PdfBytes))
+            using (var fs = File.OpenRead(tmp.Path))
+            {
+                var (request, _) = await CaptureResumeAsync(fs, sync);
+
+                Assert.Equal(ResumePath, request.Path);
+                WithFilePart(request);
+                Assert.Single(request.Parts);
+                Assert.Equal("probe-resume.pdf", request.FileName);
+                Assert.Equal("application/pdf", request.ContentType);
+                Assert.Equal(Sha256(PdfBytes), Sha256(request.FileBytes));
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GeneratedResume_PngBytesNamedHeic_SendsImagePng(bool sync)
+        {
+            // Defect (bug 4): recognised bytes win over the extension, as in
+            // the helper transports (MediaTypeResolver).
+            using (var tmp = new TempFile("mislabeled.heic", PngBytes))
+            using (var fs = File.OpenRead(tmp.Path))
+            {
+                var (request, _) = await CaptureResumeAsync(fs, sync);
+
+                WithFilePart(request);
+                Assert.Equal("mislabeled.heic", request.FileName);
+                Assert.Equal("image/png", request.ContentType);
+            }
+        }
+
+        [Fact]
+        public async Task GeneratedResume_UnnamedStream_IsNamedFromItsBytes()
+        {
+            // Defect (bug 4): a non-FileStream was named no_file_name_provided.
+            var (request, _) = await CaptureResumeAsync(new MemoryStream(PngBytes), sync: false);
+
+            WithFilePart(request);
+            Assert.Equal("document.png", request.FileName);
+            Assert.Equal("image/png", request.ContentType);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GeneratedResume_HebrewFileName_FilenameStarCarriesTheFullBasename(bool sync)
+        {
+            // Defect (bug 4): the generated writer wrote no filename*.
+            using (var tmp = new TempFile(HebrewName, PngBytes))
+            using (var fs = File.OpenRead(tmp.Path))
+            {
+                var (request, _) = await CaptureResumeAsync(fs, sync);
+
+                WithFilePart(request);
+                Assert.Equal(HebrewName, Assert.Single(request.Parts).FileNameStar);
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GeneratedResume_Guard_409RaisesApiExceptionWithStatusAndRawBody(bool sync)
+        {
+            // Guard: the default client's ExceptionFactory surfaces a resume
+            // conflict with its status and the raw body, which batch G reads.
+            const string conflict =
+                "{\"status\":\"failed\",\"data\":null,\"meta\":null," +
+                "\"errors\":[{\"error_code\":\"CONFLICT_ERROR\",\"description\":\"attempt already resumed\"}]}";
+            ApiException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl =>
+                {
+                    error = await Assert.ThrowsAsync<ApiException>(
+                        () => ResumeAsync(new GeminaClient("probe-key", baseUrl).Documents, null, sync));
+                },
+                new Reply(409, conflict));
+
+            Assert.Equal(409, error.ErrorCode);
+            Assert.Equal(conflict, error.ErrorContent);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task GeneratedResume_NoFile_KeepsOAuthThroughTheHook(bool sync)
+        {
+            // Defect (bug 3) with OAuth client credentials configured: the
+            // generated authenticator fetches the token and sends it, and the
+            // request still goes out bodyless.
+            ApiResponse<DocumentProcessingResultOutDTO> response = null;
+            var captured = await CaptureRequestsAsync(
+                async baseUrl =>
+                {
+                    var documents = new DocumentApi(new Configuration
+                    {
+                        BasePath = baseUrl,
+                        ApiKey = new Dictionary<string, string> { { "X-API-Key", "probe-key" } },
+                        OAuthTokenUrl = baseUrl + "/oauth/token",
+                        OAuthClientId = "probe-client",
+                        OAuthClientSecret = "probe-secret",
+                        OAuthFlow = OAuthFlow.APPLICATION,
+                    });
+                    response = await ResumeAsync(documents, null, sync);
+                },
+                new Reply(200, "{\"access_token\":\"probe-oauth-token\",\"token_type\":\"bearer\"}"),
+                new Reply(200, DocumentTransportTests.InProcessResultBody));
+
+            Assert.Equal("/oauth/token", captured[0].Path);
+            Assert.Contains("grant_type=client_credentials", captured[0].Body);
+            Assert.Equal(ResumePath, captured[1].Path);
+            AssertBodyless(captured[1]);
+            Assert.Equal("Bearer probe-oauth-token", captured[1].RequestHeaders["Authorization"]);
+            Assert.Equal("probe-key", captured[1].RequestHeaders["X-API-Key"]);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        /// <summary>
+        /// Generated calls with a configured retry policy. <see cref="RetryConfiguration"/> is
+        /// static, so this collection runs on its own: a policy left set would retry every
+        /// other test's generated calls.
+        /// </summary>
+        [Collection(RetryConfigurationCollection.Name)]
+        public class UnderRetryPolicy
+        {
+            [Theory]
+            [InlineData(true)]
+            [InlineData(false)]
+            public async Task GeneratedResume_NoFile_KeepsTheRetryPolicyThroughTheHook(bool sync)
+            {
+                // Defect (bug 3) under a configured policy: the 503 is
+                // retried on the same request, and both attempts go out
+                // bodyless with their auth header.
+                if (sync)
+                {
+                    RetryConfiguration.RetryPolicy = Policy
+                        .HandleResult<RestResponse>(r => r.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        .Retry(1);
+                }
+                else
+                {
+                    RetryConfiguration.AsyncRetryPolicy = Policy
+                        .HandleResult<RestResponse>(r => r.StatusCode == HttpStatusCode.ServiceUnavailable)
+                        .RetryAsync(1);
+                }
+
+                try
+                {
+                    ApiResponse<DocumentProcessingResultOutDTO> response = null;
+                    var captured = await CaptureRequestsAsync(
+                        async baseUrl => { response = await ResumeAsync(new GeminaClient("probe-key", baseUrl).Documents, null, sync); },
+                        new Reply(503),
+                        new Reply(200, DocumentTransportTests.InProcessResultBody));
+
+                    Assert.All(captured, attempt =>
+                    {
+                        Assert.Equal(ResumePath, attempt.Path);
+                        AssertBodyless(attempt);
+                        Assert.Equal("probe-key", attempt.RequestHeaders["X-API-Key"]);
+                    });
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                }
+                finally
+                {
+                    RetryConfiguration.RetryPolicy = null;
+                    RetryConfiguration.AsyncRetryPolicy = null;
+                }
+            }
+        }
+    }
+
+    /// <summary>Tests that set the static <see cref="RetryConfiguration"/> run in this collection, alone.</summary>
+    [CollectionDefinition(Name, DisableParallelization = true)]
+    public class RetryConfigurationCollection
+    {
+        public const string Name = "RetryConfiguration";
     }
 }

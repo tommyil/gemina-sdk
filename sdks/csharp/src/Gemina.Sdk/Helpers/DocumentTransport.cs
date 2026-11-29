@@ -141,7 +141,9 @@ namespace Gemina.Sdk
 
             var bytes = ClientUtils.ReadAsBytes(file);
             var contentType = MediaTypeResolver.ResolveContentTypeAndFileName(bytes, ref fileName);
-            request.AddFile("file", bytes, fileName, contentType);
+            // filename* carries a non-ASCII name as UTF-8; RestSharp sends only an
+            // RFC 2047 filename by default, which the API stores literally.
+            request.AddFile("file", bytes, fileName, contentType, new FileParameterOptions { DisableFilenameStar = false });
 
             return ExecuteAsync(request, "CreateDocumentProcessingRequest", cancellationToken);
         }

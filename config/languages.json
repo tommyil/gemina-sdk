@@ -34,7 +34,8 @@
             "*.csproj"
           ]
         }
-      ]
+      ],
+      "templates": "config/templates/csharp"
     },
     "java": {
       "generator": "java",

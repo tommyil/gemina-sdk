@@ -10,11 +10,13 @@ namespace Gemina.Sdk
 {
     /// <summary>
     /// Drop-in <see cref="IFileTagApi"/> decorator that fixes the upload
-    /// calls. The generated multipart path passes no content type to
-    /// RestSharp, so every FileTag upload goes out as
-    /// <c>application/octet-stream</c> (and non-<c>FileStream</c> streams get
+    /// calls. Before 0.18.0 the generated multipart path passed no content
+    /// type to RestSharp, so every FileTag upload went out as
+    /// <c>application/octet-stream</c> (and non-<c>FileStream</c> streams got
     /// the filename <c>no_file_name_provided</c>); the FileTag endpoint is
-    /// content-type-driven and rejects such parts. All eight upload members
+    /// content-type-driven and rejects such parts. The generated writer now
+    /// resolves both the same way (<c>config/templates/csharp</c>), and this
+    /// decorator keeps the helper transport. All eight upload members
     /// (sync/async × plain/WithHttpInfo × TagDocument/TagDocumentByUser)
     /// route through <see cref="FileTagTransport"/>, which resolves the real
     /// content type and filename via <see cref="MediaTypeResolver"/>; the
