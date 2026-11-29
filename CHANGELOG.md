@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.17.2 — <release date>
+## v0.17.2 — 2026-11-29
 
 File uploads with more than one extraction type, Java upload options, and URL
 uploads. No new API surface.
@@ -34,8 +34,8 @@ uploads. No new API surface.
 - URL uploads, every language: the API rejected them with "external_id is
   required", because it read only `external_id` while every SDK sends
   `externalId`. Fixed on the server, with no SDK change (gemina-api-v2
-  <backend commit>, in production since <deploy date>). The API's reported
-  version stays 1.12.0.
+  22152594, merged in a83f756d, in production since 2026-11-29). The API's
+  reported version stays 1.12.0.
 - READMEs: the quickstarts request two types and pick each result by
   `meta.extractionType`, since results come back in no fixed order. They
   handle missing values, and the URL examples use a real public sample
