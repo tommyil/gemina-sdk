@@ -44,19 +44,43 @@ from gemina.generated.models.web_document_upload_in_dto import WebDocumentUpload
 
 DEFAULT_BASE_URL = "https://api.gemina.co"
 
-# Stock CPython's mimetypes table lacks the HEIC/HEIF/AVIF families on some
-# platforms: Linux usually picks them up from /etc/mime.types, but Windows and
-# macOS often don't ship entries for them. Without these, PATH-based uploads
-# of those formats were platform-dependent — the generated client would guess
-# application/octet-stream, which the content-type-driven FileTag endpoint
-# rejects with a 415. Registering here (the module every import path goes
-# through) makes the guess deterministic everywhere. Note this mutates the
-# process-global ``mimetypes`` registry, visible to the host application —
-# the mappings are the IANA-registered ones, so the side effect is benign.
-mimetypes.add_type("image/heic", ".heic")
-mimetypes.add_type("image/heic", ".hif")
-mimetypes.add_type("image/heif", ".heif")
-mimetypes.add_type("image/avif", ".avif")
+#: The part type for each file extension the API accepts. Mirrors the
+#: backend's supported formats (gemina-api-v2 src/app/common/media/formats.py);
+#: keep the two in step.
+_UPLOAD_MEDIA_TYPES = (
+    (".pdf", "application/pdf"),
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".gif", "image/gif"),
+    (".webp", "image/webp"),
+    (".heic", "image/heic"),
+    (".hif", "image/heic"),
+    (".heif", "image/heif"),
+    (".avif", "image/avif"),
+)
+
+
+def _register_upload_media_types() -> None:
+    """Register the API's upload types with ``mimetypes``.
+
+    The generated client types every file part with the strict
+    ``mimetypes.guess_type``, whose table depends on the Python version and
+    the platform: CPython 3.12 has ``.webp`` only among its non-strict types,
+    no version knows ``.hif``, and the HEIC/HEIF/AVIF entries come from the
+    system's MIME files where there are any (often none on Windows and macOS).
+    A part guessed as ``application/octet-stream`` is refused by the
+    content-type-driven FileTag endpoint with a 415. Registering the API's
+    table here (the module every import path goes through) makes the guess the
+    same everywhere. This mutates the process-global ``mimetypes`` registry,
+    visible to the host application; the mappings are the IANA-registered
+    ones, so the side effect is benign.
+    """
+    for extension, media_type in _UPLOAD_MEDIA_TYPES:
+        mimetypes.add_type(media_type, extension)
+
+
+_register_upload_media_types()
 
 #: Statuses that end polling. ``failed`` raises; the rest are returned.
 _TERMINAL_STATUSES = frozenset(

@@ -913,15 +913,57 @@ def test_nameless_file_like_with_unknown_bytes_passes_through():
     assert helpers._coerce_file_source(io.BytesIO(b"data")) == b"data"
 
 
-def test_heic_family_registered_with_mimetypes():
-    # Importing gemina must make PATH-based guesses deterministic: stock
-    # CPython lacks these on some platforms (Windows/macOS especially).
+@pytest.fixture
+def bare_mimetypes(monkeypatch):
+    """The ``mimetypes`` registry as on a platform with no MIME files.
+
+    ``mimetypes.init(files=[])`` would still read the system's files (it adds
+    ``knownfiles``), so the module's registry is swapped for a fresh
+    ``MimeTypes``, which holds only CPython's built-in table. The module-level
+    ``guess_type`` the generated serializer calls (``api_client.py``
+    ``files_parameters``) and ``add_type`` both go through it. The real
+    registry is restored afterwards.
+    """
     import mimetypes
 
-    assert mimetypes.guess_type("x.heic")[0] == "image/heic"
-    assert mimetypes.guess_type("x.hif")[0] == "image/heic"
-    assert mimetypes.guess_type("x.heif")[0] == "image/heif"
-    assert mimetypes.guess_type("x.avif")[0] == "image/avif"
+    monkeypatch.setattr(mimetypes, "_db", mimetypes.MimeTypes())
+
+
+def test_every_api_upload_type_is_registered_with_mimetypes(bare_mimetypes):
+    import mimetypes
+
+    helpers._register_upload_media_types()
+
+    for extension, media_type in helpers._UPLOAD_MEDIA_TYPES:
+        assert mimetypes.guess_type(f"scan{extension}")[0] == media_type, extension
+
+
+@pytest.mark.parametrize(
+    ("filename", "media_type"),
+    [
+        # Regression: CPython 3.12 has .webp only among its non-strict types,
+        # so the generated client sent it as application/octet-stream.
+        ("scan.webp", "image/webp"),
+        # Guard against the platform: no CPython table knows .hif, and some
+        # systems' MIME files map it to image/avif.
+        ("scan.hif", "image/heic"),
+    ],
+)
+async def test_generated_file_tag_upload_types_the_part_from_the_api_table(
+    client, tmp_path, bare_mimetypes, filename, media_type
+):
+    helpers._register_upload_media_types()
+    path = tmp_path / filename
+    path.write_bytes(PNG_BYTES)
+    fake = FakeGeminaApi(submit=Reply(500, '{"detail": "not needed by this test"}'))
+    serve(client, fake)
+
+    with pytest.raises(ServiceException):
+        await client.file_tag.tag_document(str(path))
+
+    (part,) = multipart_parts(fake.submits[0])
+    assert (part.name, part.filename, part.content_type) == ("file", filename, media_type)
+    assert part.value == PNG_BYTES
 
 
 async def test_failed_result_served_as_http_error_raises_processing_error(client):
