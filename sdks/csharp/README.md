@@ -85,7 +85,12 @@ var result = await client.ProcessDocumentAsync(
 ```
 
 Streams work too: `client.ProcessDocumentAsync(stream, extractionTypes)` or
-`GeminaDocumentSource.FromStream(stream)`.
+`GeminaDocumentSource.FromStream(stream)`. A file or `FileStream` keeps its
+name; any other stream is named `document.<ext>` from its bytes. Ordinary
+names arrive exactly as given: any letters and digits (Hebrew, Arabic, CJK,
+accents), spaces and `. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a
+control character is sent as RestSharp encodes it, and may not arrive
+unchanged.
 
 ## What you get back
 
@@ -472,6 +477,28 @@ foreach (var template in templates.Templates)
 }
 ```
 
+**Templates.** The API picks a template file's conversion by its extension,
+so give the `client.Templates` uploads a `FileStream` whose name ends in the
+file's real extension (`invoice.pdf`, `scan.png`).
+
+**Submit without waiting.** `SubmitDocumentAsync` takes the same arguments as
+`ProcessDocumentAsync`, submits once and returns the accepted result, so you
+can save its `Meta.CorrelationId` first and read the result later. It ignores
+the polling knobs in `ProcessDocumentOptions`.
+
+```csharp
+var accepted = await client.SubmitDocumentAsync(source, extractionTypes);
+var correlationId = accepted.Meta.CorrelationId.Value; // save it
+
+// Later, from anywhere: Status is InProcess until it finishes.
+var result = await client.GetProcessingResultAsync(correlationId);
+```
+
+The API's failure envelope throws `GeminaProcessingException` and any other
+HTTP error the generated `ApiException`, as in `ProcessDocumentAsync`. The
+SDK's own exceptions from a submit also carry `HttpStatus` and
+`ResponseBody`, the response exactly as received.
+
 **Polling knobs.** The submit-and-poll flow is tunable per call:
 
 ```csharp
@@ -519,6 +546,15 @@ deployment:
 ```csharp
 var client = new GeminaClient("YOUR_API_KEY", "https://api.staging.gemina.co");
 ```
+
+**Upgrading to 0.18.0.** `PurgeReason` on `ExtractionMetaOutDTO` and
+`ExtractionViewMetaOutDTO` is now `PurgeReasonModel?`, null when the
+extraction was not purged, and the two constructors take it as a nullable
+argument. Code compiled against 0.17 must be rebuilt, and a comparison or
+assignment that assumed a value needs a null check. Generated multipart calls
+(FileTag, resume, templates, the document routes) now name a stream that is
+not a `FileStream` `document.<ext>` from its bytes, instead of
+`no_file_name_provided`.
 
 ## Requirements & support
 

@@ -151,6 +151,15 @@ fix these by editing generated code):
   `tools/php_psr7_v1` holds a reviewed, test-only lockfile (Guzzle 7.8.2,
   PSR-7 1.9.1, the newest pair that allows 1.x) that CI's `php-psr7-v1` job
   uses to run `tests/MultipartWireTest.php` alone.
+- **Python part types:** the generated client types each file part with the
+  strict `mimetypes.guess_type`, whose table varies by Python version and
+  platform (3.12 has `.webp` only as a non-strict type; no version has
+  `.hif`; HEIC/HEIF/AVIF come from the system's MIME files where there are
+  any). `helpers.py` registers the API's format table
+  (gemina-api-v2 `src/app/common/media/formats.py`) with `mimetypes.add_type`
+  at import, so every generated upload and the helper's own submit type parts
+  the same way. TypeScript takes the type of the caller's `Blob`/`File`; C#
+  resolves it with `MediaTypeResolver`.
 - **C# required nullable enums**: for a property that is in `required` AND
   typed `anyOf [$ref-to-enum, null]`, the csharp generator emits a
   NON-nullable enum (`PurgeReasonModel`), and a null in the payload then

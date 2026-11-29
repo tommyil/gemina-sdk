@@ -9,6 +9,134 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.18.0 — <release date>
+
+Non-ASCII and linked file names, resume without a file, C# results with no
+purge reason, and `submitDocument`, which returns the request id before any
+waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
+
+### Breaking (C#)
+
+- `PurgeReason` on `ExtractionMetaOutDTO` and `ExtractionViewMetaOutDTO` is
+  now `PurgeReasonModel?`, and both constructors take it nullable. It was
+  non-nullable, which the generator emits for a required nullable enum. So
+  the generated poll (`client.Documents`, `new DocumentApi(cfg)`) returned
+  `null` for every finished result, and the helpers read an invented
+  `(PurgeReasonModel)0`. Both now read `purgeReason: null` as `null`.
+  - **Migrating:** rebuild against 0.18.0 (the signatures changed), and add
+    a null check where code reads `PurgeReason` as a value. A response that
+    omits the key also reads as `null`; the API always sends it.
+  - The helpers no longer swallow other nulls a model can't hold. Polling
+    retries such a response as a transient failure, and webhooks reject it
+    as `InvalidBody`.
+- Generated multipart calls (FileTag, resume, templates, the document
+  routes) name a stream that is not a `FileStream` `document.<ext>`, from its
+  bytes, instead of `no_file_name_provided`.
+
+### Every language
+
+- **`submitDocument`** (`submit_document` in Python, `SubmitDocumentAsync` in
+  C#) submits a document exactly as `processDocument` does and returns the
+  accepted result without polling, so you can save `meta.correlationId`
+  first and read the result later with the generated result call. It takes
+  `processDocument`'s options minus the polling knobs (C#, Java and PHP reuse
+  `ProcessDocumentOptions` and ignore them; TypeScript adds
+  `SubmitDocumentOptions`).
+  - The API's failure envelope raises the processing error, with any HTTP
+    status and with or without `meta`. Any other non-2xx raises the
+    generated client's HTTP error. A 2xx body that can't be read as a result,
+    or a non-final one without a correlation id, raises the
+    malformed-response error.
+  - Rules: `docs/HELPER_CONTRACT.md` §2; tests: §4 #9.
+- **Errors carry the response.** The SDK's errors have the HTTP status and
+  the body exactly as received: `httpStatus` / `responseBody` (Python
+  `http_status` / `response_body`, C# `HttpStatus` / `ResponseBody`, Java and
+  PHP `getHttpStatus()` / `getResponseBody()`). `submitDocument` sets them on
+  the errors it raises from a response; elsewhere they are empty. The
+  processing error's result still has each error's `error_code` and
+  `description` and the correlation id, so a `CONFLICT_ERROR` 409 can be told
+  from a 500 with the same id.
+- **File names:** ordinary names (any letters and digits, spaces and
+  `. - _ ( ) , ' & + # [ ] ;`) now arrive exactly as given in every SDK. A
+  name with `"`, `\` or a control character is sent as each HTTP library
+  encodes it, and may not arrive unchanged.
+- **Templates** pick their conversion by the file name's extension, on the
+  server. Pass a file whose name has its real extension; an anonymous or
+  extensionless input can still fail in every language. Each README says so.
+
+### Python
+
+- Generated WebP uploads (FileTag, resume, templates, the document routes)
+  went out as `application/octet-stream`: Python 3.12 has `.webp` only as a
+  non-strict MIME type. The SDK now registers the API's whole format table
+  with `mimetypes` (PDF, PNG, JPEG, GIF, WebP, HEIC with `.hif`, HEIF, AVIF),
+  not just HEIC/HEIF/AVIF.
+
+### C#
+
+- Resume with no file (`ResumeTutorialRequest*`, sync and async) sent an
+  empty multipart body that the API refuses with a 400. It now goes out with
+  no body.
+- Generated file parts went out as `application/octet-stream`. They now get
+  the file's type, from its bytes when they are recognised, else its
+  extension.
+- Non-ASCII file names were stored garbled (as `=?utf-8?B?…?=`), on
+  `ProcessDocumentAsync`, `client.FileTag` and the generated calls. RestSharp
+  now also writes `filename*`, which the API reads.
+
+### Java
+
+- A non-ASCII file name failed before upload with `IllegalArgumentException:
+  Unexpected char … in Content-Disposition value`, on `processDocument`,
+  `fileTag()`, templates and the other generated uploads. It is now sent as
+  UTF-8. Java reads file names in the platform's charset, so non-ASCII names
+  need a UTF-8 locale.
+- Resume with no file (`documents().resumeTutorialRequest(id, null)`) failed
+  with `IllegalStateException: Multipart body must have at least one part`.
+  It now sends an empty form.
+- A part's type comes from the name's final extension, looked up first in
+  the API's format table and only then in the JDK. Before, a `#` in a name
+  (`Invoice #3.png`) gave `application/octet-stream`, and HEIC, HEIF, AVIF
+  and `.hif` relied on the JDK. A custom `FileNameMap` no longer applies to
+  the table's extensions.
+- These fixes are in `GeminaApiClient`, the default client. A plain
+  generated `ApiClient` passed to `GeminaClient(ApiClient)` keeps the
+  generated behaviour.
+
+### PHP
+
+- A symlink was uploaded under its target's name and as
+  `application/octet-stream`, on FileTag, resume, templates and the other
+  generated uploads. The part now has the link's own name and its
+  extension's type; the bytes still come from the target. A raw `fopen()`
+  resource keeps Guzzle's handling.
+- Part types follow the API's format table in `processDocument` and the
+  generated uploads: `.hif` is `image/heic`, and `.heic`, `.heif` and `.avif`
+  are typed on guzzlehttp/psr7 1.x too. A file named `0` keeps its name.
+- `TemplatesApi` failed to load: the queued template operations collided
+  with the promise methods. They are now `generateTemplateQueued()` and
+  `generateTemplateFromUrlQueued()`.
+- New: `GeminaClient::sendRaw($request)` sends a request built by a generated
+  `...Request()` method and returns the response exactly as sent, whatever
+  its status. Use it when you need a body unchanged: the models read
+  `values: {}` back as `[]`.
+- `processDocument` now honours the `Configuration`'s client certificate,
+  private key and debug settings, as the generated calls do.
+
+### Not changed, known
+
+- Direct generated calls to `/requests`, `/requests/user`, `/uploads` and
+  `/uploads/user` still encode extraction-type lists wrongly in TypeScript,
+  Python, C# and PHP (Phase 3 of the multipart plan). The helpers are right.
+- No public `waitForResult` yet: the polling loops still differ on unknown
+  statuses (C# and PHP stop on any status other than `pending`/`in_process`)
+  and PHP's timeout counts only its sleeps. A follow-up aligns them.
+- C#: the generated `OAuthAuthenticator` sends the token without `Bearer `
+  when a retry policy resends a request. The SDK's session-token path
+  doesn't use it. Follow-up.
+- TypeScript: a `File` or `Blob` from another window (a same-origin iframe)
+  fails the helpers' `instanceof` checks. Follow-up.
+
 ## v0.17.2 — 2026-11-29
 
 File uploads with more than one extraction type, Java upload options, and URL
