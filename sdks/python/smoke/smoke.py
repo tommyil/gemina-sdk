@@ -9,14 +9,19 @@ Exits non-zero on any failure.
 import asyncio
 import hashlib
 import os
+import shutil
 import sys
+import tempfile
+import time
 from pathlib import Path
+from uuid import UUID
 
 from gemina import (
     DocumentProcessingResultOutDTO,
     ExtractionTypeModel,
     GeminaClient,
     ModelType,
+    ResponseStatus,
     UploadExtractionTypeEnum,
     UrlSource,
     __version__,
@@ -28,6 +33,11 @@ SAMPLE_FILE = Path(__file__).resolve().parents[3] / "testdata" / "sample-invoice
 SAMPLE_SHA256 = "bc4e5b26c350c31d2c1891964205b820e2131a9ed5ad44f28b2ef936953e1dc9"
 SAMPLE_URL = "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png"
 SAMPLE_CONTENT_TYPE = "image/png"
+# The sample under a non-ASCII name: the stored filename must be this exactly.
+HEBREW_FILENAME = "חשבונית.png"
+_NON_TERMINAL = (ResponseStatus.PENDING, ResponseStatus.IN_PROCESS)
+_RESULT_READ_INTERVAL_SECONDS = 3
+_RESULT_READ_DEADLINE_SECONDS = 300
 
 
 class SmokeFailure(Exception):
@@ -158,10 +168,79 @@ async def _url_upload_scenario(client: GeminaClient) -> None:
     _check_extraction_types(result, [ExtractionTypeModel.INVOICE_HEADERS])
 
 
+def _check_filename(where: str, filename: object) -> None:
+    _check(filename == HEBREW_FILENAME, f"{where} filename is {filename!r}, expected {HEBREW_FILENAME!r}")
+
+
+async def _hebrew_filename_scenario(client: GeminaClient) -> None:
+    """The stored filename is the caller's, byte for byte: through
+    process_document (read off the terminal result), then FileTag (whose
+    response has no original name, so the document is read back)."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / HEBREW_FILENAME
+        shutil.copyfile(_verified_sample(), path)
+
+        print(f"hebrew-filename: process_document({HEBREW_FILENAME}, [invoice_headers]) ...")
+        result = await client.process_document(path, [UploadExtractionTypeEnum.INVOICE_HEADERS])
+        print(f"hebrew-filename: documentId={result.meta.document_id if result.meta else None} status={result.status}")
+        _check_content_type(result)
+        _check_filename("process_document result meta", result.meta.filename if result.meta else None)
+
+        print(f"hebrew-filename: file_tag.tag_document({HEBREW_FILENAME}) ...")
+        tagged = await client.file_tag.tag_document(str(path))
+    print(f"hebrew-filename: tagged documentId={tagged.document_id}")
+    document = await client.documents.get_document(tagged.document_id)
+    _check_filename("tagged document meta", document.meta.filename)
+
+
+async def _submit_only_scenario(client: GeminaClient) -> None:
+    """submit_document returns the accepted result at once; the generated
+    result call then reads it to completion."""
+    print("submit-only: submit_document(sample, [invoice_headers]) ...")
+    accepted = await client.submit_document(_verified_sample(), [UploadExtractionTypeEnum.INVOICE_HEADERS])
+    correlation_id = accepted.meta.correlation_id if accepted.meta else None
+    print(f"submit-only: accepted status={accepted.status} correlationId={correlation_id}")
+    _check(correlation_id is not None, "submit_document returned no meta.correlationId")
+
+    deadline = time.monotonic() + _RESULT_READ_DEADLINE_SECONDS
+    read = client.documents.get_document_processing_result_by_correlation_id
+    result = await read(correlation_id)
+    while result.status in _NON_TERMINAL:
+        _check(time.monotonic() < deadline, f"result still {result.status} after {_RESULT_READ_DEADLINE_SECONDS} s")
+        await asyncio.sleep(_RESULT_READ_INTERVAL_SECONDS)
+        result = await read(correlation_id)
+    print(f"submit-only: documentId={result.meta.document_id if result.meta else None} status={result.status}")
+    _check(
+        result.meta is not None and result.meta.correlation_id == correlation_id,
+        "result is for a different correlation id",
+    )
+    _check_content_type(result)
+    _check_extraction_types(result, [ExtractionTypeModel.INVOICE_HEADERS])
+
+
+async def _resume_no_file_scenario(client: GeminaClient) -> None:
+    """Resume with no file returns the seeded attempt's own correlation id."""
+    attempt = os.environ.get("GEMINA_SMOKE_RESUME_ATTEMPT")
+    expected = os.environ.get("GEMINA_SMOKE_RESUME_CORRELATION")
+    _check(
+        bool(attempt and expected),
+        "resume-no-file needs GEMINA_SMOKE_RESUME_ATTEMPT and GEMINA_SMOKE_RESUME_CORRELATION",
+    )
+    attempt_id, expected_id = UUID(attempt), UUID(expected)
+    print(f"resume-no-file: resume_tutorial_request({attempt_id}) with no file ...")
+    result = await client.documents.resume_tutorial_request(attempt_id)
+    correlation_id = result.meta.correlation_id if result.meta else None
+    print(f"resume-no-file: status={result.status} correlationId={correlation_id}")
+    _check(correlation_id == expected_id, f"resume returned correlation {correlation_id}, expected {expected_id}")
+
+
 _SCENARIOS = (
     ("GEMINA_SMOKE_ADD_ON", "add-on", _add_on_scenario),
     ("GEMINA_SMOKE_TWO_TYPES", "two-types", _two_types_scenario),
     ("GEMINA_SMOKE_URL_UPLOAD", "url-upload", _url_upload_scenario),
+    ("GEMINA_SMOKE_HEBREW_FILENAME", "hebrew-filename", _hebrew_filename_scenario),
+    ("GEMINA_SMOKE_SUBMIT_ONLY", "submit-only", _submit_only_scenario),
+    ("GEMINA_SMOKE_RESUME_NO_FILE", "resume-no-file", _resume_no_file_scenario),
 )
 
 
