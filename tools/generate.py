@@ -63,6 +63,18 @@ def current_spec() -> Path:
     return spec
 
 
+_NULL_TYPE = {"type": "null"}
+
+
+def _nullable_pair_other(node):
+    """The ``X`` of a 3.1 ``anyOf: [X, {"type": "null"}]`` (either order), or
+    ``None`` when ``node`` is not that pair."""
+    any_of = node.get("anyOf") if isinstance(node, dict) else None
+    if not (isinstance(any_of, list) and len(any_of) == 2 and _NULL_TYPE in any_of):
+        return None
+    return next((x for x in any_of if x != _NULL_TYPE), None)
+
+
 def _normalize_nullables(node):
     """Rewrite 3.1 ``anyOf: [X, {"type": "null"}]`` into the 3.0 idiom.
 
@@ -81,13 +93,8 @@ def _normalize_nullables(node):
     if not isinstance(node, dict):
         return node
 
-    any_of = node.get("anyOf")
-    if (
-        isinstance(any_of, list)
-        and len(any_of) == 2
-        and {"type": "null"} in any_of
-    ):
-        other = next(x for x in any_of if x != {"type": "null"})
+    other = _nullable_pair_other(node)
+    if other is not None:
         rest = {k: v for k, v in node.items() if k != "anyOf"}
         # For $ref targets, put nullable as a SIBLING of the $ref. Strict 3.0
         # says siblings of $ref are ignored, but openapi-generator honors this
@@ -118,12 +125,7 @@ def _is_nullable_enum_ref(prop, schemas: dict) -> bool:
     Sibling keys on the property (``description``, ``title``) are allowed;
     the order of the two ``anyOf`` entries is not significant.
     """
-    if not isinstance(prop, dict):
-        return False
-    any_of = prop.get("anyOf")
-    if not (isinstance(any_of, list) and len(any_of) == 2 and {"type": "null"} in any_of):
-        return False
-    other = next(x for x in any_of if x != {"type": "null"})
+    other = _nullable_pair_other(prop)
     if not (isinstance(other, dict) and set(other) == {"$ref"}):
         return False
     prefix = "#/components/schemas/"
