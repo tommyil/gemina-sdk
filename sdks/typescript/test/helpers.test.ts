@@ -405,90 +405,127 @@ describe.runIf(!HAS_FILE_GLOBAL)(
   },
 );
 
+interface CapturedRequest {
+  method: string | undefined;
+  url: string | undefined;
+  headers: IncomingHttpHeaders;
+  raw: string;
+}
+
+interface MultipartPart {
+  name: string;
+  filename: string | undefined;
+  type: string | undefined;
+  value: string;
+}
+
+/** One scripted HTTP answer: status, raw body and extra headers. */
+interface ScriptedReply {
+  status: number;
+  body: string;
+  headers?: Record<string, string>;
+}
+
+/**
+ * Runs `run` against a local node:http server that answers the requests, in
+ * order, with `replies` (the last one repeats), and records every request it
+ * received. The server closes even when `run` rejects.
+ */
+async function withScriptedServer<T>(
+  replies: ScriptedReply[],
+  run: (baseUrl: string) => Promise<T>,
+): Promise<{ outcome: T; requests: CapturedRequest[] }> {
+  const requests: CapturedRequest[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      // latin1 maps every byte to one char, so binary file bytes survive.
+      requests.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        raw: Buffer.concat(chunks).toString('latin1'),
+      });
+      const reply = replies[Math.min(requests.length, replies.length) - 1];
+      res.writeHead(reply.status, { 'Content-Type': 'application/json', ...reply.headers });
+      res.end(reply.body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const outcome = await run(`http://127.0.0.1:${port}`);
+    return { outcome, requests };
+  } finally {
+    // Node 18's close() waits out idle keep-alive sockets (~5s) — it only
+    // started closing them itself in Node 19 — which collides with the test
+    // timeout. closeAllConnections() exists since 18.2.
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+/** Split a captured multipart/form-data body into its parts, in wire order. */
+function parseMultipart(request: CapturedRequest): MultipartPart[] {
+  const contentType = request.headers['content-type'] ?? '';
+  const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  if (boundary === null) {
+    throw new Error(`not a multipart request: content-type "${contentType}"`);
+  }
+  // Each part sits between two delimiters as "\r\n<headers>\r\n\r\n<value>\r\n";
+  // the first chunk is the (empty) preamble, the last is the closing "--\r\n".
+  return request.raw
+    .split(`--${boundary[1] ?? boundary[2]}`)
+    .slice(1, -1)
+    .map((chunk) => {
+      const headerEnd = chunk.indexOf('\r\n\r\n');
+      const head = chunk.slice(2, headerEnd);
+      const disposition =
+        /content-disposition:\s*form-data;\s*name="([^"]*)"(?:;\s*filename="([^"]*)")?/i.exec(head);
+      if (disposition === null) {
+        throw new Error(`part without a form-data disposition:\n${head}`);
+      }
+      return {
+        name: disposition[1],
+        filename: disposition[2],
+        type: /content-type:\s*([^\r\n]+)/i.exec(head)?.[1],
+        value: chunk.slice(headerEnd + 4, -2),
+      };
+    });
+}
+
+/** The text value of every part with this name, in wire order. */
+const valuesOf = (parts: MultipartPart[], name: string) =>
+  parts.filter((part) => part.name === name).map((part) => part.value);
+
 describe('GeminaClient.processDocument — real wire capture', () => {
   // No mocked DocumentApi here: the request travels through the generated
   // client, real FormData and real fetch into a local node:http server, and
   // the assertions read the raw body — the level at which both the
   // "filename=blob, octet-stream" bug and the joined extraction_types bug
   // were originally observed.
-  interface CapturedRequest {
-    headers: IncomingHttpHeaders;
-    raw: string;
-  }
-
-  interface MultipartPart {
-    name: string;
-    filename: string | undefined;
-    type: string | undefined;
-    value: string;
-  }
-
   async function captureRequest(
     source: DocumentSource,
     extractionTypes: UploadExtractionTypeEnum[],
     options: ProcessDocumentOptions = {},
     clientOptions: (baseUrl: string) => GeminaClientOptions = () => ({}),
   ): Promise<CapturedRequest> {
-    let captured: CapturedRequest | undefined;
-    const server = createServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on('data', (chunk: Buffer) => chunks.push(chunk));
-      req.on('end', () => {
-        // latin1 maps every byte to one char, so binary file bytes survive.
-        captured = { headers: req.headers, raw: Buffer.concat(chunks).toString('latin1') };
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        // Terminal success -> processDocument returns without polling.
-        res.end(
-          JSON.stringify({ status: 'success', data: null, meta: { correlationId: 'corr-wire' } }),
-        );
-      });
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const { port } = server.address() as AddressInfo;
-    try {
-      const baseUrl = `http://127.0.0.1:${port}`;
-      const client = new GeminaClient('test-api-key', baseUrl, clientOptions(baseUrl));
-      await client.processDocument(source, extractionTypes, options);
-    } finally {
-      // Node 18's close() waits out idle keep-alive sockets (~5s) — it only
-      // started closing them itself in Node 19 — which collides with the test
-      // timeout. closeAllConnections() exists since 18.2.
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-    if (captured === undefined) {
+    // Terminal success -> processDocument returns without polling.
+    const success = { status: 'success', data: null, meta: { correlationId: 'corr-wire' } };
+    const { requests } = await withScriptedServer(
+      [{ status: 200, body: JSON.stringify(success) }],
+      (baseUrl) =>
+        new GeminaClient('test-api-key', baseUrl, clientOptions(baseUrl)).processDocument(
+          source,
+          extractionTypes,
+          options,
+        ),
+    );
+    if (requests.length === 0) {
       throw new Error('no request reached the capture server');
     }
-    return captured;
-  }
-
-  /** Split a captured multipart/form-data body into its parts, in wire order. */
-  function parseMultipart(request: CapturedRequest): MultipartPart[] {
-    const contentType = request.headers['content-type'] ?? '';
-    const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
-    if (boundary === null) {
-      throw new Error(`not a multipart request: content-type "${contentType}"`);
-    }
-    // Each part sits between two delimiters as "\r\n<headers>\r\n\r\n<value>\r\n";
-    // the first chunk is the (empty) preamble, the last is the closing "--\r\n".
-    return request.raw
-      .split(`--${boundary[1] ?? boundary[2]}`)
-      .slice(1, -1)
-      .map((chunk) => {
-        const headerEnd = chunk.indexOf('\r\n\r\n');
-        const head = chunk.slice(2, headerEnd);
-        const disposition =
-          /content-disposition:\s*form-data;\s*name="([^"]*)"(?:;\s*filename="([^"]*)")?/i.exec(head);
-        if (disposition === null) {
-          throw new Error(`part without a form-data disposition:\n${head}`);
-        }
-        return {
-          name: disposition[1],
-          filename: disposition[2],
-          type: /content-type:\s*([^\r\n]+)/i.exec(head)?.[1],
-          value: chunk.slice(headerEnd + 4, -2),
-        };
-      });
+    return requests[requests.length - 1];
   }
 
   async function captureParts(
@@ -504,10 +541,6 @@ describe('GeminaClient.processDocument — real wire capture', () => {
     expect(fileParts).toHaveLength(1);
     return fileParts[0];
   }
-
-  /** The text value of every part with this name, in wire order. */
-  const valuesOf = (parts: MultipartPart[], name: string) =>
-    parts.filter((part) => part.name === name).map((part) => part.value);
 
   it('regression: two extraction types go out as two bare extraction_types parts, one value each, in order', async () => {
     const parts = await captureParts(BLOB_SOURCE, ['invoice_headers', 'invoice_line_items']);
@@ -1140,3 +1173,359 @@ describe('GeminaClient.addExtractionsAndWait', () => {
     ).rejects.toBeInstanceOf(GeminaTimeoutError);
   });
 });
+
+// ---- Contract §4 #9: submitDocument (submit only) ----
+//
+// "new:" tests cover behaviour submitDocument adds. "guard:" tests pin what
+// processDocument's submit already did (a native error passes through, the
+// accepted result survives an early timeout); the submitDocument guards can
+// only run once the method exists.
+
+const ACCEPTED_CORRELATION_ID = '0b7c2a4e-58f1-4d0c-9a6e-2f4d8c1b3e57';
+const ATTEMPT_ID = '6f1e9d2c-3b4a-4e5f-8a7b-9c0d1e2f3a4b';
+const SUBMIT_TEMPLATE_ID = '3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+
+/** The API's accepted submit body (`build_document_processing_accepted_response`). */
+const ACCEPTED_BODY = JSON.stringify({
+  status: 'in_process',
+  data: null,
+  errors: [],
+  meta: { correlationId: ACCEPTED_CORRELATION_ID, externalId: ATTEMPT_ID },
+});
+
+/** A failed envelope (`build_error_response`): `errors` holds the exception's fields. */
+function failedEnvelope(
+  errorCode: string,
+  description: string,
+  meta: unknown = { correlationId: ACCEPTED_CORRELATION_ID },
+): string {
+  return JSON.stringify({
+    status: 'failed',
+    data: null,
+    meta,
+    errors: [{ error_code: errorCode, description }],
+  });
+}
+
+/** Runs one submitDocument against scripted replies; returns its result or error and the request log. */
+async function submitAgainst(
+  replies: ScriptedReply[],
+  source: DocumentSource = BLOB_SOURCE,
+  extractionTypes: UploadExtractionTypeEnum[] = EXTRACTION_TYPES,
+  options: Parameters<GeminaClient['submitDocument']>[2] = {},
+): Promise<{ outcome: unknown; requests: CapturedRequest[] }> {
+  return withScriptedServer(replies, (baseUrl) =>
+    new GeminaClient('test-api-key', baseUrl)
+      .submitDocument(source, extractionTypes, options)
+      .catch((error: unknown) => error),
+  );
+}
+
+/** The caught error, checked to be exactly `GeminaProcessingError`. */
+function processingError(outcome: unknown): GeminaProcessingError {
+  expect(outcome).toBeInstanceOf(GeminaProcessingError);
+  return outcome as GeminaProcessingError;
+}
+
+/** The caught error, checked to be the malformed-response `GeminaError` and not the processing error. */
+function malformedError(outcome: unknown): GeminaError {
+  expect(outcome).toBeInstanceOf(GeminaError);
+  expect(outcome).not.toBeInstanceOf(GeminaProcessingError);
+  expect((outcome as GeminaError).message).toMatch(/^Malformed server response/);
+  return outcome as GeminaError;
+}
+
+/** The caught error, checked to be the generated client's own `ResponseError`. */
+function nativeError(outcome: unknown): ResponseError {
+  expect(outcome).toBeInstanceOf(ResponseError);
+  expect(outcome).not.toBeInstanceOf(GeminaError);
+  return outcome as ResponseError;
+}
+
+describe('GeminaClient.submitDocument', () => {
+  it('new: returns the accepted in_process body and sends exactly the submit POST', async () => {
+    const { outcome, requests } = await submitAgainst([{ status: 202, body: ACCEPTED_BODY }]);
+
+    const result = outcome as DocumentProcessingResultOutDTO;
+    expect(result.status).toBe(ResponseStatus.InProcess);
+    expect(result.meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+    expect(requests.map((r) => [r.method, r.url])).toEqual([['POST', '/api/v1/documents/requests']]);
+  });
+
+  it('new: the submit carries the exact external_id, ordered types, end user, template and all five settings', async () => {
+    const { requests } = await submitAgainst(
+      [{ status: 202, body: ACCEPTED_BODY }],
+      BLOB_SOURCE,
+      ['custom_template', 'invoice_headers'],
+      {
+        externalId: ATTEMPT_ID,
+        endUserId: 'end-user-7',
+        templateId: SUBMIT_TEMPLATE_ID,
+        modelType: 'invictus',
+        thinking: true,
+        evaluation: false,
+        correction: true,
+        includeCoordinates: false,
+      },
+    );
+
+    const parts = parseMultipart(requests[0]);
+    expect(valuesOf(parts, 'external_id')).toEqual([ATTEMPT_ID]);
+    expect(valuesOf(parts, 'extraction_types')).toEqual(['custom_template', 'invoice_headers']);
+    expect(valuesOf(parts, 'end_user_id')).toEqual(['end-user-7']);
+    expect(valuesOf(parts, 'template_id')).toEqual([SUBMIT_TEMPLATE_ID]);
+    expect(valuesOf(parts, 'model_type')).toEqual(['invictus']);
+    expect(valuesOf(parts, 'thinking')).toEqual(['true']);
+    expect(valuesOf(parts, 'evaluation')).toEqual(['false']);
+    expect(valuesOf(parts, 'correction')).toEqual(['true']);
+    expect(valuesOf(parts, 'include_coordinates')).toEqual(['false']);
+  });
+
+  it('new: a URL source goes to /requests/web once and returns the accepted body', async () => {
+    const { outcome, requests } = await submitAgainst(
+      [{ status: 202, body: ACCEPTED_BODY }],
+      { url: 'https://files.example.test/invoice.png' },
+      EXTRACTION_TYPES,
+      { externalId: ATTEMPT_ID },
+    );
+
+    expect((outcome as DocumentProcessingResultOutDTO).meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+    expect(requests.map((r) => [r.method, r.url])).toEqual([['POST', '/api/v1/documents/requests/web']]);
+    expect(JSON.parse(requests[0].raw).externalId).toBe(ATTEMPT_ID);
+  });
+
+  it('new: an empty type list is rejected before any request', async () => {
+    const { outcome, requests } = await submitAgainst([{ status: 202, body: ACCEPTED_BODY }], BLOB_SOURCE, []);
+
+    expect(outcome).toBeInstanceOf(GeminaError);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('new: a non-terminal response without a correlation id is malformed', async () => {
+    const body = JSON.stringify({ status: 'in_process', data: null, meta: {} });
+    const error = malformedError((await submitAgainst([{ status: 202, body }])).outcome);
+    expect(error.httpStatus).toBe(202);
+    expect(error.responseBody).toBe(body);
+  });
+
+  it('new: a terminal success without a correlation id is returned', async () => {
+    const body = JSON.stringify({ status: 'success', data: null, meta: {} });
+    const result = (await submitAgainst([{ status: 200, body }])).outcome as DocumentProcessingResultOutDTO;
+    expect(result.status).toBe(ResponseStatus.Success);
+  });
+
+  it('new: an unknown status with a correlation id is returned', async () => {
+    const body = JSON.stringify({
+      status: 'queued_for_review',
+      data: null,
+      meta: { correlationId: ACCEPTED_CORRELATION_ID },
+    });
+    const result = (await submitAgainst([{ status: 202, body }])).outcome as DocumentProcessingResultOutDTO;
+    expect(result.status).toBe('queued_for_review');
+    expect(result.meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+  });
+
+  it('new: an unknown status without a correlation id is malformed', async () => {
+    const body = JSON.stringify({ status: 'queued_for_review', data: null, meta: {} });
+    malformedError((await submitAgainst([{ status: 202, body }])).outcome);
+  });
+
+  it('new: a 200 failed body raises the processing error with its status and body', async () => {
+    const body = failedEnvelope('PROCESSING_ERROR', 'unreadable document');
+    const error = processingError((await submitAgainst([{ status: 200, body }])).outcome);
+    expect(error.httpStatus).toBe(200);
+    expect(error.responseBody).toBe(body);
+    expect(error.result.errors).toEqual([{ error_code: 'PROCESSING_ERROR', description: 'unreadable document' }]);
+  });
+
+  it('new: a 409 CONFLICT_ERROR and a 500 with the same correlation id are told apart by error_code', async () => {
+    const conflictBody = failedEnvelope('CONFLICT_ERROR', 'This attempt was already submitted');
+    const serverBody = failedEnvelope('INTERNAL_ERROR', 'Extraction engine unavailable');
+    const conflict = processingError((await submitAgainst([{ status: 409, body: conflictBody }])).outcome);
+    const server = processingError((await submitAgainst([{ status: 500, body: serverBody }])).outcome);
+
+    expect(conflict.result.errors?.[0].error_code).toBe('CONFLICT_ERROR');
+    expect(server.result.errors?.[0].error_code).toBe('INTERNAL_ERROR');
+    expect(conflict.result.errors?.[0].description).toBe('This attempt was already submitted');
+    expect(server.result.errors?.[0].description).toBe('Extraction engine unavailable');
+    expect(conflict.result.meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+    expect(server.result.meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+    expect([conflict.httpStatus, server.httpStatus]).toEqual([409, 500]);
+  });
+
+  it('new: the backend 409 with data and meta null raises the processing error with its typed result', async () => {
+    const body = failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+    const error = processingError((await submitAgainst([{ status: 409, body }])).outcome);
+
+    expect(error.httpStatus).toBe(409);
+    expect(error.responseBody).toBe(body);
+    expect(error.result.status).toBe(ResponseStatus.Failed);
+    expect(error.result.data).toBeNull();
+    expect(error.result.meta.correlationId).toBeUndefined();
+    expect(error.result.errors).toEqual([
+      { error_code: 'CONFLICT_ERROR', description: 'extraction types do not match the guide' },
+    ]);
+  });
+
+  it('new: a failed envelope without a data key raises the processing error with a typed result', async () => {
+    const body = '{"status":"failed","meta":{},"errors":[{"description":"failed"}]}';
+    const error = processingError((await submitAgainst([{ status: 500, body }])).outcome);
+    expect(error.result.data).toBeNull();
+    expect(error.result.errors).toEqual([{ description: 'failed' }]);
+    expect(error.responseBody).toBe(body);
+  });
+
+  it('new: a non-UUID correlation id is kept as sent (TypeScript reads results without checking formats)', async () => {
+    // The plan lists this vector as a malformed-response error. TypeScript's
+    // models check no value's format (contract §6), so the typed result is
+    // built and the processing error stands; see the task 5 report.
+    const body = failedEnvelope('INTERNAL_ERROR', 'boom', { correlationId: 'not-a-uuid' });
+    const error = processingError((await submitAgainst([{ status: 500, body }])).outcome);
+    expect(error.result.meta.correlationId).toBe('not-a-uuid');
+    expect([error.httpStatus, error.responseBody]).toEqual([500, body]);
+  });
+
+  it('guard: a FastAPI 422 detail body keeps the native ResponseError', async () => {
+    const body = JSON.stringify({ detail: [{ loc: ['body', 'extraction_types', 0], msg: 'bad', type: 'enum' }] });
+    const error = nativeError((await submitAgainst([{ status: 422, body }])).outcome);
+    expect(error.response.status).toBe(422);
+    expect(await error.response.text()).toBe(body);
+  });
+
+  it('new: a 500 failed body whose errors is not a list of objects keeps the native ResponseError', async () => {
+    for (const body of [
+      '{"status":"failed","errors":{}}',
+      '{"status":"failed","errors":["upstream unavailable"]}',
+    ]) {
+      const error = nativeError((await submitAgainst([{ status: 500, body }])).outcome);
+      expect(error.response.status).toBe(500);
+      expect(await error.response.text()).toBe(body);
+    }
+  });
+
+  it('new: a 200 failed body whose errors are strings is malformed, not the processing error', async () => {
+    const body = '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}';
+    const error = malformedError((await submitAgainst([{ status: 200, body }])).outcome);
+    expect([error.httpStatus, error.responseBody]).toEqual([200, body]);
+  });
+
+  it('new: a 2xx body that is not a JSON object is malformed', async () => {
+    const body = '<html>gateway</html>';
+    const error = malformedError((await submitAgainst([{ status: 200, body }])).outcome);
+    expect([error.httpStatus, error.responseBody]).toEqual([200, body]);
+  });
+
+  it('guard: a 307 without Location keeps the native ResponseError', async () => {
+    const error = nativeError((await submitAgainst([{ status: 307, body: '' }])).outcome);
+    expect(error.response.status).toBe(307);
+  });
+
+  it('new: a failure without a description exposes its status and exact raw body', async () => {
+    // Spacing and key order as sent, so only the raw text can match.
+    const body500 = '{ "status": "failed", "errors": [ { "error_code": "INTERNAL_ERROR" } ], "meta": null }';
+    const body200 = '{"errors":[{}],"status":"failed","data":null}';
+    const on500 = processingError((await submitAgainst([{ status: 500, body: body500 }])).outcome);
+    const on200 = processingError((await submitAgainst([{ status: 200, body: body200 }])).outcome);
+    expect([on500.httpStatus, on500.responseBody]).toEqual([500, body500]);
+    expect([on200.httpStatus, on200.responseBody]).toEqual([200, body200]);
+  });
+
+  it('new: overlapping submits on one client each keep their own status and body', async () => {
+    const held = failedEnvelope('PROCESSING_ERROR', 'first');
+    const quick = failedEnvelope('INTERNAL_ERROR', 'second', null);
+    const release = deferred();
+    const firstCaptured = deferred();
+
+    // The first reply's clone (read by the helper's capture) is plain; the
+    // original, which the generated reader parses next, waits for `release`.
+    // So the first submit is held between capture and error construction.
+    class HeldResponse extends Response {
+      override async json(): Promise<unknown> {
+        firstCaptured.resolve();
+        await release.promise;
+        return super.json();
+      }
+    }
+    const fetchApi = async (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const isFirst = (JSON.parse(String(init?.body)) as { url: string }).url.endsWith('/first.pdf');
+      const headers = { 'Content-Type': 'application/json' };
+      return isFirst
+        ? new HeldResponse(held, { status: 200, headers })
+        : new Response(quick, { status: 202, headers });
+    };
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    const first = client
+      .submitDocument({ url: 'https://files.example.test/first.pdf' }, EXTRACTION_TYPES)
+      .catch((error: unknown) => error);
+    await firstCaptured.promise;
+    const second = processingError(
+      await client
+        .submitDocument({ url: 'https://files.example.test/second.pdf' }, EXTRACTION_TYPES)
+        .catch((error: unknown) => error),
+    );
+    release.resolve();
+    const firstError = processingError(await first);
+
+    expect([second.httpStatus, second.responseBody]).toEqual([202, quick]);
+    expect(second.result.meta.correlationId).toBeUndefined();
+    expect([firstError.httpStatus, firstError.responseBody]).toEqual([200, held]);
+    expect(firstError.result.meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+  });
+
+  it('new: an injected DocumentApi returning a failed result is called once, with no HTTP request', async () => {
+    const failed = makeResult(ResponseStatus.Failed);
+    const { documents, calls } = makeFakeDocuments(failed, []);
+    const fetched: unknown[] = [];
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', {
+      apis: { documents },
+      fetchApi: async (input) => {
+        fetched.push(input);
+        throw new Error('no request may reach fetch');
+      },
+    });
+
+    const error = processingError(
+      await client.submitDocument(BLOB_SOURCE, EXTRACTION_TYPES).catch((e: unknown) => e),
+    );
+
+    expect(calls.submitFile).toHaveLength(1);
+    expect(calls.polls).toHaveLength(0);
+    expect(fetched).toHaveLength(0);
+    expect(error.result).toBe(failed);
+    expect(error.httpStatus).toBeUndefined();
+    expect(error.responseBody).toBeUndefined();
+  });
+});
+
+describe('GeminaClient.processDocument — accepted result on an early timeout', () => {
+  it('guard: a slow submit followed by a timeout before the first GET carries the accepted result', async () => {
+    const accepted = makeResult(ResponseStatus.InProcess, ACCEPTED_CORRELATION_ID);
+    const { documents, calls } = makeFakeDocuments(accepted, [makeResult(ResponseStatus.Success)]);
+    const slowDocuments = Object.assign(Object.create(documents) as DocumentApi, {
+      async createDocumentProcessingRequest(params: unknown) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return documents.createDocumentProcessingRequest(params as never);
+      },
+    });
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(slowDocuments)
+      .processDocument(BLOB_SOURCE, EXTRACTION_TYPES, { timeoutSeconds: 0.5, sleepFn, random: () => 0.5 })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect((error as GeminaTimeoutError).correlationId).toBe(ACCEPTED_CORRELATION_ID);
+    expect((error as GeminaTimeoutError).lastResult).toBe(accepted);
+    expect(calls.polls).toHaveLength(0);
+  });
+});
+
+/** A promise with its resolver exposed. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}

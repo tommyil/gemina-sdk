@@ -1,5 +1,11 @@
 import type { DocumentProcessingResultOutDTO } from './generated';
 
+/** The HTTP response an error was raised for: its status and its body exactly as received. */
+export interface GeminaErrorResponse {
+  status: number;
+  body: string;
+}
+
 /**
  * Base class for all hand-written Gemina SDK errors.
  *
@@ -8,24 +14,44 @@ import type { DocumentProcessingResultOutDTO } from './generated';
  * separately if you need HTTP-level detail.
  */
 export class GeminaError extends Error {
-  constructor(message: string) {
+  /**
+   * The HTTP status of the response this error was raised for, when the
+   * helper read one (`submitDocument`'s processing and malformed-response
+   * errors). `undefined` otherwise, including when an injected `DocumentApi`
+   * returned only a result.
+   */
+  readonly httpStatus?: number;
+  /** That response's body, exactly as received; `undefined` when `httpStatus` is. */
+  readonly responseBody?: string;
+
+  constructor(message: string, response?: GeminaErrorResponse) {
     super(message);
     this.name = new.target.name;
+    if (response !== undefined) {
+      this.httpStatus = response.status;
+      this.responseBody = response.body;
+    }
     // Restore the prototype chain so `instanceof` works after down-leveling.
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
 /**
- * Thrown by `GeminaClient.processDocument` when processing reaches the
- * terminal `failed` status. `result.errors` carries the failure details.
+ * Thrown by `GeminaClient.processDocument` and `submitDocument` when
+ * processing reaches the terminal `failed` status. `result.errors` carries
+ * the failure details (each entry's `error_code` and `description`), and
+ * `result.meta.correlationId` the request's id when the API sent one.
  */
 export class GeminaProcessingError extends GeminaError {
   /** The full terminal processing result (status `failed`). */
   readonly result: DocumentProcessingResultOutDTO;
 
-  constructor(result: DocumentProcessingResultOutDTO, message?: string) {
-    super(message ?? 'Document processing failed');
+  constructor(
+    result: DocumentProcessingResultOutDTO,
+    message?: string,
+    response?: GeminaErrorResponse,
+  ) {
+    super(message ?? 'Document processing failed', response);
     this.result = result;
     Object.setPrototypeOf(this, new.target.prototype);
   }

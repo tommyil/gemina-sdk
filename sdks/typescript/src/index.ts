@@ -9,6 +9,7 @@ export type {
   GeminaClientApis,
   GeminaClientOptions,
   ProcessDocumentOptions,
+  SubmitDocumentOptions,
 } from './helpers';
 export {
   GeminaError,
@@ -16,7 +17,7 @@ export {
   GeminaTimeoutError,
   GeminaWebhookVerificationError,
 } from './errors';
-export type { GeminaWebhookVerificationReason } from './errors';
+export type { GeminaErrorResponse, GeminaWebhookVerificationReason } from './errors';
 export { unwrapWebhook, isExtractionCompleted, isWebhookTest } from './webhooks';
 export type {
   ExtractionCompletedWebhookEvent,

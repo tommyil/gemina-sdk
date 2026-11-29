@@ -23,7 +23,12 @@ import {
   type ModelType,
   type UploadExtractionTypeEnum,
 } from './generated';
-import { GeminaError, GeminaProcessingError, GeminaTimeoutError } from './errors';
+import {
+  GeminaError,
+  GeminaProcessingError,
+  GeminaTimeoutError,
+  type GeminaErrorResponse,
+} from './errors';
 
 /** Default Gemina API base URL. */
 export const DEFAULT_BASE_URL = 'https://api.gemina.co';
@@ -87,8 +92,8 @@ export interface GeminaClientOptions {
  */
 export type DocumentSource = Blob | { url: string };
 
-/** Options for `GeminaClient.processDocument`. */
-export interface ProcessDocumentOptions {
+/** Options for `GeminaClient.submitDocument`: the submit endpoints' form fields. */
+export interface SubmitDocumentOptions {
   /** External identifier for the document. Auto-generated (UUID) when omitted. */
   externalId?: string;
   /** Template ID for `custom_template` extraction. */
@@ -105,7 +110,10 @@ export interface ProcessDocumentOptions {
   includeCoordinates?: boolean;
   /** End-user ID to associate with the document. */
   endUserId?: string;
+}
 
+/** Options for `GeminaClient.processDocument`: the form fields plus polling knobs. */
+export interface ProcessDocumentOptions extends SubmitDocumentOptions {
   // Polling knobs
   /** Overall deadline in seconds (default 300). */
   timeoutSeconds?: number;
@@ -488,62 +496,11 @@ export class GeminaClient {
     extractionTypes: UploadExtractionTypeEnum[],
     options: ProcessDocumentOptions = {},
   ): Promise<DocumentProcessingResultOutDTO> {
-    if (!Array.isArray(extractionTypes) || extractionTypes.length === 0) {
-      throw new GeminaError('extractionTypes must be a non-empty array');
-    }
-
-    const externalId = options.externalId ?? generateExternalId();
     let submitted: DocumentProcessingResultOutDTO;
-
-    if (typeof Blob !== 'undefined' && source instanceof Blob) {
-      try {
-        submitted = await this.documents.createDocumentProcessingRequest(
-          {
-            file: await normalizeBlobSource(source),
-            externalId,
-            extractionTypes,
-            templateId: options.templateId,
-            modelType: options.modelType,
-            thinking: options.thinking,
-            evaluation: options.evaluation,
-            correction: options.correction,
-            includeCoordinates: options.includeCoordinates,
-            endUserId: options.endUserId,
-          },
-          sendExtractionTypesAsSeparateParts(extractionTypes),
-        );
-      } catch (error) {
-        throw await asProcessingErrorIfFailedResult(error);
-      }
-    } else if (
-      typeof source === 'object' &&
-      source !== null &&
-      'url' in source &&
-      typeof source.url === 'string'
-    ) {
-      try {
-        submitted = await this.documents.createWebDocumentProcessingRequest({
-          webDocumentUploadInDTO: {
-            url: source.url,
-            externalId,
-            extractionTypes,
-            templateId: options.templateId,
-            modelType: options.modelType,
-            thinking: options.thinking,
-            evaluation: options.evaluation,
-            correction: options.correction,
-            includeCoordinates: options.includeCoordinates,
-            endUserId: options.endUserId,
-          },
-        });
-      } catch (error) {
-        throw await asProcessingErrorIfFailedResult(error);
-      }
-    } else {
-      throw new GeminaError(
-        'Unsupported document source: pass a Blob/File or { url: "https://..." }. ' +
-          'In Node, convert a Buffer with new Blob([buf]).',
-      );
+    try {
+      submitted = await this.postDocument(this.documents, source, extractionTypes, options);
+    } catch (error) {
+      throw await asProcessingErrorIfFailedResult(error);
     }
 
     if (isTerminal(submitted.status)) {
@@ -556,6 +513,118 @@ export class GeminaClient {
       );
     }
     return this.pollUntilTerminal(correlationId, options, submitted);
+  }
+
+  /**
+   * Submit a document once and return the accepted result without waiting,
+   * so you can save `meta.correlationId` before you read the result yourself
+   * (`client.documents.getDocumentProcessingResultByCorrelationId`). The
+   * request is exactly `processDocument`'s: the same endpoints, encoding and
+   * options, minus the polling knobs. It makes one submission, subject to the
+   * fetch implementation's own retry behaviour, and never polls.
+   *
+   * - `success`, `partial`, `empty` → returned as is.
+   * - Any other status (`pending`, `in_process`, or one this SDK doesn't
+   *   know) → returned when it carries `meta.correlationId`; without one it
+   *   throws {@link GeminaError} (malformed server response).
+   * - The API's failed envelope (`status: "failed"` with an `errors` list of
+   *   objects), whatever the HTTP status → throws
+   *   {@link GeminaProcessingError} carrying the result.
+   * - Any other non-2xx response → the generated `ResponseError`, unchanged.
+   * - A 2xx body that is not a JSON object, or says `failed` without an
+   *   `errors` list of objects → throws {@link GeminaError} (malformed).
+   *
+   * The helper's errors carry the response's `httpStatus` and exact
+   * `responseBody`. An injected `DocumentApi` is called as it is; when it
+   * returns only a result, those two stay `undefined`.
+   *
+   * @param source          A `Blob`/`File`, or `{ url }` for a web document.
+   * @param extractionTypes Non-empty list of extraction types to run.
+   * @param options         The endpoint form fields.
+   */
+  async submitDocument(
+    source: DocumentSource,
+    extractionTypes: UploadExtractionTypeEnum[],
+    options: SubmitDocumentOptions = {},
+  ): Promise<DocumentProcessingResultOutDTO> {
+    // On the SDK's own transport each submit gets its own capture of the
+    // response, so the rules below read the body exactly as received.
+    const capture = new SubmitResponseCapture();
+    const documents = this.apiOverrides.documents ?? this.documents.withMiddleware(capture.middleware);
+
+    let submitted: DocumentProcessingResultOutDTO;
+    try {
+      submitted = await this.postDocument(documents, source, extractionTypes, options);
+    } catch (error) {
+      if (error instanceof ResponseError) {
+        // Clone so the rethrown ResponseError's body stays readable.
+        const response = { status: error.response.status, body: await error.response.clone().text() };
+        throw failedEnvelopeError(response) ?? error;
+      }
+      throw error;
+    }
+    return acceptSubmission(submitted, capture.response);
+  }
+
+  /**
+   * The one submit POST, shared by `processDocument` and `submitDocument`:
+   * checks the arguments and sends the document through the typed generated
+   * method of `documents`, with the helper's encoding. Errors pass through as
+   * the generated client raised them; each caller maps the response itself.
+   */
+  private async postDocument(
+    documents: DocumentApi,
+    source: DocumentSource,
+    extractionTypes: UploadExtractionTypeEnum[],
+    options: SubmitDocumentOptions,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    if (!Array.isArray(extractionTypes) || extractionTypes.length === 0) {
+      throw new GeminaError('extractionTypes must be a non-empty array');
+    }
+
+    const externalId = options.externalId ?? generateExternalId();
+    if (typeof Blob !== 'undefined' && source instanceof Blob) {
+      return documents.createDocumentProcessingRequest(
+        {
+          file: await normalizeBlobSource(source),
+          externalId,
+          extractionTypes,
+          templateId: options.templateId,
+          modelType: options.modelType,
+          thinking: options.thinking,
+          evaluation: options.evaluation,
+          correction: options.correction,
+          includeCoordinates: options.includeCoordinates,
+          endUserId: options.endUserId,
+        },
+        sendExtractionTypesAsSeparateParts(extractionTypes),
+      );
+    }
+    if (
+      typeof source === 'object' &&
+      source !== null &&
+      'url' in source &&
+      typeof source.url === 'string'
+    ) {
+      return documents.createWebDocumentProcessingRequest({
+        webDocumentUploadInDTO: {
+          url: source.url,
+          externalId,
+          extractionTypes,
+          templateId: options.templateId,
+          modelType: options.modelType,
+          thinking: options.thinking,
+          evaluation: options.evaluation,
+          correction: options.correction,
+          includeCoordinates: options.includeCoordinates,
+          endUserId: options.endUserId,
+        },
+      });
+    }
+    throw new GeminaError(
+      'Unsupported document source: pass a Blob/File or { url: "https://..." }. ' +
+        'In Node, convert a Buffer with new Blob([buf]).',
+    );
   }
 
   /**
@@ -752,4 +821,112 @@ async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown>
     return error;
   }
   return new GeminaProcessingError(DocumentProcessingResultOutDTOFromJSON(json));
+}
+
+/**
+ * Records one submit's response on the SDK's own transport: its status and
+ * its body, read from the clone the middleware receives, so the generated
+ * client still reads the original. A 2xx body that is not a JSON object is
+ * refused here, before the generated reader runs: there is no result in it.
+ */
+class SubmitResponseCapture {
+  response: GeminaErrorResponse | undefined;
+
+  readonly middleware: Middleware = {
+    post: async ({ response }) => {
+      const captured = { status: response.status, body: await response.text() };
+      this.response = captured;
+      if (isSuccessStatus(captured.status) && parseJsonObject(captured.body) === undefined) {
+        throw new GeminaError(
+          'Malformed server response: the submit response body is not a JSON object',
+          captured,
+        );
+      }
+      return undefined;
+    },
+  };
+}
+
+/**
+ * `submitDocument`'s rule for a submit the API accepted (2xx). With the
+ * captured response, its body decides first: a failed envelope throws
+ * `GeminaProcessingError`, any other `failed` body is malformed. Without one
+ * (an injected `DocumentApi` returned only a result), a `failed` result throws
+ * `GeminaProcessingError` with no response details. Then the submit rule: the
+ * three successful terminal statuses return, and every other status needs
+ * `meta.correlationId`.
+ */
+function acceptSubmission(
+  result: DocumentProcessingResultOutDTO,
+  response: GeminaErrorResponse | undefined,
+): DocumentProcessingResultOutDTO {
+  if (response !== undefined && parseJsonObject(response.body)?.status === ResponseStatus.Failed) {
+    throw (
+      failedEnvelopeError(response) ??
+      new GeminaError(
+        'Malformed server response: a failed submit response without an errors list of objects',
+        response,
+      )
+    );
+  }
+  if (result.status === ResponseStatus.Failed) {
+    throw new GeminaProcessingError(result);
+  }
+  if (isTerminal(result.status)) {
+    return result;
+  }
+  const correlationId = result.meta?.correlationId;
+  if (correlationId == null || correlationId === '') {
+    throw new GeminaError(
+      `Malformed server response: a submit response with status "${result.status}" is missing meta.correlationId`,
+      response,
+    );
+  }
+  return result;
+}
+
+/**
+ * The API's failed envelope (`api_exception_handlers.py`): a JSON object with
+ * `status: "failed"` and an `errors` list of JSON objects, sent with any HTTP
+ * status and with `meta` null or not. Returns the `GeminaProcessingError` for
+ * such a body, its result read from a copy in which a missing `data` is null
+ * and a missing or null `meta` is `{}`; `undefined` for any other body.
+ */
+function failedEnvelopeError(response: GeminaErrorResponse): GeminaProcessingError | undefined {
+  const json = parseJsonObject(response.body);
+  if (json === undefined || json.status !== ResponseStatus.Failed || !isListOfObjects(json.errors)) {
+    return undefined;
+  }
+  const result = DocumentProcessingResultOutDTOFromJSON({
+    ...json,
+    data: json.data ?? null,
+    meta: json.meta ?? {},
+  });
+  return new GeminaProcessingError(result, undefined, response);
+}
+
+/** The body as a JSON object, or `undefined` when it is not JSON or not an object. */
+function parseJsonObject(body: string): Record<string, unknown> | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw error;
+  }
+  return isJsonObject(value) ? value : undefined;
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isListOfObjects(value: unknown): boolean {
+  return Array.isArray(value) && value.every(isJsonObject);
+}
+
+function isSuccessStatus(status: number): boolean {
+  return status >= 200 && status <= 299;
 }
