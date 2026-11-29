@@ -1,16 +1,28 @@
-# SDK 0.18.0 (bug 5): PurgeReason becomes PurgeReasonModel? on both extraction meta models.
-Gemina.Sdk.Model.ExtractionMetaOutDTO::.ctor
-Gemina.Sdk.Model.ExtractionMetaOutDTO::get_PurgeReason
-Gemina.Sdk.Model.ExtractionMetaOutDTO::set_PurgeReason
-Gemina.Sdk.Model.ExtractionViewMetaOutDTO::.ctor
-Gemina.Sdk.Model.ExtractionViewMetaOutDTO::get_PurgeReason
-Gemina.Sdk.Model.ExtractionViewMetaOutDTO::set_PurgeReason
-# SDK 0.18.0 (bug 8, task 5): SubmitDocumentAsync and the response accessors on the errors. Additions only;
-# the .ctor keys are new overloads (the existing constructors are unchanged).
-Gemina.Sdk.GeminaClient::SubmitDocumentAsync
-Gemina.Sdk.GeminaException::.ctor
-Gemina.Sdk.GeminaException::get_HttpStatus
-Gemina.Sdk.GeminaException::get_ResponseBody
-Gemina.Sdk.GeminaProcessingException::.ctor
+# The public C# API changes from v0.17.2 to 0.18.0, exactly: one signature per line,
+# "- " removed and "+ " added, as tools/csharp_api_diff.py prints them.
+
+# Bug 5: PurgeReason becomes PurgeReasonModel? on both extraction meta models.
+- Gemina.Sdk.Model.ExtractionMetaOutDTO::.ctor(System.Boolean correction = False, System.Boolean evaluation = False, System.Nullable<System.Guid> extractionId = null, Gemina.Sdk.Model.ExtractionTypeModel extractionType = 0, System.Boolean includeCoordinates = False, System.Nullable<System.Decimal> latencySeconds = null, Gemina.Sdk.Model.ModelType modelType = 0, System.Nullable<System.Int32> numberOfFields = null, System.String processorClass = null, System.Nullable<System.DateTime> purgeAt = null, Gemina.Sdk.Model.PurgeReasonModel purgeReason = 0, System.Nullable<System.DateTime> purgedAt = null, System.Boolean thinking = False, System.Boolean validated = False, Gemina.Sdk.Model.ValidationSchemaModel validationFeedback = null) public
++ Gemina.Sdk.Model.ExtractionMetaOutDTO::.ctor(System.Boolean correction = False, System.Boolean evaluation = False, System.Nullable<System.Guid> extractionId = null, Gemina.Sdk.Model.ExtractionTypeModel extractionType = 0, System.Boolean includeCoordinates = False, System.Nullable<System.Decimal> latencySeconds = null, Gemina.Sdk.Model.ModelType modelType = 0, System.Nullable<System.Int32> numberOfFields = null, System.String processorClass = null, System.Nullable<System.DateTime> purgeAt = null, System.Nullable<Gemina.Sdk.Model.PurgeReasonModel> purgeReason = null, System.Nullable<System.DateTime> purgedAt = null, System.Boolean thinking = False, System.Boolean validated = False, Gemina.Sdk.Model.ValidationSchemaModel validationFeedback = null) public
+- Gemina.Sdk.Model.ExtractionMetaOutDTO::get_PurgeReason() : Gemina.Sdk.Model.PurgeReasonModel public
++ Gemina.Sdk.Model.ExtractionMetaOutDTO::get_PurgeReason() : System.Nullable<Gemina.Sdk.Model.PurgeReasonModel> public
+- Gemina.Sdk.Model.ExtractionMetaOutDTO::set_PurgeReason(Gemina.Sdk.Model.PurgeReasonModel value) : System.Void public
++ Gemina.Sdk.Model.ExtractionMetaOutDTO::set_PurgeReason(System.Nullable<Gemina.Sdk.Model.PurgeReasonModel> value) : System.Void public
+- Gemina.Sdk.Model.ExtractionViewMetaOutDTO::.ctor(System.Boolean correction = False, System.Nullable<System.Int32> costCents = null, System.String costExplanation = null, System.DateTime createdAt = null, System.String creditsConsumed = null, System.Boolean evaluation = False, System.Nullable<System.Guid> extractionId = null, Gemina.Sdk.Model.ExtractionTypeModel extractionType = 0, System.Boolean includeCoordinates = False, System.Nullable<System.Decimal> latencySeconds = null, System.Nullable<Gemina.Sdk.Model.CreditMeter> meter = null, Gemina.Sdk.Model.ModelType modelType = 0, System.Nullable<System.Int32> numberOfFields = null, Gemina.Sdk.Model.ResponseStatus processingStatus = 0, System.String processorClass = null, System.Nullable<System.DateTime> purgeAt = null, Gemina.Sdk.Model.PurgeReasonModel purgeReason = 0, System.Nullable<System.DateTime> purgedAt = null, System.Boolean thinking = False, System.Boolean validated = False, Gemina.Sdk.Model.ValidationSchemaModel validationFeedback = null) public
++ Gemina.Sdk.Model.ExtractionViewMetaOutDTO::.ctor(System.Boolean correction = False, System.Nullable<System.Int32> costCents = null, System.String costExplanation = null, System.DateTime createdAt = null, System.String creditsConsumed = null, System.Boolean evaluation = False, System.Nullable<System.Guid> extractionId = null, Gemina.Sdk.Model.ExtractionTypeModel extractionType = 0, System.Boolean includeCoordinates = False, System.Nullable<System.Decimal> latencySeconds = null, System.Nullable<Gemina.Sdk.Model.CreditMeter> meter = null, Gemina.Sdk.Model.ModelType modelType = 0, System.Nullable<System.Int32> numberOfFields = null, Gemina.Sdk.Model.ResponseStatus processingStatus = 0, System.String processorClass = null, System.Nullable<System.DateTime> purgeAt = null, System.Nullable<Gemina.Sdk.Model.PurgeReasonModel> purgeReason = null, System.Nullable<System.DateTime> purgedAt = null, System.Boolean thinking = False, System.Boolean validated = False, Gemina.Sdk.Model.ValidationSchemaModel validationFeedback = null) public
+- Gemina.Sdk.Model.ExtractionViewMetaOutDTO::get_PurgeReason() : Gemina.Sdk.Model.PurgeReasonModel public
++ Gemina.Sdk.Model.ExtractionViewMetaOutDTO::get_PurgeReason() : System.Nullable<Gemina.Sdk.Model.PurgeReasonModel> public
+- Gemina.Sdk.Model.ExtractionViewMetaOutDTO::set_PurgeReason(Gemina.Sdk.Model.PurgeReasonModel value) : System.Void public
++ Gemina.Sdk.Model.ExtractionViewMetaOutDTO::set_PurgeReason(System.Nullable<Gemina.Sdk.Model.PurgeReasonModel> value) : System.Void public
+
+# Bug 8 (task 5): SubmitDocumentAsync and the response accessors on the errors.
+# Additions only: the existing constructors are unchanged.
++ Gemina.Sdk.GeminaClient::SubmitDocumentAsync(Gemina.Sdk.GeminaDocumentSource source, System.Collections.Generic.List<Gemina.Sdk.Model.UploadExtractionTypeEnum> extractionTypes, Gemina.Sdk.ProcessDocumentOptions options = null, System.Threading.CancellationToken cancellationToken = null) : System.Threading.Tasks.Task<Gemina.Sdk.Model.DocumentProcessingResultOutDTO> public
++ Gemina.Sdk.GeminaException::.ctor(System.String message, System.Int32 httpStatus, System.String responseBody, System.Exception innerException) public
++ Gemina.Sdk.GeminaException::get_HttpStatus() : System.Nullable<System.Int32> public
++ Gemina.Sdk.GeminaException::get_ResponseBody() : System.String public
++ Gemina.Sdk.GeminaProcessingException::.ctor(Gemina.Sdk.Model.DocumentProcessingResultOutDTO result, System.Int32 httpStatus, System.String responseBody, System.Exception innerException) public
+
 # The package version constant, which every release changes.
-Gemina.Sdk.SdkVersion::Version
+- Gemina.Sdk.SdkVersion::Version : System.String = "0.17.2" public
++ Gemina.Sdk.SdkVersion::Version : System.String = "0.18.0" public

@@ -74,8 +74,9 @@ of them still republishes the rest. What shipped in each is in
 [`CHANGELOG.md`](./CHANGELOG.md).
 
 Before tagging, check the public C# API against the previous release: every
-member that differs must be on the new release's allowlist in
-`tools/csharp_api_allowlist/`, and nothing else may differ. For 0.18.0:
+signature removed or added must be on the new release's allowlist in
+`tools/csharp_api_allowlist/` (one `- ` or `+ ` line each, as the tool prints
+them), and nothing else may differ. For 0.18.0:
 
 ```bash
 python tools/csharp_api_diff.py --base v0.17.2 --expect tools/csharp_api_allowlist/0.18.0.txt
