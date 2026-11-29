@@ -135,7 +135,8 @@ fix these by editing generated code):
     uses it too. A raw `fopen()` resource keeps Guzzle's own handling.
   - **Send options:** `createHttpClientOption()` (debug stream, client
     certificate and key) delegates to the hand-written
-    `src/HttpClientOptions.php`, which `GeminaClient::sendRaw()` also uses.
+    `src/HttpClientOptions.php`, which the facade's own sends
+    (`processDocument`'s file submit and `sendRaw()`) also use.
   - `basename()` was checked under non-UTF-8 `LC_CTYPE`s (C, ISO-8859-1,
     ISO-8859-8, Shift JIS, GB18030, Big5): PHP 8 leaves UTF-8 names intact.
 - **PHP method names** (`operationIdNameMappings` in `config/php.json`): the
