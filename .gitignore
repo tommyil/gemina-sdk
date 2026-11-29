@@ -12,6 +12,8 @@ build/
 target/
 vendor/
 composer.lock
+# ...except the reviewed, test-only PSR-7 1.x lock (tools/php_psr7_v1, CI job php-psr7-v1).
+!tools/php_psr7_v1/composer.lock
 package-lock.json.tmp
 *.egg-info/
 .venv/

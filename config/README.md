@@ -120,6 +120,36 @@ fix these by editing generated code):
   - **Fileless requests:** with no form values (resume with no file),
     `buildRequestBodyMultipart` sends the closing delimiter alone under its
     own boundary; OkHttp refuses to build a form with no parts.
+- **PHP generated multipart and send options**
+  (`config/templates/php/api.mustache`). The file is the v7.23.0 original
+  with two edits; re-copy and re-apply them when the generator is bumped.
+  - **File parts:** the generated `FormDataProcessor` opens an
+    `SplFileObject` by its resolved path, and Guzzle names and types the part
+    from that path, so a symlink went out under its target's name. For an
+    `SplFileObject` argument, the override adds the part's `filename` (the
+    basename of the path the caller opened; `./0` for a file named `0`, which
+    Guzzle would read as no name) and, for an extension the API accepts, its
+    `Content-Type`. The bytes still come from the resolved path. Both come
+    from the hand-written `src/UploadPart.php`, whose extension table mirrors
+    gemina-api-v2 `src/app/common/media/formats.py`; the helper's file submit
+    uses it too. A raw `fopen()` resource keeps Guzzle's own handling.
+  - **Send options:** `createHttpClientOption()` (debug stream, client
+    certificate and key) delegates to the hand-written
+    `src/HttpClientOptions.php`, which `GeminaClient::sendRaw()` also uses.
+  - `basename()` was checked under non-UTF-8 `LC_CTYPE`s (C, ISO-8859-1,
+    ISO-8859-8, Shift JIS, GB18030, Big5): PHP 8 leaves UTF-8 names intact.
+- **PHP method names** (`operationIdNameMappings` in `config/php.json`): the
+  PHP generator adds an `…Async` promise method for every operation, so
+  `generate_template` and the API's `generate_template_async` both became
+  `generateTemplateAsync`, and `TemplatesApi` failed to load. The two queued
+  operations are named `generateTemplateQueued` and
+  `generateTemplateFromUrlQueued` instead. No other PHP API class has a
+  colliding name.
+- **PHP on guzzlehttp/psr7 1.x:** `composer.json` allows it, but Composer
+  blocks every 1.x release for advisories, so it can't be resolved live.
+  `tools/php_psr7_v1` holds a reviewed, test-only lockfile (Guzzle 7.8.2,
+  PSR-7 1.9.1, the newest pair that allows 1.x) that CI's `php-psr7-v1` job
+  uses to run `tests/MultipartWireTest.php` alone.
 - **C# required nullable enums**: for a property that is in `required` AND
   typed `anyOf [$ref-to-enum, null]`, the csharp generator emits a
   NON-nullable enum (`PurgeReasonModel`), and a null in the payload then

@@ -29,6 +29,15 @@ Constructor: `(apiKey, baseUrl = "https://api.gemina.co", options?)`.
   mints: it is a different credential, and passing it through the same
   factory does not give it access to the `webhooks` group.
 - Exposes `processDocument(...)` / `process_document(...)` (below).
+- **PHP only:** `sendRaw(RequestInterface $request): ResponseInterface` sends
+  a request built by a generated `...Request()` method and returns the
+  response exactly as sent, whatever its status. It uses the facade's own
+  Guzzle client, the send options a generated call adds (debug stream, client
+  certificate and key, from the generated `Configuration`) and
+  `http_errors => false`; a transfer error with no response raises the
+  generated `ApiException`. It exists because the PHP models can't return a
+  body unchanged (`{}` reads back as `[]`) and the facade's Guzzle client is
+  private. The other four SDKs expose raw responses natively.
 - Session-token auth variant: a static/named constructor
   `GeminaClient.withSessionToken(token, baseUrl?)` configuring the
   `OAuth2PasswordBearer` bearer scheme instead of the API key (used by
