@@ -1473,6 +1473,44 @@ describe('GeminaClient.submitDocument', () => {
     expect(firstError.result.meta.correlationId).toBe(ACCEPTED_CORRELATION_ID);
   });
 
+  it('new: an HTTP error whose body breaks mid-read keeps the native ResponseError with its headers', async () => {
+    // Regression: the response capture read every body before the generated
+    // client could raise its ResponseError, so the read failure escaped in
+    // its place and the 429's status and Retry-After were lost. Undici
+    // rejects a cut-off body with TypeError("terminated").
+    const fetchApi = async (): Promise<Response> =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new TypeError('terminated'));
+          },
+        }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' } },
+      );
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const source of [BLOB_SOURCE, { url: 'https://files.example.test/invoice.pdf' }]) {
+      const error = nativeError(await client.submitDocument(source, EXTRACTION_TYPES).catch((e: unknown) => e));
+      expect(error.response.status).toBe(429);
+      expect(error.response.headers.get('Retry-After')).toBe('30');
+    }
+  });
+
+  it('new: a ResponseError whose body an injected DocumentApi already read is rethrown as is', async () => {
+    // Regression: cloning a read body throws a TypeError, which replaced the ResponseError.
+    const response = new Response(failedEnvelope('INTERNAL_ERROR', 'boom'), { status: 500 });
+    await response.text();
+    const thrown = new ResponseError(response, 'Response returned an error code');
+    const { documents } = makeFakeDocuments(makeResult(ResponseStatus.InProcess), []);
+    documents.createDocumentProcessingRequest = async () => {
+      throw thrown;
+    };
+
+    expect(await makeClient(documents).submitDocument(BLOB_SOURCE, EXTRACTION_TYPES).catch((e: unknown) => e)).toBe(
+      thrown,
+    );
+  });
+
   it('new: an injected DocumentApi returning a failed result is called once, with no HTTP request', async () => {
     const failed = makeResult(ResponseStatus.Failed);
     const { documents, calls } = makeFakeDocuments(failed, []);

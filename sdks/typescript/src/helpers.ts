@@ -557,9 +557,8 @@ export class GeminaClient {
       submitted = await this.postDocument(documents, source, extractionTypes, options);
     } catch (error) {
       if (error instanceof ResponseError) {
-        // Clone so the rethrown ResponseError's body stays readable.
-        const response = { status: error.response.status, body: await error.response.clone().text() };
-        throw failedEnvelopeError(response) ?? error;
+        const body = await readErrorBody(error);
+        throw (body === undefined ? undefined : failedEnvelopeError({ status: error.response.status, body })) ?? error;
       }
       throw error;
     }
@@ -806,37 +805,54 @@ async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown>
   if (!(error instanceof ResponseError)) {
     return error;
   }
-  let json: unknown;
-  try {
-    // Clone so the original response body stays readable for callers that
-    // inspect the rethrown ResponseError.
-    json = await error.response.clone().json();
-  } catch {
-    return error; // non-JSON body — not a processing result
-  }
-  if (typeof json !== 'object' || json === null) {
-    return error;
-  }
-  if ((json as { status?: unknown }).status !== ResponseStatus.Failed) {
-    return error;
+  const body = await readErrorBody(error);
+  const json = body === undefined ? undefined : parseJsonObject(body);
+  if (json === undefined || json.status !== ResponseStatus.Failed) {
+    return error; // not a processing result
   }
   return new GeminaProcessingError(DocumentProcessingResultOutDTOFromJSON(json));
 }
 
 /**
- * Records one submit's response on the SDK's own transport: its status and
+ * The body of `error`'s response as text, read from a clone so the body of
+ * the `ResponseError` a caller rethrows stays readable. `undefined` when it
+ * can't be read: it was read already (by an injected `DocumentApi`, say), or
+ * the stream broke mid-read. Fetch rejects both with a `TypeError`. The
+ * caller then keeps `error`, which still carries the status and headers.
+ */
+async function readErrorBody(error: ResponseError): Promise<string | undefined> {
+  if (error.response.bodyUsed) {
+    return undefined;
+  }
+  try {
+    return await error.response.clone().text();
+  } catch (readFailure) {
+    if (readFailure instanceof TypeError) {
+      return undefined;
+    }
+    throw readFailure;
+  }
+}
+
+/**
+ * Records one 2xx submit response on the SDK's own transport: its status and
  * its body, read from the clone the middleware receives, so the generated
  * client still reads the original. A 2xx body that is not a JSON object is
  * refused here, before the generated reader runs: there is no result in it.
+ * Any other status is left unread: the generated client raises its
+ * `ResponseError` for it, which `submitDocument` reads.
  */
 class SubmitResponseCapture {
   response: GeminaErrorResponse | undefined;
 
   readonly middleware: Middleware = {
     post: async ({ response }) => {
+      if (!isSuccessStatus(response.status)) {
+        return undefined;
+      }
       const captured = { status: response.status, body: await response.text() };
       this.response = captured;
-      if (isSuccessStatus(captured.status) && parseJsonObject(captured.body) === undefined) {
+      if (parseJsonObject(captured.body) === undefined) {
         throw new GeminaError(
           'Malformed server response: the submit response body is not a JSON object',
           captured,

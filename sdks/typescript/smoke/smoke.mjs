@@ -1,6 +1,6 @@
 // Live smoke test for the BUILT package (run `npm run build` first):
 //   GEMINA_BASE_URL=https://api.staging.gemina.co GEMINA_API_KEY=... node smoke/smoke.mjs
-// Needs Node 20 or later: the file scenarios upload a named File.
+// hebrew-filename needs Node 20 or later: it uploads a named File.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { GeminaClient, VERSION } from '../dist/index.js';
@@ -33,12 +33,15 @@ function check(condition, message) {
   }
 }
 
-// The sample as a named File, so the upload carries that name (a Blob has none).
-async function loadSample(name = 'sample-invoice-1.png') {
+// The sample as a Blob, or as a File under `name`, so the upload carries that
+// name (a Blob has none). Node 18 has no global File.
+async function loadSample(name) {
   const bytes = await readFile(SAMPLE_FILE);
   const digest = createHash('sha256').update(bytes).digest('hex');
   check(digest === SAMPLE_SHA256, `${SAMPLE_FILE.pathname} sha256 is ${digest}, expected ${SAMPLE_SHA256}`);
-  return new File([bytes], name, { type: SAMPLE_CONTENT_TYPE });
+  return name === undefined
+    ? new Blob([bytes], { type: SAMPLE_CONTENT_TYPE })
+    : new File([bytes], name, { type: SAMPLE_CONTENT_TYPE });
 }
 
 function checkFilename(where, filename) {

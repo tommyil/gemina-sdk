@@ -56,7 +56,7 @@ console.log("date:", fields?.invoiceDate?.value ?? "not found");
 console.log("line items:", lineItems?.values?.line_items?.length ?? "unavailable");
 ```
 
-The document is stored under the name of the `File` you pass (a bare `Blob` has none, so the SDK names it `document.<ext>` from its bytes). Ordinary names arrive exactly as given: any letters and digits (Hebrew, Arabic, CJK, accents), spaces and `. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is sent as `FormData` encodes it, and may not arrive unchanged.
+The document is stored under the name of the `File` you pass. A bare `Blob` has none: on runtimes with a global `File` (browsers, Node 20 and later), the SDK names it `document.<ext>` when it recognises the format from its bytes; otherwise it is sent unnamed. Ordinary names arrive exactly as given: any letters and digits (Hebrew, Arabic, CJK, accents), spaces and `. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is sent as `FormData` encodes it, and may not arrive unchanged.
 
 Processing a document by URL works the same way — pass `{ url }` instead of a file:
 
@@ -422,7 +422,7 @@ const correlationId = accepted.meta.correlationId!; // save it
 const result = await client.documents.getDocumentProcessingResultByCorrelationId({ correlationId });
 ```
 
-The API's failure envelope throws `GeminaProcessingError` and any other HTTP error the generated `ResponseError`, as in `processDocument`. The SDK's own errors from a submit also carry `httpStatus` and `responseBody`, the response exactly as received.
+The API's failure envelope throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. That differs from `processDocument`, which maps any failed HTTP response body: a 500 `{"status":"failed","errors":["upstream unavailable"]}` (no list of error objects) is a `ResponseError` here and a `GeminaProcessingError` there. The SDK's own errors from a submit also carry `httpStatus` and `responseBody`, the response exactly as received.
 
 **Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume polling yourself:
 
