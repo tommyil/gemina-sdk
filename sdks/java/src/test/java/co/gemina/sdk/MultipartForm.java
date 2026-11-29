@@ -37,6 +37,15 @@ final class MultipartForm {
             return new String(body, StandardCharsets.UTF_8);
         }
 
+        /**
+         * The filename as UTF-8. The headers are decoded as ISO-8859-1 (one
+         * char per byte), so a raw UTF-8 name is re-read from those bytes.
+         */
+        String utf8Filename() {
+            return filename == null ? null
+                    : new String(filename.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);
+        }
+
         /** {@code type/subtype} without parameters such as the charset. */
         String mediaType() {
             return contentType == null ? null : contentType.type() + "/" + contentType.subtype();
@@ -47,9 +56,11 @@ final class MultipartForm {
     private static final Pattern NAME = Pattern.compile("(?:^|;)\\s*name=(?:\"([^\"]*)\"|([^;\\s\"]+))");
     private static final Pattern FILENAME = Pattern.compile(";\\s*filename=(?:\"([^\"]*)\"|([^;\\s\"]+))");
 
+    private final String boundary;
     private final List<Part> parts;
 
-    private MultipartForm(List<Part> parts) {
+    private MultipartForm(String boundary, List<Part> parts) {
+        this.boundary = boundary;
         this.parts = parts;
     }
 
@@ -90,7 +101,12 @@ final class MultipartForm {
             assertNotNull(disposition, "part without Content-Disposition:\n" + section);
             parts.add(new Part(formName(disposition), group(FILENAME, disposition), partType, body));
         }
-        return new MultipartForm(parts);
+        return new MultipartForm(boundary, parts);
+    }
+
+    /** The boundary from the request's {@code Content-Type} header. */
+    String boundary() {
+        return boundary;
     }
 
     List<Part> parts() {

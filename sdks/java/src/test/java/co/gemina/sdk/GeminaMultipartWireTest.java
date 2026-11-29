@@ -11,12 +11,16 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -77,7 +81,11 @@ class GeminaMultipartWireTest {
     Path tempDir;
 
     private File invoicePng() throws IOException {
-        File file = tempDir.resolve("invoice.png").toFile();
+        return png("invoice.png");
+    }
+
+    private File png(String name) throws IOException {
+        File file = tempDir.resolve(name).toFile();
         Files.write(file.toPath(), PNG_BYTES);
         return file;
     }
@@ -132,7 +140,7 @@ class GeminaMultipartWireTest {
         }
 
         MultipartForm.Part filePart = form.single("file");
-        assertEquals(file.getName(), filePart.filename);
+        assertEquals(file.getName(), filePart.utf8Filename());
         assertEquals("image/png", filePart.mediaType());
         assertArrayEquals(PNG_BYTES, filePart.body);
 
@@ -250,6 +258,81 @@ class GeminaMultipartWireTest {
             assertSubmissionForm(requests.get(0), file);
             assertEquals("test-api-key", requests.get(0).header("X-API-Key"));
         }
+    }
+
+    /** Regression: the generated part writer threw on the non-ASCII filename before sending. */
+    @Test
+    void regression_defaultClient_fileSubmitSendsAHebrewFilename() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            File file = png("חשבונית.png");
+
+            client.processDocument(GeminaDocumentSource.fromFile(file), TWO_TYPES, submissionOptions());
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(submitThenPoll(correlationId), paths(requests));
+            assertSubmissionForm(requests.get(0), file);
+        }
+    }
+
+    /**
+     * Regression: with no file the form has no parts, and OkHttp refused to
+     * build it ({@code IllegalStateException}) before sending. It now sends
+     * the closing delimiter alone, under its own boundary.
+     */
+    @Test
+    void regression_defaultClient_resumeWithNoFileSendsAnEmptyForm() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            DocumentProcessingResultOutDTO accepted = client.documents().resumeTutorialRequest(attemptId, null);
+
+            assertEquals(correlationId, accepted.getMeta().getCorrelationId());
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(Collections.singletonList(
+                    "POST /api/v1/documents/tutorials/" + attemptId + "/resume"), paths(requests));
+            CaptureServer.Request request = requests.get(0);
+            MultipartForm form = MultipartForm.parse(request);
+            // The body's own type replaced the generated boundary-less header.
+            assertEquals(Collections.singletonList("multipart/form-data; boundary=" + form.boundary()),
+                    request.headers("Content-Type"));
+            assertTrue(form.parts().isEmpty());
+            assertArrayEquals(("--" + form.boundary() + "--\r\n").getBytes(StandardCharsets.US_ASCII),
+                    request.body);
+        }
+    }
+
+    /** Guard: resume with a file sends that file as its one part. */
+    @Test
+    void guard_defaultClient_resumeWithAFileSendsItsBytes() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        byte[] content = new byte[64 * 1024];
+        new Random(7).nextBytes(content);
+        File file = tempDir.resolve("retry.pdf").toFile();
+        Files.write(file.toPath(), content);
+        try (CaptureServer server = CaptureServer.processing(
+                correlationId, CaptureServer.successResult(correlationId))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            client.documents().resumeTutorialRequest(attemptId, file);
+
+            MultipartForm form = MultipartForm.parse(server.requests().get(0));
+            assertEquals(1, form.parts().size(), "resume sends only the file");
+            MultipartForm.Part part = form.single("file");
+            assertEquals("retry.pdf", part.filename);
+            assertEquals("application/pdf", part.mediaType());
+            assertArrayEquals(sha256(content), sha256(part.body));
+        }
+    }
+
+    private static byte[] sha256(byte[] bytes) throws NoSuchAlgorithmException {
+        return MessageDigest.getInstance("SHA-256").digest(bytes);
     }
 
     @Test

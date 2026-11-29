@@ -104,6 +104,22 @@ fix these by editing generated code):
     it goes out with no body; an empty body under a boundary-less multipart
     type would also be a 400. Auth, operation servers, retry policies and
     `WithHttpInfo` results stay on the generated path.
+- **Java generated multipart: file parts and fileless requests.**
+  `GeminaApiClient` (so the default client only; a plain injected `ApiClient`
+  keeps the generated behaviour) fixes three more things for every generated
+  multipart operation:
+  - **Filename:** the stock file hook builds the part header with
+    `Headers.of`, which throws on a non-ASCII name before sending. The
+    override adds the part with `addFormDataPart(key, file.getName(), …)`, so
+    OkHttp writes the name as raw UTF-8, which the API reads.
+  - **Part type:** `guessContentTypeFromFile` checks the final extension
+    against a table mirroring the API's formats
+    (gemina-api-v2 `src/app/common/media/formats.py`) before the JDK lookup,
+    which lacks HEIC/HEIF/AVIF and reads `#` as a URL fragment. It stays
+    overridable and gets the original `File`.
+  - **Fileless requests:** with no form values (resume with no file),
+    `buildRequestBodyMultipart` sends the closing delimiter alone under its
+    own boundary; OkHttp refuses to build a form with no parts.
 - **C# required nullable enums**: for a property that is in `required` AND
   typed `anyOf [$ref-to-enum, null]`, the csharp generator emits a
   NON-nullable enum (`PurgeReasonModel`), and a null in the payload then
