@@ -948,8 +948,14 @@ Ask before each step.
   - C#: two-types, url-upload, run as root because of the host's .NET
     mutex quirk.
   - The key appears 0 times in either log.
-- **Left for release (ask first):** merge PR #362 and verify production; then
-  the SDK release commit (version bump to 0.17.2, CHANGELOG date, backend
+- **Backend in production (2026-11-29):** PR #362 merged as `a83f756d`
+  (fix commits `22152594`..`4d52308a`).
+  - The workflow passed: unit tests, image, migration and rollout.
+  - All 3 production pods run `sha256:487fb01c…`, the image it pushed.
+  - A live camelCase URL upload with the published 0.17.1 TypeScript SDK on
+    `api.gemina.co` returned `success`, `image/png`, with the right supplier
+    and total.
+- **Left for release (ask first):** the SDK release commit (version bump to 0.17.2, CHANGELOG date, backend
   commit and deploy date), merge to `main`, tag `v0.17.2`; then the console
   step.
 
