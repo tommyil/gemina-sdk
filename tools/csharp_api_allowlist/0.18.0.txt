@@ -12,3 +12,5 @@ Gemina.Sdk.GeminaException::.ctor
 Gemina.Sdk.GeminaException::get_HttpStatus
 Gemina.Sdk.GeminaException::get_ResponseBody
 Gemina.Sdk.GeminaProcessingException::.ctor
+# The package version constant, which every release changes.
+Gemina.Sdk.SdkVersion::Version
