@@ -9,25 +9,25 @@ using Gemina.Sdk.Model;
 namespace Gemina.Sdk
 {
     /// <summary>
-    /// Drop-in <see cref="IFileTagApi"/> decorator that fixes the upload
-    /// calls. Before 0.18.0 the generated multipart path passed no content
-    /// type to RestSharp, so every FileTag upload went out as
-    /// <c>application/octet-stream</c> (and non-<c>FileStream</c> streams got
-    /// the filename <c>no_file_name_provided</c>); the FileTag endpoint is
-    /// content-type-driven and rejects such parts. The generated writer now
-    /// resolves both the same way (<c>config/templates/csharp</c>), and this
-    /// decorator keeps the helper transport. All eight upload members
-    /// (sync/async × plain/WithHttpInfo × TagDocument/TagDocumentByUser)
-    /// route through <see cref="FileTagTransport"/>, which resolves the real
-    /// content type and filename via <see cref="MediaTypeResolver"/>; the
-    /// caller's <see cref="ExceptionFactory"/> is applied to the transport's
-    /// response exactly like generated call sites do, so error behaviour is
-    /// unchanged. Everything else delegates to an inner generated
-    /// <see cref="FileTagApi"/> untouched.
+    /// Drop-in <see cref="IFileTagApi"/> decorator for the upload calls. All
+    /// eight upload members (sync/async × plain/WithHttpInfo ×
+    /// TagDocument/TagDocumentByUser) route through
+    /// <see cref="FileTagTransport"/>. Before 0.18.0 that was the only way to
+    /// send a typed part: the generated multipart path passed no content type
+    /// to RestSharp, so every FileTag upload went out as
+    /// <c>application/octet-stream</c>, which the content-type-driven FileTag
+    /// endpoint rejects. The generated writer now resolves the part's type and
+    /// name the same way (<c>config/templates/csharp</c>), so a raw
+    /// <c>new FileTagApi(...)</c> uploads correctly too. What the decorator
+    /// still adds: a transport failure (no response) is rethrown instead of
+    /// returned as a status-0 response, and an empty or unreadable 2xx body
+    /// throws <see cref="GeminaException"/> where the generated client would
+    /// return null. The caller's <see cref="ExceptionFactory"/> is applied to
+    /// the transport's response exactly like generated call sites do, so
+    /// HTTP error behaviour is unchanged. Everything else delegates to an
+    /// inner generated <see cref="FileTagApi"/> untouched.
     ///
     /// <see cref="GeminaClient.FileTag"/> returns this decorator by default.
-    /// Constructing a raw <c>new FileTagApi(...)</c> keeps the generated
-    /// (broken-upload) behaviour.
     /// </summary>
     internal sealed class FileTagApiWithTypedUploads : IFileTagApi
     {

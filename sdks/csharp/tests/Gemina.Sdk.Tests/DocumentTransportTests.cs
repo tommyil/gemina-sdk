@@ -44,7 +44,7 @@ namespace Gemina.Sdk.Tests
         public void HandleResponse_500WithFailedResultBody_ThrowsProcessingExceptionCarryingResult()
         {
             var ex = Assert.Throws<GeminaProcessingException>(
-                () => DocumentTransport.HandleResponse(500, FailedResultBody, "GetDocumentProcessingResultByCorrelationId"));
+                () => DocumentTransport.HandleResponse(500, FailedResultBody, null, "GetDocumentProcessingResultByCorrelationId"));
 
             Assert.Equal(ResponseStatus.Failed, ex.Result.Status);
             Assert.Equal(CorrelationId, ex.Result.Meta.CorrelationId.ToString());
@@ -56,7 +56,7 @@ namespace Gemina.Sdk.Tests
         {
             // Same mapping applies to the multipart submit path.
             var ex = Assert.Throws<GeminaProcessingException>(
-                () => DocumentTransport.HandleResponse(500, FailedResultBody, "CreateDocumentProcessingRequest"));
+                () => DocumentTransport.HandleResponse(500, FailedResultBody, null, "CreateDocumentProcessingRequest"));
             Assert.Equal(ResponseStatus.Failed, ex.Result.Status);
         }
 
@@ -64,7 +64,7 @@ namespace Gemina.Sdk.Tests
         public void HandleResponse_500WithNonResultJsonBody_ThrowsOriginalApiException()
         {
             var ex = Assert.Throws<ApiException>(
-                () => DocumentTransport.HandleResponse(500, "{\"detail\":\"boom\"}", "GetDocumentProcessingResultByCorrelationId"));
+                () => DocumentTransport.HandleResponse(500, "{\"detail\":\"boom\"}", null, "GetDocumentProcessingResultByCorrelationId"));
 
             Assert.Equal(500, ex.ErrorCode);
             Assert.Contains("boom", (string)ex.ErrorContent);
@@ -74,7 +74,7 @@ namespace Gemina.Sdk.Tests
         public void HandleResponse_500WithPlainTextBody_ThrowsOriginalApiException()
         {
             var ex = Assert.Throws<ApiException>(
-                () => DocumentTransport.HandleResponse(500, "upstream connect error", "GetDocumentProcessingResultByCorrelationId"));
+                () => DocumentTransport.HandleResponse(500, "upstream connect error", null, "GetDocumentProcessingResultByCorrelationId"));
             Assert.Equal(500, ex.ErrorCode);
         }
 
@@ -83,7 +83,7 @@ namespace Gemina.Sdk.Tests
         {
             // A parseable result body whose status is NOT failed keeps the transport error.
             var ex = Assert.Throws<ApiException>(
-                () => DocumentTransport.HandleResponse(500, InProcessResultBody, "GetDocumentProcessingResultByCorrelationId"));
+                () => DocumentTransport.HandleResponse(500, InProcessResultBody, null, "GetDocumentProcessingResultByCorrelationId"));
             Assert.Equal(500, ex.ErrorCode);
         }
 
@@ -101,7 +101,7 @@ namespace Gemina.Sdk.Tests
                 "\"description\":\"API Key Unauthorized: Missing API Key\"}]}";
 
             var ex = Assert.Throws<ApiException>(
-                () => DocumentTransport.HandleResponse(401, authEnvelope, "GetDocumentProcessingResultByCorrelationId"));
+                () => DocumentTransport.HandleResponse(401, authEnvelope, null, "GetDocumentProcessingResultByCorrelationId"));
             Assert.Equal(401, ex.ErrorCode);
         }
 
@@ -110,7 +110,7 @@ namespace Gemina.Sdk.Tests
         [Fact]
         public void HandleResponse_202WithInProcessBody_ReturnsParsedResult()
         {
-            var result = DocumentTransport.HandleResponse(202, InProcessResultBody, "GetDocumentProcessingResultByCorrelationId");
+            var result = DocumentTransport.HandleResponse(202, InProcessResultBody, null, "GetDocumentProcessingResultByCorrelationId");
 
             Assert.Equal(ResponseStatus.InProcess, result.Status);
             Assert.Equal(CorrelationId, result.Meta.CorrelationId.ToString());
@@ -119,7 +119,7 @@ namespace Gemina.Sdk.Tests
         [Fact]
         public void HandleResponse_200WithNullPurgeReason_ReadsItAsNull()
         {
-            var result = DocumentTransport.HandleResponse(200, SuccessBodyWithNullPurgeReason, "GetDocumentProcessingResultByCorrelationId");
+            var result = DocumentTransport.HandleResponse(200, SuccessBodyWithNullPurgeReason, null, "GetDocumentProcessingResultByCorrelationId");
 
             Assert.Equal(ResponseStatus.Success, result.Status);
             var extraction = Assert.Single(result.Data.Extractions);
@@ -133,7 +133,7 @@ namespace Gemina.Sdk.Tests
         {
             // Defensive contract note: failed-in-200 is handled by the polling
             // loop's terminal handling, so the transport just returns it.
-            var result = DocumentTransport.HandleResponse(200, FailedResultBody, "GetDocumentProcessingResultByCorrelationId");
+            var result = DocumentTransport.HandleResponse(200, FailedResultBody, null, "GetDocumentProcessingResultByCorrelationId");
             Assert.Equal(ResponseStatus.Failed, result.Status);
         }
 
@@ -141,7 +141,7 @@ namespace Gemina.Sdk.Tests
         public void HandleResponse_200WithEmptyBody_ThrowsGeminaException()
         {
             Assert.Throws<GeminaException>(
-                () => DocumentTransport.HandleResponse(200, "", "GetDocumentProcessingResultByCorrelationId"));
+                () => DocumentTransport.HandleResponse(200, "", null, "GetDocumentProcessingResultByCorrelationId"));
         }
 
         // ---- TryParseFailedResult edge cases ----

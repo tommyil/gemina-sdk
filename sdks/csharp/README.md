@@ -481,23 +481,30 @@ foreach (var template in templates.Templates)
 so give the `client.Templates` uploads a `FileStream` whose name ends in the
 file's real extension (`invoice.pdf`, `scan.png`).
 
-**Submit without waiting.** `SubmitDocumentAsync` takes the same arguments as
-`ProcessDocumentAsync`, submits once and returns the accepted result, so you
-can save its `Meta.CorrelationId` first and read the result later. It ignores
-the polling knobs in `ProcessDocumentOptions`.
+**Submit without waiting.** `SubmitDocumentAsync` takes a
+`GeminaDocumentSource` and `ProcessDocumentAsync`'s options, submits once and
+returns the accepted result, so you can save its `Meta.CorrelationId` first
+and read the result later. It ignores the polling knobs in
+`ProcessDocumentOptions`. It has no `Stream` overload: wrap a stream with
+`GeminaDocumentSource.FromStream`.
 
 ```csharp
-var accepted = await client.SubmitDocumentAsync(source, extractionTypes);
+var accepted = await client.SubmitDocumentAsync(GeminaDocumentSource.FromStream(stream), extractionTypes);
 var correlationId = accepted.Meta.CorrelationId.Value; // save it
 
 // Later, from anywhere: Status is InProcess until it finishes.
 var result = await client.GetProcessingResultAsync(correlationId);
 ```
 
-The API's failure envelope throws `GeminaProcessingException` and any other
-HTTP error the generated `ApiException`, as in `ProcessDocumentAsync`. The
-SDK's own exceptions from a submit also carry `HttpStatus` and
-`ResponseBody`, the response exactly as received.
+The API's failure envelope throws `GeminaProcessingException`, and any other
+HTTP error the generated `ApiException`. That differs from
+`ProcessDocumentAsync`, which maps a failed HTTP response only when it has a
+`meta` object: the API's 409 for a guided upload with the wrong types
+(`meta: null`) is a `GeminaProcessingException` here and an `ApiException`
+there. For a non-2xx, the processing exception's `InnerException` is the
+`ApiException`, with the response's headers. The SDK's own exceptions from a
+submit also carry `HttpStatus` and `ResponseBody`, the response exactly as
+received.
 
 **Polling knobs.** The submit-and-poll flow is tunable per call:
 

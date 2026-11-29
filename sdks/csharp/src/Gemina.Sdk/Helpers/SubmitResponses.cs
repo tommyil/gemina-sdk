@@ -34,31 +34,33 @@ namespace Gemina.Sdk
     {
         /// <summary>
         /// The accepted result of <paramref name="response"/>, or the error it
-        /// stands for: the API's failed envelope throws
-        /// <see cref="GeminaProcessingException"/>; any other status outside
-        /// 200–299 throws the generated client's <see cref="ApiException"/>; a
-        /// 2xx body that is not a JSON object, says <c>failed</c>, or can't be
-        /// read as a result throws the malformed-response
+        /// stands for: any status outside 200–299 is an
+        /// <see cref="ApiException"/> as the generated exception factory builds
+        /// it, with the response's headers. The API's failed envelope throws
+        /// <see cref="GeminaProcessingException"/>, whose
+        /// <c>InnerException</c> is that <see cref="ApiException"/> for a
+        /// non-2xx; any other non-2xx throws the <see cref="ApiException"/>
+        /// itself; a 2xx body that is not a JSON object, says <c>failed</c>, or
+        /// can't be read as a result throws the malformed-response
         /// <see cref="GeminaException"/>. Then <see cref="Accept(DocumentProcessingResultOutDTO, SubmitResponse)"/>.
         /// </summary>
         internal static DocumentProcessingResultOutDTO Accept(SubmitResponse response, string operationName)
         {
-            var failure = FailedEnvelopeException(response.StatusCode, response.Content, null);
+            // The generated factory only builds it from 400 up; a 3xx (a 307
+            // without Location) would otherwise read as a result.
+            var httpError = response.StatusCode < 200 || response.StatusCode > 299
+                ? DocumentTransport.HttpError(response.StatusCode, response.Content, response.Headers, operationName)
+                : null;
+
+            var failure = FailedEnvelopeException(response.StatusCode, response.Content, httpError);
             if (failure != null)
             {
                 throw failure;
             }
 
-            if (response.StatusCode < 200 || response.StatusCode > 299)
+            if (httpError != null)
             {
-                // As the generated exception factory builds it, which only does
-                // so from 400 up: a 3xx (a 307 without Location) or a status-0
-                // transport failure would otherwise read as a result.
-                throw new ApiException(
-                    response.StatusCode,
-                    $"Error calling {operationName}: {response.Content}",
-                    response.Content,
-                    response.Headers);
+                throw httpError;
             }
 
             var body = ParseObject(response.Content);
@@ -133,7 +135,7 @@ namespace Gemina.Sdk
         /// </summary>
         /// <param name="statusCode">The response's HTTP status.</param>
         /// <param name="content">The response's body, as received.</param>
-        /// <param name="innerException">The generated <c>ApiException</c> for a non-2xx, or null.</param>
+        /// <param name="innerException">The <c>ApiException</c> for a non-2xx, or null.</param>
         internal static GeminaException FailedEnvelopeException(
             int statusCode, string content, Exception innerException)
         {

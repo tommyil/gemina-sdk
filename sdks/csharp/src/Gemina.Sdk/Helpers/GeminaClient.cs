@@ -118,6 +118,9 @@ namespace Gemina.Sdk
         private IWebhooksApi _webhooks;
         private IDocumentTransport _documentTransport;
 
+        /// <summary>The generated operation the URL submit calls, named in its errors.</summary>
+        private const string SubmitWebOperation = "CreateWebDocumentProcessingRequest";
+
         private static readonly Random SharedRandom = new Random();
 
         /// <summary>
@@ -222,8 +225,9 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// FileTag document tagging. Returns a decorator whose upload calls
-        /// use the helper transport, which resolves each part's content type
-        /// for the content-type-driven FileTag endpoint (see
+        /// use the helper transport, which rethrows a transport failure
+        /// instead of returning a status-0 response and fails on an empty or
+        /// unreadable 2xx body instead of returning null (see
         /// <see cref="FileTagApiWithTypedUploads"/>).
         /// The internal setter accepts any <see cref="IFileTagApi"/> unwrapped,
         /// for tests.
@@ -393,8 +397,9 @@ namespace Gemina.Sdk
         /// <item>The API's failed envelope (<c>status: "failed"</c> with an
         /// <c>errors</c> list of objects), whatever the HTTP status, throws
         /// <see cref="GeminaProcessingException"/> carrying the result; for a
-        /// non-2xx its <c>InnerException</c> is the generated
-        /// <c>ApiException</c>.</item>
+        /// non-2xx, on either route, its <c>InnerException</c> is the
+        /// <c>ApiException</c> the generated client builds for that response,
+        /// with its status and headers.</item>
         /// <item>Any other status outside 200–299 throws the generated client's
         /// <c>ApiException</c>, a 3xx included.</item>
         /// <item>A 2xx body that is not a JSON object, says <c>failed</c>
@@ -427,7 +432,7 @@ namespace Gemina.Sdk
                     await Transport
                         .SendMultipartAsync(stream, fileName, externalId, extractionTypes, options, cancellationToken)
                         .ConfigureAwait(false),
-                    DocumentTransport.SubmitOperation)).ConfigureAwait(false);
+                    DocumentTransport.SubmitMultipartOperation)).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -708,8 +713,8 @@ namespace Gemina.Sdk
 
             if (webResult == null)
             {
-                // The generated client swallows deserialization errors and
-                // returns null instead of throwing (see DocumentTransport).
+                // RestSharp leaves the response's data null when it can't
+                // deserialize the body, and the generated client returns it.
                 throw new GeminaException(
                     "The generated client could not deserialize the web submit response.");
             }
@@ -748,7 +753,7 @@ namespace Gemina.Sdk
             {
                 // No response arrived: the generated client reports a transport
                 // failure as status 0 instead of throwing.
-                throw new ApiException(0, "Error calling CreateWebDocumentProcessingRequest: " + response.ErrorText);
+                throw new ApiException(0, $"Error calling {SubmitWebOperation}: {response.ErrorText}");
             }
 
             if (response.RawContent == null)
@@ -758,7 +763,7 @@ namespace Gemina.Sdk
 
             return SubmitResponses.Accept(
                 new SubmitResponse((int)response.StatusCode, response.RawContent, response.Headers),
-                "CreateWebDocumentProcessingRequest");
+                SubmitWebOperation);
         }
 
         private static bool IsTerminal(ResponseStatus status)

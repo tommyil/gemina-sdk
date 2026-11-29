@@ -11,14 +11,20 @@ namespace Gemina.Sdk.Tests
     /// </summary>
     internal static class JsonResponseServer
     {
-        /// <summary>Runs <paramref name="call"/> against the server's base URL (no trailing slash).</summary>
-        internal static async Task<T> ServeAsync<T>(string body, Func<string, Task<T>> call)
+        /// <summary>A loopback port that was free a moment ago, for an <see cref="HttpListener"/> prefix.</summary>
+        internal static int GetFreePort()
         {
             var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             var port = ((IPEndPoint)listener.LocalEndpoint).Port;
             listener.Stop();
-            var prefix = $"http://127.0.0.1:{port}/";
+            return port;
+        }
+
+        /// <summary>Runs <paramref name="call"/> against the server's base URL (no trailing slash).</summary>
+        internal static async Task<T> ServeAsync<T>(string body, Func<string, Task<T>> call)
+        {
+            var prefix = $"http://127.0.0.1:{GetFreePort()}/";
             using (var http = new HttpListener())
             {
                 http.Prefixes.Add(prefix);

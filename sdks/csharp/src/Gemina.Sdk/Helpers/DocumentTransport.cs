@@ -81,7 +81,7 @@ namespace Gemina.Sdk
         private const string AddExtractionsPathTemplate = "/api/v1/documents/{0}/extractions";
 
         /// <summary>The generated operation the multipart submit stands in for, named in its errors.</summary>
-        internal const string SubmitOperation = "CreateDocumentProcessingRequest";
+        internal const string SubmitMultipartOperation = "CreateDocumentProcessingRequest";
 
         // Mirrors the generated ApiClient's serializer settings, with the
         // unknown-enum contract resolver. Internal so that FileTagTransport
@@ -111,7 +111,7 @@ namespace Gemina.Sdk
             CancellationToken cancellationToken)
         {
             var request = NewMultipartRequest(file, fileName, externalId, extractionTypes, options);
-            return ExecuteAsync(request, SubmitOperation, cancellationToken);
+            return ExecuteAsync(request, SubmitMultipartOperation, cancellationToken);
         }
 
         /// <inheritdoc />
@@ -217,21 +217,12 @@ namespace Gemina.Sdk
             var statusCode = (int)response.StatusCode;
             if (statusCode >= 400)
             {
-                // Preserve response headers (e.g. Retry-After on 429,
-                // correlation/tracing headers) the same way the generated
-                // exception factory does.
-                var headers = ResponseHeaders(response);
-
                 // The add-on POST dispatches async work; it never returns a
                 // terminal `failed` processing result. Every 4xx/5xx here is
                 // an endpoint rejection (404/409/410/422/402/429) — surface
                 // it as a plain ApiException, never a GeminaProcessingException
                 // (the generic error envelope also carries status="failed").
-                throw new ApiException(
-                    statusCode,
-                    $"Error calling AddDocumentExtractions: {response.Content}",
-                    response.Content,
-                    headers);
+                throw HttpError(statusCode, response.Content, ResponseHeaders(response), "AddDocumentExtractions");
             }
 
             if (string.IsNullOrEmpty(response.Content))
@@ -291,7 +282,7 @@ namespace Gemina.Sdk
             RestRequest request, string operationName, CancellationToken cancellationToken)
         {
             var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
-            return HandleResponse((int)response.StatusCode, response.Content, operationName);
+            return HandleResponse((int)response.StatusCode, response.Content, ResponseHeaders(response), operationName);
         }
 
         /// <summary>
@@ -329,9 +320,11 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// A response's headers and content headers, collected the way the
-        /// generated exception factory collects them.
+        /// generated <c>ApiClient</c> collects them for its responses and
+        /// exceptions. Internal so that <see cref="FileTagTransport"/> collects
+        /// them the same way.
         /// </summary>
-        private static Multimap<string, string> ResponseHeaders(RestResponse response)
+        internal static Multimap<string, string> ResponseHeaders(RestResponse response)
         {
             var headers = new Multimap<string, string>();
             if (response.Headers != null)
@@ -354,15 +347,29 @@ namespace Gemina.Sdk
         }
 
         /// <summary>
+        /// The <see cref="ApiException"/> for an HTTP error response, as the
+        /// generated exception factory builds it (<c>Configuration.DefaultExceptionFactory</c>):
+        /// its status, the message <c>Error calling {operation}: {body}</c>,
+        /// the body and the headers.
+        /// </summary>
+        internal static ApiException HttpError(
+            int statusCode, string content, Multimap<string, string> headers, string operationName)
+        {
+            return new ApiException(statusCode, $"Error calling {operationName}: {content}", content, headers);
+        }
+
+        /// <summary>
         /// Maps an HTTP response to a result or an exception. Terminal
         /// <c>failed</c> results usually arrive as HTTP 500 whose body IS the
         /// result model (contract §2.4a): error responses whose body parses to
         /// a <c>failed</c> result throw <see cref="GeminaProcessingException"/>
         /// carrying it; any other error body keeps the plain
-        /// <see cref="ApiException"/>. Internal + static so unit tests can
-        /// exercise it offline with crafted bodies.
+        /// <see cref="ApiException"/>, with the response's
+        /// <paramref name="headers"/> (<c>Retry-After</c>, say). Internal +
+        /// static so unit tests can exercise it offline with crafted bodies.
         /// </summary>
-        internal static DocumentProcessingResultOutDTO HandleResponse(int statusCode, string content, string operationName)
+        internal static DocumentProcessingResultOutDTO HandleResponse(
+            int statusCode, string content, Multimap<string, string> headers, string operationName)
         {
             if (statusCode >= 400)
             {
@@ -372,10 +379,7 @@ namespace Gemina.Sdk
                     throw new GeminaProcessingException(failedResult);
                 }
 
-                throw new ApiException(
-                    statusCode,
-                    $"Error calling {operationName}: {content}",
-                    content);
+                throw HttpError(statusCode, content, headers, operationName);
             }
 
             if (string.IsNullOrEmpty(content))

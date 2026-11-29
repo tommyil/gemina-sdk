@@ -212,7 +212,7 @@ namespace Gemina.Sdk
                 return HandleResponse(
                     (int)response.StatusCode,
                     response.Content,
-                    CollectHeaders(response),
+                    DocumentTransport.ResponseHeaders(response),
                     operationName);
             }
         }
@@ -253,29 +253,6 @@ namespace Gemina.Sdk
 
             return new ApiResponse<FileTagResultOutDTO>(
                 (HttpStatusCode)statusCode, headers ?? new Multimap<string, string>(), result, content);
-        }
-
-        private static Multimap<string, string> CollectHeaders(RestResponse response)
-        {
-            // Same header surfacing as the generated ApiClient.ToApiResponse.
-            var headers = new Multimap<string, string>();
-            if (response.Headers != null)
-            {
-                foreach (var responseHeader in response.Headers)
-                {
-                    headers.Add(responseHeader.Name, ClientUtils.ParameterToString(responseHeader.Value));
-                }
-            }
-
-            if (response.ContentHeaders != null)
-            {
-                foreach (var responseHeader in response.ContentHeaders)
-                {
-                    headers.Add(responseHeader.Name, ClientUtils.ParameterToString(responseHeader.Value));
-                }
-            }
-
-            return headers;
         }
     }
 }

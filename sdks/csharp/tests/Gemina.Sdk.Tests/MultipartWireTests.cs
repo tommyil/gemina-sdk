@@ -108,6 +108,7 @@ namespace Gemina.Sdk.Tests
             public byte[] FileBytes;
             /// <summary>Every multipart part, in wire order (multipart captures only).</summary>
             public List<MultipartPart> Parts;
+            public string Method;
             public string Path;
             public string ExternalId;
             /// <summary>The request body exactly as sent.</summary>
@@ -206,7 +207,7 @@ namespace Gemina.Sdk.Tests
         /// </summary>
         private static async Task<List<Captured>> CaptureRequestsAsync(Func<string, Task> call, params Reply[] replies)
         {
-            var port = GetFreePort();
+            var port = JsonResponseServer.GetFreePort();
             var prefix = $"http://127.0.0.1:{port}/";
             using (var listener = new HttpListener())
             {
@@ -221,6 +222,7 @@ namespace Gemina.Sdk.Tests
                         var ctx = await listener.GetContextAsync().ConfigureAwait(false);
                         var captured = new Captured
                         {
+                            Method = ctx.Request.HttpMethod,
                             Path = ctx.Request.Url.AbsolutePath,
                             ExternalId = ctx.Request.QueryString["external_id"],
                             RequestHeaders = ctx.Request.Headers,
@@ -394,19 +396,31 @@ namespace Gemina.Sdk.Tests
         private static string SingleValue(IEnumerable<MultipartPart> parts, string name)
             => Assert.Single(parts, p => p.Name == name).Value;
 
-        private static int GetFreePort()
-        {
-            var l = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-            l.Start();
-            var port = ((IPEndPoint)l.LocalEndpoint).Port;
-            l.Stop();
-            return port;
-        }
-
         private static readonly List<UploadExtractionTypeEnum> Types =
             new List<UploadExtractionTypeEnum> { UploadExtractionTypeEnum.InvoiceHeaders };
 
         // ---- Documents path (DocumentTransport) ----
+
+        [Fact]
+        public async Task Documents_ProcessDocument429KeepsTheResponseHeadersOnTheApiException()
+        {
+            // Regression: the helper transport built its ApiException without
+            // the response headers, so a caller couldn't read Retry-After.
+            const string body = "{\"status\":\"failed\",\"data\":null,\"meta\":null,\"errors\":[{\"error_code\":\"QUOTA_EXCEEDED\"}]}";
+            ApiException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl =>
+                {
+                    error = await Assert.ThrowsAsync<ApiException>(
+                        () => new GeminaClient("probe-key", baseUrl).ProcessDocumentAsync(new MemoryStream(PngBytes), Types))
+                        .ConfigureAwait(false);
+                },
+                new Reply(429, body, new Dictionary<string, string> { ["Retry-After"] = "30" })).ConfigureAwait(false);
+
+            Assert.Equal(429, error.ErrorCode);
+            Assert.Equal(body, error.ErrorContent);
+            Assert.Contains("30", error.Headers["Retry-After"]);
+        }
 
         [Fact]
         public async Task Documents_HeicStream_NoFileName_SendsImageHeicAndDocumentHeic()

@@ -172,7 +172,7 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(JTokenType.String, wireMeta["purgeAt"].Type);
             Assert.Equal("2026-08-03T17:20:13.180624", (string)wireMeta["purgeAt"]);
             // The typed side: what the polling path's reader gives for the same JSON.
-            var polled = DocumentTransport.HandleResponse(200, webhook.Raw["data"]["result"].ToString(Formatting.None), "test");
+            var polled = DocumentTransport.HandleResponse(200, webhook.Raw["data"]["result"].ToString(Formatting.None), null, "test");
             var meta = data.Result.Data.Extractions[0].Meta;
             Assert.Null(meta.PurgeReason);
             Assert.Null(polled.Data.Extractions[0].Meta.PurgeReason);
@@ -193,7 +193,7 @@ namespace Gemina.Sdk.Tests
             var webhook = GeminaWebhooks.Unwrap(bytes, Signed(v, bytes), v.Secret, new WebhookOptions { Now = () => v.Now });
 
             var typed = ((ExtractionCompletedEventData)webhook.Data).Result.Data.Extractions[0].Values["issued"];
-            var polled = DocumentTransport.HandleResponse(200, webhook.Raw["data"]["result"].ToString(Formatting.None), "test")
+            var polled = DocumentTransport.HandleResponse(200, webhook.Raw["data"]["result"].ToString(Formatting.None), null, "test")
                 .Data.Extractions[0].Values["issued"];
             Assert.IsType<DateTime>(polled);
             Assert.Equal(polled.GetType(), typed.GetType());
@@ -211,7 +211,7 @@ namespace Gemina.Sdk.Tests
             var raw = webhook.Raw["data"]["result"];               // the value that was sent stays in Raw
             Assert.Equal("queued", (string)raw["status"]);
             Assert.Equal("nova", (string)raw["data"]["extractions"][0]["meta"]["modelType"]);
-            var polled = DocumentTransport.HandleResponse(200, raw.ToString(Formatting.None), "test");
+            var polled = DocumentTransport.HandleResponse(200, raw.ToString(Formatting.None), null, "test");
             Assert.Equal(polled.Status, result.Status);
             Assert.Equal(polled.Data.Extractions[0].Meta.ModelType, result.Data.Extractions[0].Meta.ModelType);
         }
@@ -230,7 +230,7 @@ namespace Gemina.Sdk.Tests
                 GeminaWebhooks.Unwrap(bytes, Signed(v, bytes), v.Secret, new WebhookOptions { Now = () => v.Now })));
             // The polling reader refuses it too.
             Assert.ThrowsAny<JsonException>(() =>
-                DocumentTransport.HandleResponse(200, body["data"]["result"].ToString(Formatting.None), "test"));
+                DocumentTransport.HandleResponse(200, body["data"]["result"].ToString(Formatting.None), null, "test"));
         }
 
         [Fact]

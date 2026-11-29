@@ -100,7 +100,7 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(ResponseStatus.InProcess, result.Status);
             Assert.Equal(AcceptedCorrelationId, result.Meta.CorrelationId);
             var request = Assert.Single(requests);
-            Assert.Equal("/api/v1/documents/requests", request.Path);
+            Assert.Equal(("POST", "/api/v1/documents/requests"), (request.Method, request.Path));
         }
 
         [Fact]
@@ -146,7 +146,7 @@ namespace Gemina.Sdk.Tests
 
             Assert.Equal(AcceptedCorrelationId, Assert.IsType<DocumentProcessingResultOutDTO>(outcome).Meta.CorrelationId);
             var request = Assert.Single(requests);
-            Assert.Equal("/api/v1/documents/requests/web", request.Path);
+            Assert.Equal(("POST", "/api/v1/documents/requests/web"), (request.Method, request.Path));
             Assert.Equal(SubmitAttemptId, (string)JObject.Parse(request.Body)["externalId"]);
         }
 
@@ -225,7 +225,8 @@ namespace Gemina.Sdk.Tests
             // Regression: C# needed a non-null meta to map a failed body, so the
             // API's 409 envelope (a guided upload with the wrong types) stayed an ApiException.
             var body = FailedEnvelope("CONFLICT_ERROR", "extraction types do not match the guide", null);
-            var error = Assert.IsType<GeminaProcessingException>((await SubmitAgainstAsync(new Reply(409, body), url)).Outcome);
+            var reply = new Reply(409, body, new Dictionary<string, string> { ["X-Wire-Probe"] = "wire-409" });
+            var error = Assert.IsType<GeminaProcessingException>((await SubmitAgainstAsync(reply, url)).Outcome);
 
             Assert.Equal(409, error.HttpStatus);
             Assert.Equal(body, error.ResponseBody);
@@ -235,10 +236,13 @@ namespace Gemina.Sdk.Tests
             var entry = Assert.Single(error.Result.Errors);
             Assert.Equal("CONFLICT_ERROR", entry["error_code"]);
             Assert.Equal("extraction types do not match the guide", entry["description"]);
-            if (url)
-            {
-                Assert.Equal(409, Assert.IsType<ApiException>(error.InnerException).ErrorCode);
-            }
+
+            // The HTTP error, as the generated client builds it, on both routes.
+            var native = Assert.IsType<ApiException>(error.InnerException);
+            Assert.Equal(409, native.ErrorCode);
+            Assert.Equal(body, native.ErrorContent);
+            Assert.True(native.Headers.ContainsKey("X-Wire-Probe"), "headers present: " + string.Join(", ", native.Headers.Keys));
+            Assert.Contains("wire-409", native.Headers["X-Wire-Probe"]);
         }
 
         [Fact]
