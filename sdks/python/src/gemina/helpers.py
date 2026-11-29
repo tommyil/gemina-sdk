@@ -9,20 +9,21 @@ return the typed terminal result).
 from __future__ import annotations
 
 import asyncio
+import copy
 import mimetypes
 import os
 import random
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import UUID
 
 import httpx
 
 from gemina._version import __version__
 from gemina.errors import GeminaError, GeminaProcessingError, GeminaTimeoutError
-from gemina.generated.api_client import ApiClient
+from gemina.generated.api_client import ApiClient, RequestSerialized
 from gemina.generated.configuration import Configuration
 from gemina.generated.exceptions import ApiException
 from gemina.generated.models.add_extractions_in_dto import AddExtractionsInDTO
@@ -79,6 +80,68 @@ class UrlSource:
     """
 
     url: str
+
+
+class _ListFormApiClient:
+    """The shared ``ApiClient``, seen by the helper's file submit, with one
+    change: list form fields go out as one multipart part per item.
+
+    The generated ``create_document_processing_request`` marks
+    ``extraction_types`` ``csv``, so ``param_serialize`` joins two types
+    into one ``a,b`` part, which the API's ``List[...] = Form(...)`` field
+    rejects with a 422. Marking it ``multi`` instead would not help: the REST
+    layer builds the form fields into a dict (``rest.py``), which keeps only
+    the last of the repeated keys. So rather than sending the request itself
+    (a second copy of the REST layer), ``param_serialize`` here drops the
+    collection format of list-valued fields. The generated serializer then
+    converts the list's enums to wire strings and leaves it a list, the REST
+    layer hands HTTPX ``data={"extraction_types": [...]}`` beside
+    ``files=[file tuple]``, and HTTPX writes one part per item and the
+    ``Content-Type`` with its boundary. Booleans become ``true``/``false``
+    here too, since the REST layer would send ``True``/``False``.
+
+    Everything else stays the generated path: ``@validate_call``, the file
+    conversion, headers, user agent, auth and URL from ``param_serialize``,
+    the REST layer's timeout and pooled ``AsyncClient`` (reached through this
+    view, never replaced), the response map and the exception types. The
+    view holds no state of its own; each submit wraps the client that
+    ``client.documents`` uses at that moment.
+
+    Only the helper uses this view. Direct ``client.documents`` multipart
+    calls keep the generated encoding until the generator itself is fixed.
+    """
+
+    def __init__(self, api_client: ApiClient) -> None:
+        self._api_client = api_client
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._api_client, name)
+
+    def param_serialize(
+        self,
+        *,
+        post_params: List[Tuple[str, Any]],
+        collection_formats: Dict[str, str],
+        **kwargs: Any,
+    ) -> RequestSerialized:
+        list_fields = {name for name, value in post_params if isinstance(value, list)}
+        return self._api_client.param_serialize(
+            post_params=[(name, _form_text(value)) for name, value in post_params],
+            collection_formats={
+                name: collection_format
+                for name, collection_format in collection_formats.items()
+                if name not in list_fields
+            },
+            **kwargs,
+        )
+
+
+def _form_text(value: Any) -> Any:
+    """A boolean form value as the API's ``true``/``false``; anything else
+    unchanged, for the generated serializer to convert."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value
 
 
 class GeminaChatConversation:
@@ -304,6 +367,23 @@ class GeminaClient:
             self._webhooks = WebhooksApi(self.api_client)
         return self._webhooks
 
+    def _file_submit_api(self) -> Any:
+        """``client.documents`` as configured, but sending through
+        ``_ListFormApiClient``; used only for ``process_document``'s file
+        submit.
+
+        A shallow copy per call keeps whatever the caller configured: a
+        replaced ``api_client`` (so the submit uses the same host, auth and
+        pool as the polls), a ``DocumentApi`` subclass, or an instance-level
+        override of ``create_document_processing_request``, such as a test
+        mock. Only the copy's ``api_client`` changes; the generated
+        ``DocumentApi`` holds nothing else, and ``client.documents`` itself
+        is never modified.
+        """
+        documents = copy.copy(self.documents)
+        documents.api_client = _ListFormApiClient(self.documents.api_client)
+        return documents
+
     # -- stateful chat convenience -------------------------------------------
 
     def conversation(
@@ -406,7 +486,7 @@ class GeminaClient:
                     dto
                 )
             else:
-                result = await self.documents.create_document_processing_request(
+                result = await self._file_submit_api().create_document_processing_request(
                     external_id=external_id,
                     extraction_types=extraction_types,
                     file=_coerce_file_source(source),

@@ -169,6 +169,14 @@ cover at minimum:
    with jitter within [0.8, 1.2] of the nominal value (inject a seeded/fake
    RNG or assert bounds).
 5. **URL source** routes to the `/requests/web` endpoint.
+6. **Two extraction types in a file submit** send one bare `extraction_types`
+   multipart part per value, in order. Assert each part's value on the
+   captured bytes, not a count or a substring.
+7. **Scalar options are plain text**: `model_type` and `template_id` hold their
+   wire string (`velox`, not `"velox"`), booleans are `true` / `false`
+   (including an explicit `false`), and options left out are not sent.
+8. **A URL submit's serialized JSON body carries `externalId`**, never
+   `external_id`, whether the caller passed the id or the helper generated it.
 
 ## 5. Versioning
 

@@ -1,6 +1,7 @@
 {
   "typescript": {
     "cwd": "sdks/typescript",
+    "scenarios": ["add-on", "two-types", "url-upload"],
     "steps": [
       {
         "cmd": ["sh", "-c", "npm install --no-audit --no-fund && npm run build && node smoke/smoke.mjs"],
@@ -10,6 +11,7 @@
   },
   "python": {
     "cwd": "sdks/python",
+    "scenarios": ["add-on", "two-types", "url-upload"],
     "steps": [
       {
         "cmd": ["sh", "-c", "pip install --user -q . && python smoke/smoke.py"],
@@ -19,6 +21,7 @@
   },
   "csharp": {
     "cwd": "sdks/csharp",
+    "scenarios": ["two-types", "url-upload"],
     "steps": [
       {
         "cmd": ["sh", "-c", "dotnet run --project smoke"],
@@ -28,6 +31,7 @@
   },
   "java": {
     "cwd": "sdks/java",
+    "scenarios": ["two-types", "url-upload", "model-type"],
     "steps": [
       {
         "cmd": ["mvn", "-B", "-Dmaven.repo.local=/work/.build/m2", "-Psmoke", "-DskipTests", "test-compile", "exec:java"],
@@ -37,6 +41,7 @@
   },
   "php": {
     "cwd": "sdks/php",
+    "scenarios": ["two-types", "url-upload"],
     "steps": [
       {
         "cmd": ["sh", "-c", "composer install --no-interaction --quiet && php smoke/smoke.php"],

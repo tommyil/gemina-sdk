@@ -9,8 +9,37 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## Unreleased
+## v0.17.2 — 2026-11-29
 
+File uploads with more than one extraction type, Java upload options, and URL
+uploads. No new API surface.
+
+- TypeScript and Python: a file upload through `processDocument` /
+  `process_document` with two or more extraction types no longer fails with a
+  422. Each type is now sent as its own multipart part;
+  before, the types were joined into one comma-separated value. Python also
+  sends booleans as `true` / `false`. Direct calls to the generated upload
+  methods still join the types.
+- Java: file uploads with a model type or a template id were rejected with a
+  422, because both were sent JSON-quoted (`"velox"`). Every form value is now
+  a plain-text part, booleans included. `processDocument` and
+  `documents().createDocumentProcessingRequest*` now send a correct form
+  through a plain generated `ApiClient` given to `GeminaClient(ApiClient)` or
+  `documents().setApiClient(...)`, and keep that client's base URL,
+  `setCustomBaseUrl`, API key, default headers, cookies, request tags, file
+  part and OkHttp interceptors. A `buildCall` override on such a client is
+  not kept (extend `GeminaApiClient` for that), and a client with its own
+  non-multipart form writer is sent as it builds it. The other document file
+  routes still need a `GeminaApiClient` when called directly.
+- URL uploads, every language: the API rejected them with "external_id is
+  required", because it read only `external_id` while every SDK sends
+  `externalId`. Fixed on the server, with no SDK change (gemina-api-v2
+  22152594, merged in a83f756d, in production since 2026-11-29). The API's
+  reported version stays 1.12.0.
+- READMEs: the quickstarts request two types and pick each result by
+  `meta.extractionType`, since results come back in no fixed order. They
+  handle missing values, and the URL examples use a real public sample
+  invoice.
 - TypeScript: `unwrapWebhook`'s `body` parameter is typed
   `string | ArrayBufferLike | ArrayBufferView`, so a `SharedArrayBuffer`
   (which the helper has always read) also type-checks with the ES2024

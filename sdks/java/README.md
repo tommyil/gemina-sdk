@@ -12,7 +12,7 @@ Requires Java 8 or later.
 <dependency>
     <groupId>co.gemina</groupId>
     <artifactId>gemina-sdk</artifactId>
-    <version>0.17.1</version>
+    <version>0.17.2</version>
 </dependency>
 ```
 
@@ -38,12 +38,14 @@ result — one call, no manual polling.
 
 ```java
 import java.io.File;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.Map;
 
 import co.gemina.sdk.GeminaClient;
 import co.gemina.sdk.GeminaDocumentSource;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
+import co.gemina.sdk.generated.model.ExtractionProcessingResultOutDTO;
+import co.gemina.sdk.generated.model.ExtractionTypeModel;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 
 public class Quickstart {
@@ -52,31 +54,59 @@ public class Quickstart {
 
         DocumentProcessingResultOutDTO result = client.processDocument(
                 GeminaDocumentSource.fromFile(new File("invoice.pdf")),
-                Collections.singletonList(UploadExtractionTypeEnum.INVOICE_HEADERS));
+                Arrays.asList(UploadExtractionTypeEnum.INVOICE_HEADERS,
+                        UploadExtractionTypeEnum.INVOICE_LINE_ITEMS));
 
-        System.out.println("status: " + result.getStatus());
-
-        // Each value field is a map: {"value": ..., "confidence": ..., "coordinates": ...}
-        Map<String, Object> values = result.getData().getExtractions().get(0).getValues();
-        System.out.println("vendor: " + field(values, "vendorName"));
-        System.out.println("total:  " + field(values, "totalAmount"));
-        System.out.println("date:   " + field(values, "invoiceDate"));
+        printInvoice(result);
     }
 
+    static void printInvoice(DocumentProcessingResultOutDTO result) {
+        System.out.println("status: " + result.getStatus());
+
+        Map<String, Object> header = values(result, ExtractionTypeModel.INVOICE_HEADERS);
+        if (header == null) {
+            System.out.println("no invoice header in this result");
+            return;
+        }
+        System.out.println("vendor: " + field(header, "vendorName"));
+        System.out.println("total:  " + field(header, "totalAmount") + " " + field(header, "currency"));
+        System.out.println("date:   " + field(header, "invoiceDate"));
+    }
+
+    // Extractions don't come back in request order: pick one by its type.
+    // A partial result can carry an extraction whose values are null.
+    static Map<String, Object> values(DocumentProcessingResultOutDTO result, ExtractionTypeModel type) {
+        if (result.getData() == null || result.getData().getExtractions() == null) {
+            return null;
+        }
+        for (ExtractionProcessingResultOutDTO extraction : result.getData().getExtractions()) {
+            if (extraction.getMeta() != null && extraction.getMeta().getExtractionType() == type) {
+                return extraction.getValues();
+            }
+        }
+        return null;
+    }
+
+    // Each field is a map: {"value": ..., "confidence": ..., "coordinates": ...}.
+    // A field, or its value, can be null.
     @SuppressWarnings("unchecked")
     static Object field(Map<String, Object> values, String name) {
         Map<String, Object> f = (Map<String, Object>) values.get(name);
-        return f == null ? null : f.get("value");
+        Object value = f == null ? null : f.get("value");
+        return value == null ? "-" : value;
     }
 }
 ```
 
-Processing a document at a URL works the same way — Gemina fetches it for you:
+Processing a document at a URL works the same way — Gemina fetches it for
+you. Swap the source in `main`:
 
 ```java
 DocumentProcessingResultOutDTO result = client.processDocument(
-        GeminaDocumentSource.fromUrl("https://example.com/invoice.pdf"),
-        Collections.singletonList(UploadExtractionTypeEnum.INVOICE_HEADERS));
+        GeminaDocumentSource.fromUrl(
+                "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png"),
+        Arrays.asList(UploadExtractionTypeEnum.INVOICE_HEADERS,
+                UploadExtractionTypeEnum.INVOICE_LINE_ITEMS));
 ```
 
 There is also a non-blocking variant, `processDocumentAsync(...)`, which
@@ -93,7 +123,10 @@ same submit-and-poll flow on `ForkJoinPool.commonPool()`).
 - `getData().getExtractions()` — one `ExtractionProcessingResultOutDTO` per
   requested extraction type: `getMeta().getExtractionType()` identifies it,
   `getValues()` holds the extracted fields, each shaped
-  `{"value": ..., "confidence": ..., "coordinates": ...}`.
+  `{"value": ..., "confidence": ..., "coordinates": ...}`. They are not in
+  request order, so select by type rather than by index. In a `PARTIAL`
+  result a failed extraction's `getValues()` is `null`, and any field or its
+  `value` can be `null`.
 - `getMeta()` — `getDocumentId()`, `getCorrelationId()`, filename, page count,
   storage region, and more.
 
@@ -166,10 +199,10 @@ Aggregate across documents — sums, averages, counts, grouped how you like:
 ```java
 RetrievalAggregateOutDTO totals = client.retrieval().retrievalAggregate(
         new RetrievalAggregateInDTO()
-                .metrics(Collections.singletonList(new AggregateMetricDTO()
+                .metrics(Arrays.asList(new AggregateMetricDTO()
                         .op(AggregateMetricDTO.OpEnum.SUM)
                         .field(AggregateMetricDTO.FieldEnum.TOTAL_AMOUNT)))
-                .groupBy(Collections.singletonList(RetrievalAggregateInDTO.GroupByEnum.VENDOR_NAME)));
+                .groupBy(Arrays.asList(RetrievalAggregateInDTO.GroupByEnum.VENDOR_NAME)));
 
 for (AggregateRowDTO row : totals.getRows()) {
     System.out.println(row.getGroup() + " -> " + row.getValues());

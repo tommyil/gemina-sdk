@@ -1,101 +1,110 @@
 package co.gemina.sdk;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.InetSocketAddress;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-
-import com.sun.net.httpserver.HttpServer;
 
 import co.gemina.sdk.generated.ApiException;
 
 /**
  * Wire-level proof that the documented facade path — {@code new
  * GeminaClient(apiKey, baseUrl)} then {@code client.fileTag().tagDocument()}
- * — actually routes through {@link GeminaApiClient} and puts
- * {@code image/heic} on the multipart file part. The unit test on
- * {@code buildRequestBodyMultipart} alone can't prove the facade wires the
- * custom client; this captures a real request with the JDK's built-in
- * {@link HttpServer} (no new dependency).
+ * or {@code client.templates().generateTemplate()} — routes through
+ * {@link GeminaApiClient} and labels HEIC/HEIF/AVIF file parts with their
+ * image type. The unit test on {@code buildRequestBodyMultipart} alone can't
+ * prove the facade wires the custom client.
  */
 class GeminaFileTagContentTypeWireTest {
+
+    /** Minimal ISO-BMFF prefix: size + 'ftyp' + major brand 'heic'. */
+    private static final byte[] HEIC_BYTES = {
+            0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'
+    };
 
     @TempDir
     Path tempDir;
 
+    private File image(String name) throws IOException {
+        File file = tempDir.resolve(name).toFile();
+        Files.write(file.toPath(), HEIC_BYTES);
+        return file;
+    }
+
+    /** Every request is answered 415: only the captured request matters. */
+    private static CaptureServer unsupportedMediaType() throws IOException {
+        return CaptureServer.start(request -> new CaptureServer.Response(415, "{\"detail\":\"unsupported\"}"));
+    }
+
+    /** The request's only part is the file, with this name and media type. */
+    private static void assertSingleFilePart(CaptureServer.Request request, File file, String mediaType) {
+        MultipartForm form = MultipartForm.parse(request);
+        assertEquals(1, form.parts().size(), "the upload sends only the file");
+        MultipartForm.Part part = form.single("file");
+        assertEquals(file.getName(), part.filename);
+        assertEquals(mediaType, part.mediaType(), "media type of " + file.getName());
+        assertArrayEquals(HEIC_BYTES, part.body);
+    }
+
     @Test
-    void facadeSendsImageHeicOnTheWireForHeicFile() throws Exception {
-        final AtomicReference<byte[]> capturedBody = new AtomicReference<byte[]>();
-        final AtomicReference<String> query = new AtomicReference<>();
-
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
-            capturedBody.set(readAll(exchange.getRequestBody()));
-            query.set(exchange.getRequestURI().getRawQuery());
-            // Any error answer will do — only the captured request matters.
-            byte[] response = "{\"detail\":\"unsupported\"}".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "application/json");
-            exchange.sendResponseHeaders(415, response.length);
-            exchange.getResponseBody().write(response);
-            exchange.close();
-        });
-        server.start();
-        try {
-            File heic = tempDir.resolve("photo.heic").toFile();
-            Files.write(heic.toPath(), new byte[] {
-                    0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'
-            });
-
-            GeminaClient client = new GeminaClient(
-                    "test-api-key", "http://127.0.0.1:" + server.getAddress().getPort());
-            try {
-                client.fileTag().tagDocument(heic);
-            } catch (ApiException expected) {
-                // The fake server always answers 415; the request was still sent.
+    void guard_facadeFileTagSendsTheImageTypeForHeicHeifAndAvif() throws Exception {
+        String[][] cases = {
+                {"photo.heic", "image/heic"},
+                {"photo.heif", "image/heif"},
+                {"photo.avif", "image/avif"},
+        };
+        try (CaptureServer server = unsupportedMediaType()) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            for (String[] c : cases) {
+                File file = image(c[0]);
+                assertThrows(ApiException.class, () -> client.fileTag().tagDocument(file));
             }
 
-            assertNull(query.get());
-            try {
-                client.fileTag().tagDocument(heic, "tutorial & scope");
-            } catch (ApiException expected) {
-                // The fixture answers 415 so both real requests can be inspected.
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(cases.length, requests.size());
+            for (int i = 0; i < cases.length; i++) {
+                CaptureServer.Request request = requests.get(i);
+                assertEquals("POST /api/v1/filetag", request.method + " " + request.path);
+                assertNull(request.query, "no external_id was passed");
+                assertSingleFilePart(request, tempDir.resolve(cases[i][0]).toFile(), cases[i][1]);
             }
-            assertEquals("external_id=tutorial%20%26%20scope", query.get());
-            byte[] body = capturedBody.get();
-            assertNotNull(body, "no multipart request reached the server");
-            // Multipart headers are ASCII; ISO-8859-1 decodes the binary body
-            // losslessly so the header lines are searchable.
-            String multipart = new String(body, StandardCharsets.ISO_8859_1);
-            assertTrue(multipart.contains("filename=\"photo.heic\""),
-                    "file part missing from captured body:\n" + multipart);
-            assertTrue(multipart.contains("Content-Type: image/heic"),
-                    "file part is not image/heic in captured body:\n" + multipart);
-        } finally {
-            server.stop(0);
         }
     }
 
-    /** Java 8-compatible InputStream drain (no InputStream.readAllBytes). */
-    private static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        int read;
-        while ((read = in.read(buffer)) != -1) {
-            out.write(buffer, 0, read);
+    @Test
+    void guard_facadeFileTagSendsTheExternalIdInTheQueryString() throws Exception {
+        try (CaptureServer server = unsupportedMediaType()) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            File heic = image("photo.heic");
+
+            assertThrows(ApiException.class, () -> client.fileTag().tagDocument(heic, "tutorial & scope"));
+
+            CaptureServer.Request request = server.requests().get(0);
+            assertEquals("external_id=tutorial%20%26%20scope", request.query);
+            assertSingleFilePart(request, heic, "image/heic");
         }
-        return out.toByteArray();
+    }
+
+    @Test
+    void guard_facadeTemplateUploadSendsImageHeic() throws Exception {
+        try (CaptureServer server = unsupportedMediaType()) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            File heic = image("photo.heic");
+
+            assertThrows(ApiException.class, () -> client.templates().generateTemplate(heic));
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(1, requests.size());
+            assertSingleFilePart(requests.get(0), heic, "image/heic");
+        }
     }
 }

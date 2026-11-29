@@ -18,6 +18,7 @@ import {
   type DocumentProcessingResultOutDTO,
   type FetchAPI,
   type HTTPHeaders,
+  type InitOverrideFunction,
   type Middleware,
   type ModelType,
   type UploadExtractionTypeEnum,
@@ -496,18 +497,21 @@ export class GeminaClient {
 
     if (typeof Blob !== 'undefined' && source instanceof Blob) {
       try {
-        submitted = await this.documents.createDocumentProcessingRequest({
-          file: await normalizeBlobSource(source),
-          externalId,
-          extractionTypes,
-          templateId: options.templateId,
-          modelType: options.modelType,
-          thinking: options.thinking,
-          evaluation: options.evaluation,
-          correction: options.correction,
-          includeCoordinates: options.includeCoordinates,
-          endUserId: options.endUserId,
-        });
+        submitted = await this.documents.createDocumentProcessingRequest(
+          {
+            file: await normalizeBlobSource(source),
+            externalId,
+            extractionTypes,
+            templateId: options.templateId,
+            modelType: options.modelType,
+            thinking: options.thinking,
+            evaluation: options.evaluation,
+            correction: options.correction,
+            includeCoordinates: options.includeCoordinates,
+            endUserId: options.endUserId,
+          },
+          sendExtractionTypesAsSeparateParts(extractionTypes),
+        );
       } catch (error) {
         throw await asProcessingErrorIfFailedResult(error);
       }
@@ -675,6 +679,50 @@ function finalizeTerminal(
     throw new GeminaProcessingError(result);
   }
   return result;
+}
+
+/**
+ * The generated upload sends a list form field as ONE comma-joined part
+ * (`extraction_types=ocr,invoice_headers`), but the API reads one
+ * `extraction_types` part per value and rejects the joined string with a 422.
+ * This request override replaces that field in the generated `FormData` with
+ * one part per value of the caller's list. It never splits the joined string:
+ * a single malformed value such as `"ocr,invoice_headers"` must reach the API
+ * as one part and be rejected, not become two paid extractions. It also stays
+ * correct if the generated code ever sends one part per value itself.
+ * Everything else (auth header, file part, middleware, response handling)
+ * stays on the generated request path.
+ */
+function sendExtractionTypesAsSeparateParts(
+  extractionTypes: readonly UploadExtractionTypeEnum[],
+): InitOverrideFunction {
+  return async ({ init }) => {
+    const body: unknown = init.body;
+    if (!isFormDataLike(body)) {
+      throw new GeminaError(
+        'Internal error: the generated document upload did not build a FormData body',
+      );
+    }
+    body.delete('extraction_types');
+    for (const extractionType of extractionTypes) {
+      body.append('extraction_types', extractionType);
+    }
+    return { body: init.body };
+  };
+}
+
+/**
+ * Checked by shape, not `instanceof FormData`: a FormData built in another JS
+ * realm (an iframe, a vm context) has a different constructor but is just as
+ * valid a body. These two methods are all the override uses.
+ */
+function isFormDataLike(body: unknown): body is Pick<FormData, 'append' | 'delete'> {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    typeof (body as FormData).append === 'function' &&
+    typeof (body as FormData).delete === 'function'
+  );
 }
 
 /**

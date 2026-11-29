@@ -39,34 +39,79 @@ typed result — one call, no polling loop to write:
 
 ```python
 import asyncio
-from gemina import GeminaClient, UploadExtractionTypeEnum
+from typing import Any
+from gemina import ExtractionTypeModel, GeminaClient, UploadExtractionTypeEnum
 
-async def main():
+def field(values: dict[str, Any], name: str) -> Any:
+    """A field's value, or "n/a" when the field or its value is missing."""
+    entry = values.get(name)
+    value = entry.get("value") if entry else None
+    return "n/a" if value is None else value
+
+async def main() -> None:
     async with GeminaClient("YOUR_API_KEY") as client:
         result = await client.process_document(
             "invoice.png",  # path, bytes, or a binary file object
-            [UploadExtractionTypeEnum.INVOICE_HEADERS],
+            [
+                UploadExtractionTypeEnum.INVOICE_HEADERS,
+                UploadExtractionTypeEnum.INVOICE_LINE_ITEMS,
+            ],
         )
-        values = result.data.extractions[0].values
-        print("Supplier:", values["vendorName"]["value"])
-        print("Total:   ", values["totalAmount"]["value"], values["currency"]["value"])
-        print("Date:    ", values["invoiceDate"]["value"])
+        print("Status:  ", result.status.value)
+        extractions = result.data.extractions if result.data else None
+        headers = next(
+            (
+                extraction
+                for extraction in extractions or []
+                if extraction.meta.extraction_type == ExtractionTypeModel.INVOICE_HEADERS
+            ),
+            None,
+        )
+        values = headers.values if headers else None
+        if not values:
+            print("No invoice headers in this result")
+            return
+        print("Supplier:", field(values, "vendorName"))
+        print("Total:   ", field(values, "totalAmount"), field(values, "currency"))
+        print("Date:    ", field(values, "invoiceDate"))
 
 asyncio.run(main())
 ```
 
+Extractions come back in no fixed order, so pick each one by
+`meta.extraction_type`, never by position. A `partial` result can hold a
+successful extraction next to one whose `values` is `None`, and any single
+field can be `None` too, which is why the example checks both.
+
+A path keeps its filename, and so does a binary stream whose `.name` is a
+non-empty string, such as `open("invoice.png", "rb")`; the SDK sends the last
+part of that name. Raw `bytes`, and any other stream (an `io.BytesIO`, or
+`os.fdopen(fd, "rb")`, whose `.name` is a number), have no filename, so the
+SDK names them from their first bytes (`document.pdf`, `document.png`, and so
+on for JPEG, GIF, WebP, HEIC/HEIF and AVIF). Anything else goes as `file` with
+type `application/octet-stream`, which the API refuses as an unsupported
+format. A `(filename, bytes)` pair is not accepted: to choose the name, pass a
+path or a file opened from one.
+
 To process a document that lives at a URL, wrap it in `UrlSource`:
 
 ```python
+import asyncio
 from gemina import GeminaClient, UploadExtractionTypeEnum, UrlSource
 
-async def from_url():
+SAMPLE_INVOICE = (
+    "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png"
+)
+
+async def from_url() -> None:
     async with GeminaClient("YOUR_API_KEY") as client:
         result = await client.process_document(
-            UrlSource("https://example.com/invoice.pdf"),
+            UrlSource(SAMPLE_INVOICE),
             [UploadExtractionTypeEnum.INVOICE_HEADERS],
         )
-        print(result.status)
+        print(result.status.value)
+
+asyncio.run(from_url())
 ```
 
 ## What you get back
@@ -76,8 +121,9 @@ async def from_url():
 - `result.status` — `success | partial | empty | failed` (`failed` raises
   `GeminaProcessingError` instead of returning; `partial` and `empty` are
   returned and still carry usable data and meta).
-- `result.data.extractions` — one entry per requested extraction type; each
-  has `.meta.extraction_type`, `.status`, and `.values`.
+- `result.data.extractions` — one entry per requested extraction type, in
+  no fixed order; each has `.meta.extraction_type`, `.status`, and `.values`
+  (`None` when that extraction produced nothing).
 - `result.meta.document_id` / `result.meta.correlation_id` — the stored
   document's ID and the async request's correlation ID.
 
