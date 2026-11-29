@@ -977,6 +977,18 @@ Ask before each step.
     147 checks.
   - Astra: no findings.
   - The live bundle and the Java guide serve the new text.
+- **Website (2026-11-29):** gemina-website-en `aff00df`, live on www.gemina.co.
+  - The SDK quickstarts pick results by type and handle missing data. They
+    request `invoice_headers` only, so the page's add-extractions example
+    (`invoice_line_items`) doesn't hit a 409.
+  - Python installs `gemina>=0.17.2`, and Java is 0.17.2.
+  - The PHP raw upload was broken: `extraction_types[0]` returned a 422 on
+    staging. It now uses Guzzle multipart, lets HTTP errors throw, and opens
+    the file with `tryFopen`.
+  - Astra took 3 rounds to clean. A probe of 144 checks across 3 engines and
+    8 widths passed.
+  - The console got the same Python install pin (`08ec5e6`).
+  - Evidence page: https://claude.ai/artifact/VSmaH5errjwCNNQZWKsGw2
 - **Was left for release:** the SDK release commit (version bump to 0.17.2, CHANGELOG date, backend
   commit and deploy date), merge to `main`, tag `v0.17.2`; then the console
   step.
