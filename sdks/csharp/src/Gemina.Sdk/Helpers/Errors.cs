@@ -29,12 +29,39 @@ namespace Gemina.Sdk
             : base(message, innerException)
         {
         }
+
+        /// <summary>Initializes a new instance raised for an HTTP response the helper read.</summary>
+        /// <param name="message">The error message.</param>
+        /// <param name="httpStatus">The response's HTTP status.</param>
+        /// <param name="responseBody">The response's body, exactly as received.</param>
+        /// <param name="innerException">The underlying cause, or null.</param>
+        public GeminaException(string message, int httpStatus, string responseBody, Exception innerException)
+            : base(message, innerException)
+        {
+            HttpStatus = httpStatus;
+            ResponseBody = responseBody;
+        }
+
+        /// <summary>
+        /// The HTTP status of the response this exception was raised for, when
+        /// the helper read one (<see cref="GeminaClient.SubmitDocumentAsync"/>'s
+        /// processing and malformed-response errors); null otherwise.
+        /// </summary>
+        public int? HttpStatus { get; }
+
+        /// <summary>
+        /// That response's body, exactly as received; null when
+        /// <see cref="HttpStatus"/> is.
+        /// </summary>
+        public string ResponseBody { get; }
     }
 
     /// <summary>
     /// Thrown when document processing reaches the terminal <c>failed</c>
-    /// status. The full result is available via <see cref="Result"/>; its
-    /// <c>Errors</c> list carries the failure details.
+    /// status. The full result is available via <see cref="Result"/>: its
+    /// <c>Errors</c> list carries the failure details (each entry's
+    /// <c>error_code</c> and <c>description</c>), and <c>Meta.CorrelationId</c>
+    /// the request's id when the API sent one.
     /// </summary>
     public class GeminaProcessingException : GeminaException
     {
@@ -45,6 +72,18 @@ namespace Gemina.Sdk
         /// <param name="result">The terminal <c>failed</c> result returned by the API.</param>
         public GeminaProcessingException(DocumentProcessingResultOutDTO result)
             : base(BuildMessage(result))
+        {
+            Result = result;
+        }
+
+        /// <summary>Initializes a new instance carrying the failed result and the response it was read from.</summary>
+        /// <param name="result">The terminal <c>failed</c> result returned by the API.</param>
+        /// <param name="httpStatus">The response's HTTP status.</param>
+        /// <param name="responseBody">The response's body, exactly as received.</param>
+        /// <param name="innerException">The underlying cause (the generated <c>ApiException</c> for a non-2xx), or null.</param>
+        public GeminaProcessingException(
+            DocumentProcessingResultOutDTO result, int httpStatus, string responseBody, Exception innerException)
+            : base(BuildMessage(result), httpStatus, responseBody, innerException)
         {
             Result = result;
         }

@@ -25,6 +25,19 @@ namespace Gemina.Sdk
             ProcessDocumentOptions options,
             CancellationToken cancellationToken);
 
+        /// <summary>
+        /// Sends the same request as <see cref="SubmitMultipartAsync"/> and
+        /// returns the response as received, whatever its status. Pure
+        /// transport failures (no response) are rethrown.
+        /// </summary>
+        Task<SubmitResponse> SendMultipartAsync(
+            Stream file,
+            string fileName,
+            string externalId,
+            List<UploadExtractionTypeEnum> extractionTypes,
+            ProcessDocumentOptions options,
+            CancellationToken cancellationToken);
+
         /// <summary>Polls <c>GET /api/v1/documents/results/{correlationId}</c>.</summary>
         Task<DocumentProcessingResultOutDTO> GetResultAsync(
             Guid correlationId,
@@ -67,6 +80,9 @@ namespace Gemina.Sdk
         private const string ResultPathTemplate = "/api/v1/documents/results/{0}";
         private const string AddExtractionsPathTemplate = "/api/v1/documents/{0}/extractions";
 
+        /// <summary>The generated operation the multipart submit stands in for, named in its errors.</summary>
+        internal const string SubmitOperation = "CreateDocumentProcessingRequest";
+
         // Mirrors the generated ApiClient's serializer settings, with the
         // unknown-enum contract resolver. Internal so that FileTagTransport
         // reads its results the same way, and GeminaWebhooks reads a
@@ -93,6 +109,32 @@ namespace Gemina.Sdk
             List<UploadExtractionTypeEnum> extractionTypes,
             ProcessDocumentOptions options,
             CancellationToken cancellationToken)
+        {
+            var request = NewMultipartRequest(file, fileName, externalId, extractionTypes, options);
+            return ExecuteAsync(request, SubmitOperation, cancellationToken);
+        }
+
+        /// <inheritdoc />
+        public async Task<SubmitResponse> SendMultipartAsync(
+            Stream file,
+            string fileName,
+            string externalId,
+            List<UploadExtractionTypeEnum> extractionTypes,
+            ProcessDocumentOptions options,
+            CancellationToken cancellationToken)
+        {
+            var request = NewMultipartRequest(file, fileName, externalId, extractionTypes, options);
+            var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+            return new SubmitResponse((int)response.StatusCode, response.Content, ResponseHeaders(response));
+        }
+
+        /// <summary>The multipart submit request: one form field per extraction type, then the file part.</summary>
+        private RestRequest NewMultipartRequest(
+            Stream file,
+            string fileName,
+            string externalId,
+            List<UploadExtractionTypeEnum> extractionTypes,
+            ProcessDocumentOptions options)
         {
             var request = NewRequest(SubmitPath, Method.Post);
             request.AlwaysMultipartFormData = true;
@@ -145,7 +187,7 @@ namespace Gemina.Sdk
             // RFC 2047 filename by default, which the API stores literally.
             request.AddFile("file", bytes, fileName, contentType, new FileParameterOptions { DisableFilenameStar = false });
 
-            return ExecuteAsync(request, "CreateDocumentProcessingRequest", cancellationToken);
+            return request;
         }
 
         /// <inheritdoc />
@@ -169,79 +211,46 @@ namespace Gemina.Sdk
             // serializer.
             request.AddStringBody(JsonConvert.SerializeObject(body, SerializerSettings), ContentType.Json);
 
-            var clientOptions = new RestClientOptions(_configuration.BasePath)
+            // Pure transport failures (DNS, TLS, connect) are rethrown by SendAsync.
+            var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+            var statusCode = (int)response.StatusCode;
+            if (statusCode >= 400)
             {
-                ClientCertificates = _configuration.ClientCertificates,
-                Timeout = _configuration.Timeout,
-                Proxy = _configuration.Proxy,
-                UserAgent = _configuration.UserAgent,
-                UseDefaultCredentials = _configuration.UseDefaultCredentials,
-                RemoteCertificateValidationCallback = _configuration.RemoteCertificateValidationCallback,
-            };
+                // Preserve response headers (e.g. Retry-After on 429,
+                // correlation/tracing headers) the same way the generated
+                // exception factory does.
+                var headers = ResponseHeaders(response);
 
-            using (var client = new RestClient(clientOptions))
-            {
-                var response = await client.ExecuteAsync(request, cancellationToken).ConfigureAwait(false);
-
-                // Pure transport failures (DNS, TLS, connect) are rethrown.
-                if (response.ErrorException != null && (int)response.StatusCode == 0)
-                {
-                    throw response.ErrorException;
-                }
-
-                var statusCode = (int)response.StatusCode;
-                if (statusCode >= 400)
-                {
-                    // Preserve response headers (e.g. Retry-After on 429,
-                    // correlation/tracing headers) the same way the generated
-                    // exception factory does.
-                    var headers = new Multimap<string, string>();
-                    if (response.Headers != null)
-                    {
-                        foreach (var header in response.Headers)
-                        {
-                            headers.Add(header.Name, ClientUtils.ParameterToString(header.Value));
-                        }
-                    }
-
-                    if (response.ContentHeaders != null)
-                    {
-                        foreach (var header in response.ContentHeaders)
-                        {
-                            headers.Add(header.Name, ClientUtils.ParameterToString(header.Value));
-                        }
-                    }
-
-                    // The add-on POST dispatches async work; it never returns a
-                    // terminal `failed` processing result. Every 4xx/5xx here is
-                    // an endpoint rejection (404/409/410/422/402/429) — surface
-                    // it as a plain ApiException, never a GeminaProcessingException
-                    // (the generic error envelope also carries status="failed").
-                    throw new ApiException(
-                        statusCode,
-                        $"Error calling AddDocumentExtractions: {response.Content}",
-                        response.Content,
-                        headers);
-                }
-
-                if (string.IsNullOrEmpty(response.Content))
-                {
-                    throw new GeminaException(
-                        $"Malformed server response: HTTP {statusCode} from AddDocumentExtractions with an empty body.");
-                }
-
-                // Read with the shared settings, so an enum value the API adds
-                // later does not fail the response (contract §6).
-                var result = JsonConvert.DeserializeObject<DocumentAddExtractionsOutDTO>(
-                    response.Content, SerializerSettings);
-                if (result == null)
-                {
-                    throw new GeminaException(
-                        "Malformed server response: could not parse the AddDocumentExtractions response.");
-                }
-
-                return result;
+                // The add-on POST dispatches async work; it never returns a
+                // terminal `failed` processing result. Every 4xx/5xx here is
+                // an endpoint rejection (404/409/410/422/402/429) — surface
+                // it as a plain ApiException, never a GeminaProcessingException
+                // (the generic error envelope also carries status="failed").
+                throw new ApiException(
+                    statusCode,
+                    $"Error calling AddDocumentExtractions: {response.Content}",
+                    response.Content,
+                    headers);
             }
+
+            if (string.IsNullOrEmpty(response.Content))
+            {
+                throw new GeminaException(
+                    $"Malformed server response: HTTP {statusCode} from AddDocumentExtractions with an empty body.");
+            }
+
+            // Read with the shared settings, so an enum value the API adds
+            // later does not fail the response (contract §6).
+            var result = JsonConvert.DeserializeObject<DocumentAddExtractionsOutDTO>(
+                response.Content, SerializerSettings);
+            if (result == null)
+            {
+                throw new GeminaException(
+                    "Malformed server response: could not parse the AddDocumentExtractions response.");
+            }
+
+            return result;
         }
 
         private RestRequest NewRequest(string path, Method method)
@@ -281,6 +290,16 @@ namespace Gemina.Sdk
         private async Task<DocumentProcessingResultOutDTO> ExecuteAsync(
             RestRequest request, string operationName, CancellationToken cancellationToken)
         {
+            var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+            return HandleResponse((int)response.StatusCode, response.Content, operationName);
+        }
+
+        /// <summary>
+        /// Sends <paramref name="request"/> on a client built from the shared
+        /// configuration and returns the response, whatever its status.
+        /// </summary>
+        private async Task<RestResponse> SendAsync(RestRequest request, CancellationToken cancellationToken)
+        {
             var clientOptions = new RestClientOptions(_configuration.BasePath)
             {
                 ClientCertificates = _configuration.ClientCertificates,
@@ -304,8 +323,34 @@ namespace Gemina.Sdk
                     throw response.ErrorException;
                 }
 
-                return HandleResponse((int)response.StatusCode, response.Content, operationName);
+                return response;
             }
+        }
+
+        /// <summary>
+        /// A response's headers and content headers, collected the way the
+        /// generated exception factory collects them.
+        /// </summary>
+        private static Multimap<string, string> ResponseHeaders(RestResponse response)
+        {
+            var headers = new Multimap<string, string>();
+            if (response.Headers != null)
+            {
+                foreach (var header in response.Headers)
+                {
+                    headers.Add(header.Name, ClientUtils.ParameterToString(header.Value));
+                }
+            }
+
+            if (response.ContentHeaders != null)
+            {
+                foreach (var header in response.ContentHeaders)
+                {
+                    headers.Add(header.Name, ClientUtils.ParameterToString(header.Value));
+                }
+            }
+
+            return headers;
         }
 
         /// <summary>

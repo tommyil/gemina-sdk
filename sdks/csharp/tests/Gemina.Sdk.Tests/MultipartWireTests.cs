@@ -27,7 +27,7 @@ namespace Gemina.Sdk.Tests
     /// having historically sent every upload as
     /// <c>application/octet-stream</c> via the generated code.
     /// </summary>
-    public class MultipartWireTests
+    public partial class MultipartWireTests
     {
         // Real HEIC leader: box size + "ftypheic" major brand.
         private static readonly byte[] HeicBytes = BuildHeic();
