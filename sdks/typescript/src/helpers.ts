@@ -13,7 +13,10 @@ import {
   TemplatesApi,
   WebhooksApi,
   ResponseStatus,
+  type ApiResponse,
   type ChatQueryOutDTO,
+  type CreateDocumentProcessingRequestRequest,
+  type CreateWebDocumentProcessingRequestRequest,
   type DocumentAddExtractionsOutDTO,
   type DocumentProcessingResultOutDTO,
   type FetchAPI,
@@ -549,8 +552,8 @@ export class GeminaClient {
   ): Promise<DocumentProcessingResultOutDTO> {
     // On the SDK's own transport each submit gets its own capture of the
     // response, so the rules below read the body exactly as received.
-    const capture = new SubmitResponseCapture();
-    const documents = this.apiOverrides.documents ?? this.documents.withMiddleware(capture.middleware);
+    const capture = this.apiOverrides.documents === undefined ? new SubmitResponseCapture(this.configuration) : undefined;
+    const documents = capture ?? this.documents;
 
     let submitted: DocumentProcessingResultOutDTO;
     try {
@@ -562,7 +565,7 @@ export class GeminaClient {
       }
       throw error;
     }
-    return acceptSubmission(submitted, capture.response);
+    return acceptSubmission(submitted, capture?.response);
   }
 
   /**
@@ -816,9 +819,13 @@ async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown>
 /**
  * The body of `error`'s response as text, read from a clone so the body of
  * the `ResponseError` a caller rethrows stays readable. `undefined` when it
- * can't be read: it was read already (by an injected `DocumentApi`, say), or
- * the stream broke mid-read. Fetch rejects both with a `TypeError`. The
- * caller then keeps `error`, which still carries the status and headers.
+ * can't be read, and the caller then keeps `error`, which still carries the
+ * status and headers. The body may have been read already (by an injected
+ * `DocumentApi` or a custom `fetchApi`, say), or its stream may fail: a
+ * broken connection, an aborted or timed-out request, or whatever error a
+ * custom `fetchApi`'s stream fails with. Only the clone and the read are
+ * guarded, and that failure stays observable: reading `error.response`
+ * fails the same way.
  */
 async function readErrorBody(error: ResponseError): Promise<string | undefined> {
   if (error.response.bodyUsed) {
@@ -826,41 +833,50 @@ async function readErrorBody(error: ResponseError): Promise<string | undefined> 
   }
   try {
     return await error.response.clone().text();
-  } catch (readFailure) {
-    if (readFailure instanceof TypeError) {
-      return undefined;
-    }
-    throw readFailure;
+  } catch {
+    return undefined;
   }
 }
 
 /**
- * Records one 2xx submit response on the SDK's own transport: its status and
- * its body, read from the clone the middleware receives, so the generated
- * client still reads the original. A 2xx body that is not a JSON object is
- * refused here, before the generated reader runs: there is no result in it.
- * Any other status is left unread: the generated client raises its
- * `ResponseError` for it, which `submitDocument` reads.
+ * The SDK's own `DocumentApi` for one `submitDocument` call: the generated
+ * submit calls, which also record the 2xx response they read. The status is
+ * known before anything is cloned or read. A non-2xx never gets here: the
+ * generated client raises its `ResponseError` with the body untouched, and
+ * `submitDocument` reads it. A 2xx body is read from a clone, so the
+ * generated reader still parses the original; one that is not a JSON object
+ * is refused before that reader runs, since there is no result in it.
  */
-class SubmitResponseCapture {
+class SubmitResponseCapture extends DocumentApi {
   response: GeminaErrorResponse | undefined;
 
-  readonly middleware: Middleware = {
-    post: async ({ response }) => {
-      if (!isSuccessStatus(response.status)) {
-        return undefined;
-      }
-      const captured = { status: response.status, body: await response.text() };
-      this.response = captured;
-      if (parseJsonObject(captured.body) === undefined) {
-        throw new GeminaError(
-          'Malformed server response: the submit response body is not a JSON object',
-          captured,
-        );
-      }
-      return undefined;
-    },
-  };
+  override async createDocumentProcessingRequest(
+    requestParameters: CreateDocumentProcessingRequestRequest,
+    initOverrides?: RequestInit | InitOverrideFunction,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    return this.accept(await this.createDocumentProcessingRequestRaw(requestParameters, initOverrides));
+  }
+
+  override async createWebDocumentProcessingRequest(
+    requestParameters: CreateWebDocumentProcessingRequestRequest,
+    initOverrides?: RequestInit | InitOverrideFunction,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    return this.accept(await this.createWebDocumentProcessingRequestRaw(requestParameters, initOverrides));
+  }
+
+  private async accept(
+    response: ApiResponse<DocumentProcessingResultOutDTO>,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    const captured = { status: response.raw.status, body: await response.raw.clone().text() };
+    this.response = captured;
+    if (parseJsonObject(captured.body) === undefined) {
+      throw new GeminaError(
+        'Malformed server response: the submit response body is not a JSON object',
+        captured,
+      );
+    }
+    return response.value();
+  }
 }
 
 /**

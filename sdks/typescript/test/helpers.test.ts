@@ -1496,6 +1496,60 @@ describe('GeminaClient.submitDocument', () => {
     }
   });
 
+  it('new: an HTTP error whose body a custom fetchApi already read keeps the native ResponseError', async () => {
+    // Regression: the capture was a middleware, and the generated client
+    // clones the response for every middleware before anyone checks its
+    // status, so the clone of the read 503 threw a TypeError in its place.
+    const fetchApi = async (): Promise<Response> => {
+      const response = new Response('{"detail":"unavailable"}', {
+        status: 503,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+      });
+      await response.text(); // a logging fetch wrapper, say
+      return response;
+    };
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const source of [BLOB_SOURCE, { url: 'https://files.example.test/invoice.pdf' }]) {
+      const error = nativeError(await client.submitDocument(source, EXTRACTION_TYPES).catch((e: unknown) => e));
+      expect(error.response.status).toBe(503);
+      expect(error.response.headers.get('Retry-After')).toBe('30');
+    }
+  });
+
+  it.each([
+    ['an aborted request', new DOMException('This operation was aborted', 'AbortError')],
+    ['a timed-out request', new DOMException('The operation timed out', 'TimeoutError')],
+    ["a custom fetchApi's own stream error", new Error('upstream proxy reset')],
+  ])('new: an HTTP error whose body fails mid-read with %s keeps the native ResponseError', async (_, failure) => {
+    // Regression: only a TypeError from the read kept the ResponseError, so
+    // an AbortError (an aborted fetch's body) replaced it and the 503's
+    // status and headers were lost, in both helpers.
+    const fetchApi = async (): Promise<Response> =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(failure);
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '30' } },
+      );
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const source of [BLOB_SOURCE, { url: 'https://files.example.test/invoice.pdf' }]) {
+      for (const call of [
+        () => client.submitDocument(source, EXTRACTION_TYPES),
+        () => client.processDocument(source, EXTRACTION_TYPES),
+      ]) {
+        const error = nativeError(await call().catch((e: unknown) => e));
+        expect(error.response.status).toBe(503);
+        expect(error.response.headers.get('Retry-After')).toBe('30');
+        // The read failure is still there for the caller to see.
+        await expect(error.response.text()).rejects.toBe(failure);
+      }
+    }
+  });
+
   it('new: a ResponseError whose body an injected DocumentApi already read is rethrown as is', async () => {
     // Regression: cloning a read body throws a TypeError, which replaced the ResponseError.
     const response = new Response(failedEnvelope('INTERNAL_ERROR', 'boom'), { status: 500 });

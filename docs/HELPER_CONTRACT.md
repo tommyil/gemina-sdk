@@ -174,9 +174,10 @@ decides, read from its raw body before any model validation:
    empty body, a `failed` body whose `errors` is not a list of objects, a
    `307` without `Location`. It keeps the response's status and headers,
    also when the body can't be read (Java: cut off mid-read; TypeScript:
-   cut off, or already read by an injected `DocumentApi`). PHP attaches the
-   422's typed validation error as `getResponseObject()`, as the generated
-   call does.
+   cut off, aborted or timed out, failed by a custom `fetchApi`'s stream, or
+   already read by an injected `DocumentApi` or a custom `fetchApi`). PHP
+   attaches the 422's typed validation error as `getResponseObject()`, as
+   the generated call does.
 3. **Any other 2xx body that is not a JSON object, or says `failed`,** raises
    the malformed-response `GeminaError`, with the status and body.
 4. **Otherwise the typed result,** read from the body; a body the
@@ -193,8 +194,9 @@ timeout still carries the accepted result.
 The response is captured per call on the SDK's own transport, while the
 submit still dispatches through the typed generated call, so an injected
 override keeps working:
-- **TypeScript:** a per-call middleware on the SDK's own `DocumentApi`
-  reads a 2xx body; any other status is read from the generated
+- **TypeScript:** a per-call subclass of the SDK's own `DocumentApi` calls
+  the generated `…Raw` submit and reads a 2xx body from a clone, after the
+  status is known; any other status is read from the generated
   `ResponseError`. An injected `apis.documents` is called as it is.
 - **Python:** a per-call view of the API client, which also reads any 2xx
   body on both routes (the deserializer's `2XX` fallback; the generated map
