@@ -124,6 +124,32 @@ class BuildIsolationTest(unittest.TestCase):
             self.assertEqual((build / "base" / "sdks" / "csharp" / "src" / "A.cs").read_text(), "released")
             self.assertFalse((build / "base" / "tools").exists())
 
+    def test_staging_skips_a_build_directory_inside_the_sources(self) -> None:
+        # Regression: with --workdir inside sdks/csharp, the copy of
+        # sdks/csharp walked into the build directory it was filling and
+        # failed before the comparison.
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory, "repo")
+            library = repo / "sdks" / "csharp" / "src"
+            library.mkdir(parents=True)
+            (repo / "tools" / "csharp_api_dump").mkdir(parents=True)
+            (library / "A.cs").write_text("working")
+            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+            subprocess.run(git[:3] + ["init", "-q"], check=True)
+            subprocess.run(git + ["add", "."], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "base"], check=True)
+            subprocess.run(git + ["tag", "base"], check=True)
+            workdir = repo / "sdks" / "csharp" / ".api-diff"
+            workdir.mkdir()
+            build = Path(tempfile.mkdtemp(prefix="build-", dir=workdir))
+
+            csharp_api_diff.stage_sources(repo, "base", build)
+
+            current = build / "current" / "sdks" / "csharp"
+            self.assertEqual((current / "src" / "A.cs").read_text(), "working")
+            self.assertEqual(sorted(path.name for path in (current / ".api-diff").iterdir()), [])
+            self.assertEqual((build / "base" / "sdks" / "csharp" / "src" / "A.cs").read_text(), "working")
+
 
 if __name__ == "__main__":
     unittest.main()

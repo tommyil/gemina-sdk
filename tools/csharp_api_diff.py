@@ -15,8 +15,9 @@ removed one. Lines starting with ``#`` are comments.
 
 The builds never touch this checkout: the sources are copied into a new
 directory inside ``--workdir`` (the working tree's ``sdks/csharp`` and
-``tools/csharp_api_dump`` without ``bin/`` and ``obj/``; ``sdks/csharp`` at
-``--base`` from ``git archive``), and only that directory is mounted. The
+``tools/csharp_api_dump`` without ``bin/`` and ``obj/``, or that directory
+itself when ``--workdir`` lies inside them; ``sdks/csharp`` at ``--base``
+from ``git archive``), and only that directory is mounted. The
 container runs as root, because the .NET CLI's first-run NuGet migration fails
 without it on some hosts, and hands that directory back to the invoking user.
 
@@ -66,9 +67,22 @@ def run(cmd: list[str]) -> None:
 def stage_sources(repo: Path, base: str, build: Path) -> None:
     """Copy the build inputs into ``build``: ``repo``'s working-tree
     ``SOURCES`` (without ``bin/`` and ``obj/``) into ``current/``, and
-    ``sdks/csharp`` at ``base`` into ``base/``."""
+    ``sdks/csharp`` at ``base`` into ``base/``.
+
+    ``build`` may lie inside a source (``--workdir sdks/csharp/.api-diff``),
+    so the copy skips it: copying it would copy the copy being made.
+    """
+    build = build.resolve()
+
+    def skipped(directory: str, names: list[str]) -> set[str]:
+        return {
+            name
+            for name in names
+            if name in ("bin", "obj") or Path(directory, name).resolve() == build
+        }
+
     for source in SOURCES:
-        shutil.copytree(repo / source, build / "current" / source, ignore=shutil.ignore_patterns("bin", "obj"))
+        shutil.copytree(repo / source, build / "current" / source, ignore=skipped)
     archive = subprocess.run(
         ["git", "-C", str(repo), "archive", "--format=tar", base, "sdks/csharp"],
         check=True,
