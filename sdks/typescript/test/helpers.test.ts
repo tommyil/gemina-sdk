@@ -1650,6 +1650,35 @@ describe('GeminaClient.submitDocument', () => {
     });
   });
 
+  it('new: an HTTP error keeps the final url, redirected and type of the response it came from', async () => {
+    // Regression: the buffered copy the helpers hand on was built from the
+    // status, statusText and headers only, so a 422 after a redirect lost the
+    // URL that failed (url "", redirected false, type "default").
+    const finalUrl = 'https://api.example.test/api/v1/documents/requests/moved';
+    const fetchApi = async (): Promise<Response> => {
+      const response = new Response('{"detail":[{"loc":["body"],"msg":"bad","type":"value_error"}]}', {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      // What fetch reports after following a redirect.
+      return Object.defineProperties(response, {
+        url: { value: finalUrl },
+        redirected: { value: true },
+        type: { value: 'basic' },
+      });
+    };
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const call of [
+      () => client.submitDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+      () => client.processDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+    ]) {
+      const error = nativeError(await call().catch((e: unknown) => e));
+      expect(error.response.status).toBe(422);
+      expect([error.response.url, error.response.redirected, error.response.type]).toEqual([finalUrl, true, 'basic']);
+    }
+  });
+
   it('new: an HTTP error whose body a custom fetchApi already read keeps the native ResponseError', async () => {
     // Regression: the capture was a middleware, and the generated client
     // clones the response for every middleware before anyone checks its

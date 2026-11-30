@@ -851,6 +851,8 @@ async function readErrorBody(error: ResponseError): Promise<string | undefined> 
  * timed-out request, or whatever error a custom `fetchApi`'s stream fails
  * with) gives `ok: false`, and the copy's body fails with that same error, so
  * the failure stays observable on the response. Only the read is guarded.
+ * The copy also keeps the final `url`, `redirected` and `type`, which a
+ * constructed `Response` can't take in its init.
  */
 async function readBodyOnce(
   response: Response,
@@ -868,11 +870,20 @@ async function readBodyOnce(
         controller.error(failure);
       },
     });
-    return { ok: false, failure, response: new Response(failing, init) };
+    return { ok: false, failure, response: keepOrigin(new Response(failing, init), response) };
   }
   // An empty body is null: a null-body status (204, 304) refuses any other.
-  const copy = new Response(bytes.byteLength === 0 ? null : bytes, init);
+  const copy = keepOrigin(new Response(bytes.byteLength === 0 ? null : bytes, init), response);
   return { ok: true, text: new TextDecoder().decode(bytes), response: copy };
+}
+
+/** `copy` with `original`'s final `url`, `redirected` and `type`, which `new Response` sets to defaults. */
+function keepOrigin(copy: Response, original: Response): Response {
+  return Object.defineProperties(copy, {
+    url: { value: original.url },
+    redirected: { value: original.redirected },
+    type: { value: original.type },
+  });
 }
 
 /**
