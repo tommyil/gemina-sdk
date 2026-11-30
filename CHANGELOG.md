@@ -70,6 +70,16 @@ waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
   server. Pass a file whose name has its real extension; an anonymous or
   extensionless input can still fail in every language. Each README says so.
 
+### TypeScript
+
+- `processDocument` read an HTTP error's body (on the submit and on each
+  poll) from a clone, leaving the original unread. With node-fetch as
+  `fetchApi`, a large body (a 455 KB 422, say) filled the original's buffer
+  and the call never finished. The body is now read once; the
+  `ResponseError` is the same object, and its `response` is a buffered copy
+  with the same status, statusText, headers and body. `submitDocument`
+  reads its responses the same way.
+
 ### Python
 
 - Generated WebP uploads (FileTag, resume, templates, the document routes)

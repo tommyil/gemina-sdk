@@ -195,13 +195,16 @@ The response is captured per call on the SDK's own transport, while the
 submit still dispatches through the typed generated call, so an injected
 override keeps working:
 - **TypeScript:** a per-call subclass of the SDK's own `DocumentApi` calls
-  the generated `…Raw` submit and reads a 2xx body from a clone, after the
-  status is known; any other status is read from the generated
-  `ResponseError`. A 2xx body that can't be read (cut off, aborted, or
-  failed by a custom `fetchApi`'s stream) raises the generated
-  `ResponseError` for that response, with the read failure as its `cause`,
-  so its status and headers (the 202's `Location`) stay readable. An
-  injected `apis.documents` is called as it is.
+  the generated `…Raw` submit and reads a 2xx body after the status is
+  known; any other status is read from the generated `ResponseError`. Each
+  body is read once, never from a clone (node-fetch's clone stalls on a
+  large body while the original is unread), and the generated reader and
+  the `ResponseError` get a buffered copy of the response with the same
+  status, statusText, headers and body. A 2xx body that can't be read (cut
+  off, aborted, or failed by a custom `fetchApi`'s stream) raises the
+  generated `ResponseError` for that response, with the read failure as its
+  `cause`, so its status and headers (the 202's `Location`) stay readable.
+  An injected `apis.documents` is called as it is.
 - **Python:** a per-call view of the API client, which also reads any 2xx
   body on both routes (the deserializer's `2XX` fallback; the generated map
   has only 202 and 422). An instance or subclass override of the generated

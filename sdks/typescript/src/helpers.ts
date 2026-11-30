@@ -533,7 +533,9 @@ export class GeminaClient {
    * - The API's failed envelope (`status: "failed"` with an `errors` list of
    *   objects), whatever the HTTP status → throws
    *   {@link GeminaProcessingError} carrying the result.
-   * - Any other non-2xx response → the generated `ResponseError`, unchanged.
+   * - Any other non-2xx response → the generated `ResponseError`. The helper
+   *   has read its body, so its `response` is a buffered copy with the same
+   *   status, statusText, headers and body.
    * - A 2xx whose body can't be read (cut off, aborted, or failed by a
    *   custom `fetchApi`'s stream) → the generated `ResponseError` for that
    *   response, so its status and headers (`Location`) stay readable, with
@@ -806,7 +808,8 @@ function isFormDataLike(body: unknown): body is Pick<FormData, 'append' | 'delet
  * generated client throws `ResponseError` before terminal handling can see
  * it. If `error` is that specific shape, return the contract-mandated
  * `GeminaProcessingError` carrying the parsed result; otherwise return the
- * original error unchanged. Callers `throw` whatever comes back.
+ * original error, whose `response` is now the buffered copy `readErrorBody`
+ * leaves. Callers `throw` whatever comes back.
  */
 async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown> {
   if (!(error instanceof ResponseError)) {
@@ -821,36 +824,66 @@ async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown>
 }
 
 /**
- * The body of `error`'s response as text, read from a clone so the body of
- * the `ResponseError` a caller rethrows stays readable. `undefined` when it
- * can't be read, and the caller then keeps `error`, which still carries the
- * status and headers. The body may have been read already (by an injected
- * `DocumentApi` or a custom `fetchApi`, say), or its stream may fail: a
- * broken connection, an aborted or timed-out request, or whatever error a
- * custom `fetchApi`'s stream fails with. Only the clone and the read are
- * guarded, and that failure stays observable: reading `error.response`
- * fails the same way.
+ * The body of `error`'s response as text, or `undefined` when it can't be
+ * read; the caller then keeps `error`, which still carries the status and
+ * headers. The body is read once, from the response itself, and
+ * `error.response` becomes the buffered copy `readBodyOnce` returns, so the
+ * `ResponseError` a caller rethrows is the same object with a readable body.
+ * The body may have been read already (by an injected `DocumentApi` or a
+ * custom `fetchApi`, say): `error` is then left exactly as it is.
  */
 async function readErrorBody(error: ResponseError): Promise<string | undefined> {
   if (error.response.bodyUsed) {
     return undefined;
   }
-  try {
-    return await error.response.clone().text();
-  } catch {
-    return undefined;
+  const read = await readBodyOnce(error.response);
+  error.response = read.response;
+  return read.ok ? read.text : undefined;
+}
+
+/**
+ * `response`'s body read once, with a copy of `response` to hand on in its
+ * place: same status, statusText and headers, and a body that reads back the
+ * same bytes. Nothing is cloned: `fetchApi` may be node-fetch, whose clone
+ * is a pair of piped streams with bounded buffers, so reading a clone while
+ * the original stays unread stalls once that buffer fills (a large 422,
+ * say). A body that fails mid-read (a broken connection, an aborted or
+ * timed-out request, or whatever error a custom `fetchApi`'s stream fails
+ * with) gives `ok: false`, and the copy's body fails with that same error, so
+ * the failure stays observable on the response. Only the read is guarded.
+ */
+async function readBodyOnce(
+  response: Response,
+): Promise<{ ok: true; text: string; response: Response } | { ok: false; failure: unknown; response: Response }> {
+  if (response.body === null) {
+    return { ok: true, text: '', response }; // no body: nothing to read, and still readable
   }
+  const init: ResponseInit = { status: response.status, statusText: response.statusText, headers: response.headers };
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await response.arrayBuffer();
+  } catch (failure) {
+    const failing = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(failure);
+      },
+    });
+    return { ok: false, failure, response: new Response(failing, init) };
+  }
+  // An empty body is null: a null-body status (204, 304) refuses any other.
+  const copy = new Response(bytes.byteLength === 0 ? null : bytes, init);
+  return { ok: true, text: new TextDecoder().decode(bytes), response: copy };
 }
 
 /**
  * The SDK's own `DocumentApi` for one `submitDocument` call: the generated
  * submit calls, which also record the 2xx response they read. The status is
- * known before anything is cloned or read. A non-2xx never gets here: the
- * generated client raises its `ResponseError` with the body untouched, and
- * `submitDocument` reads it. A 2xx body is read from a clone, so the
- * generated reader still parses the original; one that is not a JSON object
- * is refused before that reader runs, since there is no result in it. A 2xx
- * body that can't be read raises the generated `ResponseError` for the
+ * known before anything is read. A non-2xx never gets here: the generated
+ * client raises its `ResponseError` with the body untouched, and
+ * `submitDocument` reads it. A 2xx body is read once (`readBodyOnce`), and
+ * the generated reader parses the buffered copy; a body that is not a JSON
+ * object is refused before that reader runs, since there is no result in it.
+ * A 2xx body that can't be read raises the generated `ResponseError` for the
  * response, its `cause` the read failure, so the status and headers stay
  * with the caller.
  */
@@ -874,19 +907,17 @@ class SubmitResponseCapture extends DocumentApi {
   private async accept(
     response: ApiResponse<DocumentProcessingResultOutDTO>,
   ): Promise<DocumentProcessingResultOutDTO> {
-    let body: string;
-    try {
-      body = await response.raw.clone().text();
-    } catch (readFailure) {
+    const read = await readBodyOnce(response.raw);
+    if (!read.ok) {
       // The body broke off mid-read (or was aborted, or a custom fetchApi's
       // stream failed): keep the accepted status and headers, Location among
       // them, on the generated error, with the read failure as its cause.
       throw Object.assign(
-        new ResponseError(response.raw, 'The accepted submit response body could not be read'),
-        { cause: readFailure },
+        new ResponseError(read.response, 'The accepted submit response body could not be read'),
+        { cause: read.failure },
       );
     }
-    const captured = { status: response.raw.status, body };
+    const captured = { status: read.response.status, body: read.text };
     this.response = captured;
     if (parseJsonObject(captured.body) === undefined) {
       throw new GeminaError(
@@ -894,6 +925,7 @@ class SubmitResponseCapture extends DocumentApi {
         captured,
       );
     }
+    response.raw = read.response;
     return response.value();
   }
 }

@@ -1,7 +1,7 @@
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   Configuration,
   DocumentApi,
@@ -1242,6 +1242,68 @@ function nativeError(outcome: unknown): ResponseError {
   return outcome as ResponseError;
 }
 
+/**
+ * A response whose `clone()` buffers the way node-fetch's does. node-fetch
+ * pipes the body into two `PassThrough` streams, and a pipe stops reading
+ * its source while either destination is full, so reading the clone while
+ * the original stays unread stalls once the original's 16 KiB buffer fills.
+ * Undici's `clone()` is a `tee()` that buffers without limit, so a plain
+ * `Response` can't show this. Here both bodies share one source, which
+ * advances only while every body has room.
+ */
+function nodeFetchLikeResponse(body: string, init: ResponseInit): Response {
+  const bytes = new TextEncoder().encode(body);
+  const highWaterMark = 16 * 1024;
+  const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+  let offset = 0;
+  const pump = (): void => {
+    while (offset < bytes.length && bodies.every((each) => (each.desiredSize ?? 0) > 0)) {
+      const chunk = bytes.slice(offset, offset + highWaterMark);
+      offset += chunk.length;
+      bodies.forEach((each) => each.enqueue(chunk.slice()));
+      if (offset === bytes.length) {
+        bodies.forEach((each) => each.close());
+      }
+    }
+  };
+  const nextBody = (): ReadableStream<Uint8Array> =>
+    new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          // A body cloned after the source started gets what it already sent.
+          if (offset > 0) {
+            controller.enqueue(bytes.slice(0, offset));
+          }
+          if (offset === bytes.length) {
+            controller.close();
+          }
+          bodies.push(controller);
+        },
+        pull: pump,
+      },
+      { highWaterMark, size: (chunk) => chunk.byteLength },
+    );
+  class NodeFetchLikeResponse extends Response {
+    override clone(): Response {
+      return new Response(nextBody(), { status: this.status, statusText: this.statusText, headers: this.headers });
+    }
+  }
+  return new NodeFetchLikeResponse(nextBody(), init);
+}
+
+/** `promise`'s value, or `stalled` when it hasn't settled within `ms`. */
+async function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | 'stalled'> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<'stalled'>((resolve) => {
+    timer = setTimeout(() => resolve('stalled'), ms);
+  });
+  try {
+    return await Promise.race([promise, stalled]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe('GeminaClient.submitDocument', () => {
   it('new: returns the accepted in_process body and sends exactly the submit POST', async () => {
     const { outcome, requests } = await submitAgainst([{ status: 202, body: ACCEPTED_BODY }]);
@@ -1436,36 +1498,42 @@ describe('GeminaClient.submitDocument', () => {
     const release = deferred();
     const firstCaptured = deferred();
 
-    // The first reply's clone (read by the helper's capture) is plain; the
-    // original, which the generated reader parses next, waits for `release`.
-    // So the first submit is held between capture and error construction.
-    class HeldResponse extends Response {
-      override async json(): Promise<unknown> {
-        firstCaptured.resolve();
-        await release.promise;
-        return super.json();
-      }
-    }
+    // The helper's capture records the body it read, and the generated
+    // reader then parses the buffered copy with `Response.prototype.json`.
+    // The first submit's parse waits for `release`, so it is held between
+    // capture and error construction while the second runs.
+    const json = Response.prototype.json;
+    const parse = vi.spyOn(Response.prototype, 'json').mockImplementationOnce(async function (this: Response) {
+      firstCaptured.resolve();
+      await release.promise;
+      return json.call(this);
+    });
     const fetchApi = async (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const isFirst = (JSON.parse(String(init?.body)) as { url: string }).url.endsWith('/first.pdf');
-      const headers = { 'Content-Type': 'application/json' };
-      return isFirst
-        ? new HeldResponse(held, { status: 200, headers })
-        : new Response(quick, { status: 202, headers });
+      return new Response(isFirst ? held : quick, {
+        status: isFirst ? 200 : 202,
+        headers: { 'Content-Type': 'application/json' },
+      });
     };
     const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
 
-    const first = client
-      .submitDocument({ url: 'https://files.example.test/first.pdf' }, EXTRACTION_TYPES)
-      .catch((error: unknown) => error);
-    await firstCaptured.promise;
-    const second = processingError(
-      await client
-        .submitDocument({ url: 'https://files.example.test/second.pdf' }, EXTRACTION_TYPES)
-        .catch((error: unknown) => error),
-    );
-    release.resolve();
-    const firstError = processingError(await first);
+    let second: GeminaProcessingError;
+    let firstError: GeminaProcessingError;
+    try {
+      const first = client
+        .submitDocument({ url: 'https://files.example.test/first.pdf' }, EXTRACTION_TYPES)
+        .catch((error: unknown) => error);
+      await firstCaptured.promise;
+      second = processingError(
+        await client
+          .submitDocument({ url: 'https://files.example.test/second.pdf' }, EXTRACTION_TYPES)
+          .catch((error: unknown) => error),
+      );
+      release.resolve();
+      firstError = processingError(await first);
+    } finally {
+      parse.mockRestore();
+    }
 
     expect([second.httpStatus, second.responseBody]).toEqual([202, quick]);
     expect(second.result.meta.correlationId).toBeUndefined();
@@ -1518,12 +1586,68 @@ describe('GeminaClient.submitDocument', () => {
       const error = nativeError(await client.submitDocument(source, EXTRACTION_TYPES).catch((e: unknown) => e));
       expect(error.response.status).toBe(202);
       expect(error.response.headers.get('Location')).toBe(location);
-      // The clone's read failure; Node 18's clone rejects with a copy of it.
-      expect((error as ResponseError & { cause?: unknown }).cause).toEqual(failure);
+      // The read failure itself: the body is read once, with no clone.
+      expect((error as ResponseError & { cause?: unknown }).cause).toBe(failure);
       // submitDocument rethrew this ResponseError itself: its body read
       // failed the same way, and that failure stays observable.
       await expect(error.response.text()).rejects.toBe(failure);
     }
+  });
+
+  it('guard: the node-fetch-like stand-in stalls a clone read while the original is unread', async () => {
+    // Why the stand-in below models node-fetch: its clone alone never
+    // finishes, and it does once the original is read alongside it.
+    const body = 'x'.repeat(500_000);
+    const alone = nodeFetchLikeResponse(body, { status: 422 });
+    expect(await settledWithin(alone.clone().text(), 200)).toBe('stalled');
+
+    const both = nodeFetchLikeResponse(body, { status: 422 });
+    const clone = both.clone();
+    expect(await settledWithin(Promise.all([both.text(), clone.text()]), 2_000)).toEqual([body, body]);
+  });
+
+  describe('regression: a large body from a node-fetch-like fetchApi is read once', () => {
+    // Both helpers read the body from a clone while the original stayed
+    // unread. With node-fetch as fetchApi a large body (Astra saw a 455 KB
+    // 422) filled the original's buffer, so the clone, and the call, never
+    // finished. Each case is bounded, so a stall fails instead of hanging.
+    const detail = JSON.stringify({ detail: [{ loc: ['body', 'file'], msg: 'x'.repeat(500_000), type: 'value_error' }] });
+    const accepted = JSON.stringify({
+      status: 'in_process',
+      data: null,
+      errors: [],
+      meta: { correlationId: ACCEPTED_CORRELATION_ID, externalId: ATTEMPT_ID, padding: 'x'.repeat(500_000) },
+    });
+    const clientReplying = (status: number, statusText: string, body: string): GeminaClient =>
+      new GeminaClient('test-api-key', 'https://api.example.test', {
+        fetchApi: async () =>
+          nodeFetchLikeResponse(body, { status, statusText, headers: { 'Content-Type': 'application/json' } }),
+      });
+    const sources: Array<[string, DocumentSource]> = [
+      ['file', BLOB_SOURCE],
+      ['URL', { url: 'https://files.example.test/invoice.pdf' }],
+    ];
+
+    it.each(
+      sources.flatMap(([route, source]) => [
+        ['submitDocument', route, source],
+        ['processDocument', route, source],
+      ]) as Array<['submitDocument' | 'processDocument', string, DocumentSource]>,
+    )('a 422 from %s (%s route) keeps the native ResponseError with its whole body', async (helper, _, source) => {
+      const call = clientReplying(422, 'Unprocessable Entity', detail)[helper](source, EXTRACTION_TYPES);
+      const error = nativeError(await settledWithin(call.catch((e: unknown) => e), 2_000));
+      // The same status, statusText and headers, and the whole body, readable.
+      expect([error.response.status, error.response.statusText]).toEqual([422, 'Unprocessable Entity']);
+      expect(error.response.headers.get('Content-Type')).toBe('application/json');
+      expect(await error.response.text()).toBe(detail);
+    });
+
+    it.each(sources)('a 202 to submitDocument (%s route) returns the accepted result', async (_, source) => {
+      const call = clientReplying(202, 'Accepted', accepted).submitDocument(source, EXTRACTION_TYPES);
+      const result = await settledWithin(call, 2_000);
+      expect(result).not.toBe('stalled');
+      expect((result as DocumentProcessingResultOutDTO).meta?.correlationId).toBe(ACCEPTED_CORRELATION_ID);
+    });
   });
 
   it('new: an HTTP error whose body a custom fetchApi already read keeps the native ResponseError', async () => {
