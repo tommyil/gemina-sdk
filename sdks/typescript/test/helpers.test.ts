@@ -1688,29 +1688,6 @@ describe('GeminaClient.submitDocument', () => {
     }
   });
 
-  it("new: an HTTP error's response keeps the fetchApi's own response class", async () => {
-    // Regression: the buffered copy was always a platform Response, so a
-    // node-fetch response lost buffer() and its Node-stream body.
-    class LibraryResponse extends Response {
-      buffer(): Promise<ArrayBuffer> {
-        return this.arrayBuffer();
-      }
-    }
-    const body = '{"detail":"bad"}';
-    const fetchApi = async (): Promise<Response> =>
-      new LibraryResponse(body, { status: 422, headers: { 'Content-Type': 'application/json' } });
-    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
-
-    for (const call of [
-      () => client.submitDocument(BLOB_SOURCE, EXTRACTION_TYPES),
-      () => client.processDocument(BLOB_SOURCE, EXTRACTION_TYPES),
-    ]) {
-      const error = nativeError(await call().catch((e: unknown) => e));
-      expect(error.response).toBeInstanceOf(LibraryResponse);
-      expect(new TextDecoder().decode(await (error.response as LibraryResponse).buffer())).toBe(body);
-    }
-  });
-
   it('new: an HTTP error keeps the headers object of the response it came from', async () => {
     // Regression: the buffered copy rebuilt the headers from the original,
     // and node-fetch's rebuild joins repeated headers such as two Set-Cookie

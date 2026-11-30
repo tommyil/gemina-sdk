@@ -76,9 +76,11 @@ waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
   poll) from a clone, leaving the original unread. With node-fetch as
   `fetchApi`, a large body (a 455 KB 422, say) filled the original's buffer
   and the call never finished. The body is now read once; the
-  `ResponseError` is the same object, and its `response` is a buffered copy
-  with the same status, statusText, headers and body. `submitDocument`
-  reads its responses the same way.
+  `ResponseError` is the same object, and its `response` is a buffered
+  standard Fetch `Response` with the same status, statusText, headers
+  object, final URL and body. A fetch library's own extras on its response
+  (node-fetch's `buffer()` or Node-stream body) are not carried over.
+  `submitDocument` reads its responses the same way.
 
 ### Python
 

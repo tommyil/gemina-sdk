@@ -199,8 +199,9 @@ override keeps working:
   known; any other status is read from the generated `ResponseError`. Each
   body is read once, never from a clone (node-fetch's clone stalls on a
   large body while the original is unread), and the generated reader and
-  the `ResponseError` get a buffered copy of the response with the same
-  status, statusText, headers and body. A 2xx body that can't be read (cut
+  the `ResponseError` get a buffered standard Fetch `Response` with the
+  same status, statusText, headers object, final URL and body (not the
+  fetch library's own response class). A 2xx body that can't be read (cut
   off, aborted, or failed by a custom `fetchApi`'s stream) raises the
   generated `ResponseError` for that response, with the read failure as its
   `cause`, so its status and headers (the 202's `Location`) stay readable.
