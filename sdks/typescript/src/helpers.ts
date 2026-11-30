@@ -867,6 +867,8 @@ async function readBodyOnce(
   try {
     bytes = await response.arrayBuffer();
   } catch (failure) {
+    // A body that fails as the original's did needs a web stream, which only
+    // the platform's Response takes.
     const failing = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.error(failure);
@@ -874,9 +876,12 @@ async function readBodyOnce(
     });
     return { ok: false, failure, response: keepOrigin(new Response(failing, init), response) };
   }
-  // A null-body status refuses any body, even an empty one; any other status
-  // keeps an empty body readable, as the original was.
-  const copy = keepOrigin(new Response(NULL_BODY_STATUSES.has(response.status) ? null : bytes, init), response);
+  // Built with the original's own class, so a fetchApi's response type (and
+  // its API, such as node-fetch's buffer() and Node-stream body) carries
+  // over. A null-body status refuses any body, even an empty one; any other
+  // status keeps an empty body readable, as the original was.
+  const ResponseClass = response.constructor as typeof Response;
+  const copy = keepOrigin(new ResponseClass(NULL_BODY_STATUSES.has(response.status) ? null : bytes, init), response);
   return { ok: true, text: new TextDecoder().decode(bytes), response: copy };
 }
 

@@ -1341,7 +1341,10 @@ describe('GeminaClient.submitDocument', () => {
     expect(valuesOf(parts, 'evaluation')).toEqual(['false']);
     expect(valuesOf(parts, 'correction')).toEqual(['true']);
     expect(valuesOf(parts, 'include_coordinates')).toEqual(['false']);
-    expect(valuesOf(parts, 'file')).toEqual(['fake-image-bytes']);
+    const files = parts.filter((part) => part.name === 'file');
+    expect(files.map((part) => [part.filename, part.type, part.value])).toEqual([
+      ['blob', 'image/png', 'fake-image-bytes'],
+    ]);
   });
 
   it('new: a URL source goes to /requests/web once and returns the accepted body', async () => {
@@ -1682,6 +1685,29 @@ describe('GeminaClient.submitDocument', () => {
       const error = nativeError(await call().catch((e: unknown) => e));
       expect(error.response.status).toBe(422);
       expect([error.response.url, error.response.redirected, error.response.type]).toEqual([finalUrl, true, 'basic']);
+    }
+  });
+
+  it("new: an HTTP error's response keeps the fetchApi's own response class", async () => {
+    // Regression: the buffered copy was always a platform Response, so a
+    // node-fetch response lost buffer() and its Node-stream body.
+    class LibraryResponse extends Response {
+      buffer(): Promise<ArrayBuffer> {
+        return this.arrayBuffer();
+      }
+    }
+    const body = '{"detail":"bad"}';
+    const fetchApi = async (): Promise<Response> =>
+      new LibraryResponse(body, { status: 422, headers: { 'Content-Type': 'application/json' } });
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const call of [
+      () => client.submitDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+      () => client.processDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+    ]) {
+      const error = nativeError(await call().catch((e: unknown) => e));
+      expect(error.response).toBeInstanceOf(LibraryResponse);
+      expect(new TextDecoder().decode(await (error.response as LibraryResponse).buffer())).toBe(body);
     }
   });
 
