@@ -1,6 +1,7 @@
 package co.gemina.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.io.File;
@@ -111,10 +112,13 @@ class GeminaApiClientContentTypeTest {
         assertEquals(MediaType.parse("application/octet-stream"), contentType);
     }
 
-    /** A client that chooses every file part's type itself. */
+    /** A client that chooses every file part's type itself, and records the file it was asked about. */
     private static final class FixedTypeGeminaApiClient extends GeminaApiClient {
+        File askedAbout;
+
         @Override
         public String guessContentTypeFromFile(File file) {
+            askedAbout = file;
             return "application/x-chosen-by-subclass";
         }
     }
@@ -124,10 +128,13 @@ class GeminaApiClientContentTypeTest {
         File file = tempDir.resolve("scan.pdf").toFile();
         Files.write(file.toPath(), PNG_BYTES);
 
-        MultipartBody multipart = (MultipartBody) new FixedTypeGeminaApiClient()
+        FixedTypeGeminaApiClient client = new FixedTypeGeminaApiClient();
+        MultipartBody multipart = (MultipartBody) client
                 .buildRequestBodyMultipart(Collections.<String, Object>singletonMap("file", file));
 
         assertEquals(MediaType.parse("application/x-chosen-by-subclass"), multipart.part(0).body().contentType());
+        // The subclass gets the caller's File itself, so it can open it.
+        assertSame(file, client.askedAbout);
     }
 
     @Test
