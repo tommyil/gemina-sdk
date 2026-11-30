@@ -933,15 +933,21 @@ API_UPLOAD_MEDIA_TYPES = {
 
 #: Run in a fresh interpreter: the ``mimetypes`` registry is replaced by a
 #: fresh ``MimeTypes`` (only CPython's built-in table: ``init(files=[])``
-#: would still read the system's files) before ``gemina`` is imported, so
-#: every mapping it shows comes from importing the SDK. It prints what the
-#: registry and the generated serializer's file parts say for each extension.
+#: would still read the system's files), and every tested extension is then
+#: mapped to a wrong type, as an application's own registration might do,
+#: before ``gemina`` is imported. CPython's table already knows most of the
+#: extensions, so without that seed a missing SDK registration could pass;
+#: with it, every right mapping the probe shows was made by importing the
+#: SDK. It prints what the registry and the generated serializer's file parts
+#: say for each extension.
 _IMPORT_PROBE = """
 import json, mimetypes, sys, tempfile, pathlib
 mimetypes._db = mimetypes.MimeTypes()
+extensions = json.loads(sys.argv[1])
+for extension in extensions:
+    mimetypes.add_type("application/x-wrong-before-import", extension)
 import gemina
 from gemina.generated.api_client import ApiClient
-extensions = json.loads(sys.argv[1])
 with tempfile.TemporaryDirectory() as directory:
     parts = {}
     for extension in extensions:
