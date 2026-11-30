@@ -283,6 +283,10 @@ namespace Gemina.Sdk.Tests
             var error = Assert.IsType<ApiException>((await SubmitAgainstAsync(new Reply(422, body), url)).Outcome);
             Assert.Equal(422, error.ErrorCode);
             Assert.Equal(body, error.ErrorContent);
+            // A content header: RestSharp keeps these apart from the ordinary
+            // headers, so a transport that copied only those would drop it.
+            Assert.True(error.Headers.ContainsKey("Content-Type"), "headers present: " + string.Join(", ", error.Headers.Keys));
+            Assert.Contains("application/json", error.Headers["Content-Type"]);
         }
 
         [Theory]
