@@ -322,8 +322,10 @@ namespace Gemina.Sdk.Tests
         {
             // Regression: C#'s submit paths treat only >= 400 as an error, so a
             // 3xx reached result handling.
-            var error = Assert.IsType<ApiException>((await SubmitAgainstAsync(new Reply(307, ""), url)).Outcome);
+            const string body = "<p>moved, no Location</p>";
+            var error = Assert.IsType<ApiException>((await SubmitAgainstAsync(new Reply(307, body), url)).Outcome);
             Assert.Equal(307, error.ErrorCode);
+            Assert.Equal(body, error.ErrorContent);
         }
 
         [Fact]
