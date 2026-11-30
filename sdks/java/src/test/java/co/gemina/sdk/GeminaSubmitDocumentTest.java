@@ -1,5 +1,6 @@
 package co.gemina.sdk;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -189,6 +190,9 @@ class GeminaSubmitDocumentTest {
         assertEquals("false", text(form.single("evaluation")));
         assertEquals("true", text(form.single("correction")));
         assertEquals("false", text(form.single("include_coordinates")));
+        MultipartForm.Part file = form.single("file");
+        assertEquals("invoice.png", file.utf8Filename());
+        assertArrayEquals(PNG_BYTES, file.body);
     }
 
     private static String text(MultipartForm.Part part) {
