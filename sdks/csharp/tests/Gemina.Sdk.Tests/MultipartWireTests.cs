@@ -747,7 +747,7 @@ namespace Gemina.Sdk.Tests
             // (--b\r\n\r\n--b--\r\n), which the API answers with a 400.
             var (request, response) = await CaptureResumeAsync(null, sync);
 
-            Assert.Equal(ResumePath, request.Path);
+            Assert.Equal(("POST", ResumePath), (request.Method, request.Path));
             AssertBodyless(request);
             Assert.Equal("probe-key", request.RequestHeaders["X-API-Key"]);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);

@@ -315,6 +315,7 @@ class GeminaSubmitDocumentTest {
         ApiException error = nativeError(submit(422, body, url));
         assertEquals(422, error.getCode());
         assertEquals(body, error.getResponseBody());
+        assertEquals(Collections.singletonList("application/json"), error.getResponseHeaders().get("content-type"));
     }
 
     @ParameterizedTest
