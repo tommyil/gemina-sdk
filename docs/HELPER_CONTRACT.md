@@ -201,10 +201,8 @@ override keeps working:
 - **Python:** a per-call view of the API client, which also reads any 2xx
   body on both routes (the deserializer's `2XX` fallback; the generated map
   has only 202 and 422). An instance or subclass override of the generated
-  submit is called as it is, on a stand-in sharing `client.documents`'
-  attributes, so state the override changes stays on the configured
-  object; a subclass override that calls the generated method through
-  `super()` still sends through the per-call view.
+  submit is called as it is, on a per-call shallow copy of
+  `client.documents`.
 - **C#:** URL submits read the status and raw content of the typed
   `CreateWebDocumentProcessingRequestWithHttpInfoAsync`; file submits read
   the helper transport's raw response.
