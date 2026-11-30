@@ -473,10 +473,12 @@ class GeminaClient:
         """Whether ``client.documents`` is the generated ``DocumentApi`` (or
         a subclass), the only group with an ``api_client`` the helper's
         submits can view. A replacement may have none (a URL-only group,
-        say), so the helpers call it as it is."""
+        say), so the helpers call it as it is. The concrete type decides,
+        not ``isinstance``: a mock autospecced from ``DocumentApi`` passes
+        ``isinstance`` but has no ``api_client``."""
         from gemina.generated.api.document_api import DocumentApi
 
-        return isinstance(self.documents, DocumentApi)
+        return issubclass(type(self.documents), DocumentApi)
 
     def _submit_api(self, api_client: Any) -> Any:
         """``client.documents`` as configured, but sending through
@@ -661,9 +663,10 @@ class GeminaClient:
         An overridden submit (a ``DocumentApi`` subclass, or an instance
         attribute such as a test mock) is called as it is; when it returns
         only a result, ``http_status`` and ``response_body`` stay ``None``.
-        A replaced ``client.documents`` that is not a ``DocumentApi`` is
-        called as it is too, on both routes, without a view of the response,
-        so those two stay ``None``.
+        A replaced ``client.documents`` whose type is not ``DocumentApi`` or
+        a subclass (a mock autospecced from it, say) is called as it is too,
+        on both routes, without a view of the response, so those two stay
+        ``None``.
         """
         view = (
             _SubmitResponseView(self.documents.api_client)
@@ -707,8 +710,9 @@ class GeminaClient:
         ``options`` are the endpoint's optional fields. ``response_view``
         (``submit_document``'s) is the API client the submit sends through;
         without one the generated client is used as configured. A replaced
-        ``client.documents`` that is not a ``DocumentApi`` is called as it
-        is on both routes, without the file submit's multipart view. Errors
+        ``client.documents`` whose type is not ``DocumentApi`` or a subclass
+        is called as it is on both routes, without the file submit's
+        multipart view. Errors
         pass through as the submit raised them.
         """
         if not extraction_types:

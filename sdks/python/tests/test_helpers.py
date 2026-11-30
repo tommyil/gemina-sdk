@@ -826,6 +826,9 @@ async def test_regression_submits_on_a_replaced_document_group_without_api_clien
     group without one (as 0.17.2 allowed) failed with ``AttributeError``:
     first on URL submits, then on file submits. Both routes call it as it
     is, the file submit with the helper's arguments and no multipart view."""
+    from unittest import mock
+
+    from gemina.generated.api.document_api import DocumentApi
 
     class ReplacedDocuments:
         def __init__(self):
@@ -862,6 +865,38 @@ async def test_regression_submits_on_a_replaced_document_group_without_api_clien
     assert [(upload["external_id"], upload["extraction_types"], upload["file"]) for upload in documents.uploaded] == [
         ("inv-44", TYPES, ("document.png", PNG_BYTES)),
         ("inv-45", TYPES, ("document.png", PNG_BYTES)),
+    ]
+
+    # Regression: a group autospecced from DocumentApi passes isinstance but
+    # has no api_client, so the helpers read it and failed with
+    # AttributeError on both routes before calling the configured submit.
+    autospecced = mock.create_autospec(DocumentApi, instance=True)
+    autospecced.create_web_document_processing_request.return_value = make_result(ResponseStatus.SUCCESS)
+    autospecced.create_document_processing_request.return_value = make_result(ResponseStatus.SUCCESS)
+    install(client, autospecced)
+
+    results = [
+        await client.process_document(
+            UrlSource(SAMPLE_URL), TYPES, external_id="inv-46", _sleep=None, _random=None
+        ),
+        await client.submit_document(UrlSource(SAMPLE_URL), TYPES, external_id="inv-47"),
+        await client.process_document(
+            PNG_BYTES, TYPES, external_id="inv-48", _sleep=None, _random=None
+        ),
+        await client.submit_document(PNG_BYTES, TYPES, external_id="inv-49"),
+    ]
+
+    assert [result.status for result in results] == [ResponseStatus.SUCCESS] * 4
+    assert [
+        (str(call.args[0].url), call.args[0].external_id)
+        for call in autospecced.create_web_document_processing_request.await_args_list
+    ] == [(SAMPLE_URL, "inv-46"), (SAMPLE_URL, "inv-47")]
+    assert [
+        (call.kwargs["external_id"], call.kwargs["extraction_types"], call.kwargs["file"])
+        for call in autospecced.create_document_processing_request.await_args_list
+    ] == [
+        ("inv-48", TYPES, ("document.png", PNG_BYTES)),
+        ("inv-49", TYPES, ("document.png", PNG_BYTES)),
     ]
 
 
