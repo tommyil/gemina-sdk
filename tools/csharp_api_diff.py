@@ -14,12 +14,14 @@ an addition only its ``+`` line, so an allowlisted new overload can't hide a
 removed one. Lines starting with ``#`` are comments.
 
 The builds never touch this checkout: the sources are copied into a new
-directory inside ``--workdir`` (the working tree's ``sdks/csharp`` and
-``tools/csharp_api_dump`` without ``bin/`` and ``obj/``, or that directory
-itself when ``--workdir`` lies inside them; ``sdks/csharp`` at ``--base``
-from ``git archive``), and only that directory is mounted. The
-container runs as root, because the .NET CLI's first-run NuGet migration fails
-without it on some hosts, and hands that directory back to the invoking user.
+temporary directory outside it (the working tree's ``sdks/csharp`` and
+``tools/csharp_api_dump`` without ``bin/``, ``obj/`` or ``--workdir``;
+``sdks/csharp`` at ``--base`` from ``git archive``), and only that directory
+is mounted. The container runs as root, because the .NET CLI's first-run
+NuGet migration fails without it on some hosts, and hands that directory back
+to the invoking user; it is removed when the run ends. ``--workdir`` receives
+only the two API dumps, ``base.api`` and ``current.api``, replacing an earlier
+run's.
 
 Usage:
     python tools/csharp_api_diff.py --base v0.17.2 [--expect FILE] [--workdir DIR]
@@ -44,7 +46,7 @@ DUMPER = "tools/csharp_api_dump/ApiDump.csproj"
 # What the builds read from the working tree.
 SOURCES = ("sdks/csharp", "tools/csharp_api_dump")
 
-# Runs inside the container: /work is the staged build directory, holding the
+# Runs inside the container: /work is the staging directory, holding the
 # working tree's sources in current/ and --base's in base/. Each tree's library
 # is built with its package references copied next to it, so the dumper can
 # resolve them. Everything the container writes is under /work.
@@ -64,21 +66,21 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True)
 
 
-def stage_sources(repo: Path, base: str, build: Path) -> None:
+def stage_sources(repo: Path, base: str, build: Path, workdir: Path) -> None:
     """Copy the build inputs into ``build``: ``repo``'s working-tree
     ``SOURCES`` (without ``bin/`` and ``obj/``) into ``current/``, and
     ``sdks/csharp`` at ``base`` into ``base/``.
 
-    ``build`` may lie inside a source (``--workdir sdks/csharp/.api-diff``),
-    so the copy skips it: copying it would copy the copy being made.
+    ``workdir`` may lie inside a source (``--workdir sdks/csharp/.api-diff``),
+    so the copy skips it: nothing a run leaves there reaches a build.
     """
-    build = build.resolve()
+    workdir = workdir.resolve()
 
     def skipped(directory: str, names: list[str]) -> set[str]:
         return {
             name
             for name in names
-            if name in ("bin", "obj") or Path(directory, name).resolve() == build
+            if name in ("bin", "obj") or Path(directory, name).resolve() == workdir
         }
 
     for source in SOURCES:
@@ -93,19 +95,24 @@ def stage_sources(repo: Path, base: str, build: Path) -> None:
 
 
 def build_and_dump(base: str, workdir: Path) -> tuple[Path, Path]:
-    """Return the API dumps of ``base`` and of the working tree, built in a
-    new directory inside ``workdir``."""
-    build = Path(tempfile.mkdtemp(prefix="build-", dir=workdir))
-    stage_sources(REPO_ROOT, base, build)
-    run([
-        "docker", "run", "--rm", "-u", "0",
-        "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "-e", "DOTNET_NOLOGO=1",
-        "-e", f"OWNER={os.getuid()}:{os.getgid()}",
-        "-e", f"LIBRARY={LIBRARY}", "-e", f"DUMPER={DUMPER}",
-        "-v", f"{build}:/work",
-        DOTNET_IMAGE, "sh", "-c", CONTAINER_SCRIPT,
-    ])
-    return build / "base.api", build / "current.api"
+    """Return the API dumps of ``base`` and of the working tree, copied into
+    ``workdir`` from a build in a new temporary directory, which is removed."""
+    build = Path(tempfile.mkdtemp(prefix="csharp-api-build-"))
+    try:
+        stage_sources(REPO_ROOT, base, build, workdir)
+        run([
+            "docker", "run", "--rm", "-u", "0",
+            "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "-e", "DOTNET_NOLOGO=1",
+            "-e", f"OWNER={os.getuid()}:{os.getgid()}",
+            "-e", f"LIBRARY={LIBRARY}", "-e", f"DUMPER={DUMPER}",
+            "-v", f"{build}:/work",
+            DOTNET_IMAGE, "sh", "-c", CONTAINER_SCRIPT,
+        ])
+        for dump in ("base.api", "current.api"):
+            shutil.copyfile(build / dump, workdir / dump)
+    finally:
+        shutil.rmtree(build)
+    return workdir / "base.api", workdir / "current.api"
 
 
 def read_dump(path: Path) -> dict[str, set[str]]:
@@ -162,7 +169,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", required=True, help="git ref to compare against, e.g. v0.17.2")
     parser.add_argument("--expect", type=Path, help="allowlist: the signatures that must differ, and no others")
-    parser.add_argument("--workdir", type=Path, help="where builds and dumps go (default: a new temporary directory)")
+    parser.add_argument("--workdir", type=Path, help="where the two API dumps go (default: a new temporary directory)")
     args = parser.parse_args()
 
     expected = read_expected(args.expect) if args.expect is not None else None

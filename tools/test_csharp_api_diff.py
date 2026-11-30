@@ -71,50 +71,123 @@ def empty_tar() -> bytes:
     return buffer.getvalue()
 
 
+def git_repo(root: Path) -> Path:
+    """A repository at ``root`` with ``sdks/csharp/src/A.cs`` and the dumper
+    directory committed and tagged ``base``; returns the library directory."""
+    library = root / "sdks" / "csharp" / "src"
+    library.mkdir(parents=True)
+    (root / "tools" / "csharp_api_dump").mkdir(parents=True)
+    (root / "tools" / "csharp_api_dump" / "Program.cs").write_text("dumper")
+    (library / "A.cs").write_text("released")
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "."], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "base"], check=True)
+    subprocess.run(git + ["tag", "base"], check=True)
+    return library
+
+
+class FakeDocker:
+    """Stands in for ``subprocess.run``: ``git archive`` gets an empty tar,
+    and ``docker run`` records its command and the files staged in its mount,
+    then writes the two dumps there as the container would."""
+
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+        self.staged: list[list[str]] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.commands.append(list(cmd))
+        if cmd[0] == "docker":
+            build = Path(self.mounts()[-1].removesuffix(":/work"))
+            self.staged.append(sorted(str(path.relative_to(build)) for path in build.rglob("*")))
+            for dump in ("base.api", "current.api"):
+                (build / dump).write_text(f"{dump}\tsignature\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout=empty_tar() if "archive" in cmd else None)
+
+    def mounts(self) -> list[str]:
+        return [
+            cmd[i + 1] for cmd in self.commands if cmd[0] == "docker" for i, arg in enumerate(cmd) if arg == "-v"
+        ]
+
+
 class BuildIsolationTest(unittest.TestCase):
-    def test_the_container_sees_and_hands_back_only_its_own_build_directory(self) -> None:
+    def test_the_container_sees_and_hands_back_only_a_build_directory_outside_the_workdir(self) -> None:
         # Regression: the checkout and the whole --workdir were mounted and
-        # chowned, so the root container changed files it never created.
-        commands: list[list[str]] = []
-
-        def fake_run(cmd, **kwargs):
-            commands.append(list(cmd))
-            return subprocess.CompletedProcess(cmd, 0, stdout=empty_tar() if "archive" in cmd else None)
-
+        # chowned, so the root container changed files it never created. Then
+        # the build directory was made inside --workdir and kept there.
+        docker = FakeDocker()
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(
-            csharp_api_diff.subprocess, "run", side_effect=fake_run
+            csharp_api_diff.subprocess, "run", side_effect=docker
         ):
             workdir = Path(directory)
             (workdir / "unrelated.txt").write_text("not the tool's")
-            base_dump, _ = csharp_api_diff.build_and_dump("v0.17.2", workdir)
+            dumps = csharp_api_diff.build_and_dump("v0.17.2", workdir)
 
-        (docker,) = [cmd for cmd in commands if cmd[0] == "docker"]
-        mounts = [docker[i + 1] for i, arg in enumerate(docker) if arg == "-v"]
-        build = base_dump.parent
-        self.assertEqual(build.parent, workdir)
-        self.assertEqual(mounts, [f"{build}:/work"])
-        self.assertIn("""trap 'chown -R "$OWNER" /work' EXIT""", docker[-1])
-        self.assertEqual(docker[-1].count("chown"), 1)
+            self.assertEqual(dumps, (workdir / "base.api", workdir / "current.api"))
+            self.assertEqual(sorted(path.name for path in workdir.iterdir()), ["base.api", "current.api", "unrelated.txt"])
+            self.assertEqual(dumps[0].read_text(), "base.api\tsignature\n")
+
+        (mount,) = docker.mounts()
+        build = Path(mount.removesuffix(":/work"))
+        self.assertFalse(build.is_relative_to(workdir))
+        self.assertFalse(build.is_relative_to(csharp_api_diff.REPO_ROOT))
+        self.assertFalse(build.exists())
+        (container,) = [cmd for cmd in docker.commands if cmd[0] == "docker"]
+        self.assertIn("""trap 'chown -R "$OWNER" /work' EXIT""", container[-1])
+        self.assertEqual(container[-1].count("chown"), 1)
+
+    def test_a_failed_build_removes_its_build_directory_and_writes_no_dumps(self) -> None:
+        docker = FakeDocker()
+
+        def failing(cmd, **kwargs):
+            docker(cmd, **kwargs)
+            if cmd[0] == "docker":
+                raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=empty_tar())
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            csharp_api_diff.subprocess, "run", side_effect=failing
+        ):
+            workdir = Path(directory)
+            with self.assertRaises(subprocess.CalledProcessError):
+                csharp_api_diff.build_and_dump("v0.17.2", workdir)
+
+            self.assertEqual(list(workdir.iterdir()), [])
+        (mount,) = docker.mounts()
+        self.assertFalse(Path(mount.removesuffix(":/work")).exists())
+
+    def test_a_second_run_in_the_same_in_source_workdir_stages_what_the_first_did(self) -> None:
+        # Regression: each run left its build directory in --workdir, and with
+        # --workdir inside sdks/csharp the next run copied it into its own
+        # build, where the library's compile glob could pick up its sources.
+        docker = FakeDocker()
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            csharp_api_diff.subprocess, "run", side_effect=docker
+        ):
+            repo = Path(directory, "repo")
+            library = git_repo(repo)
+            workdir = library / "Gemina.Sdk" / "api-diff"
+            workdir.mkdir(parents=True)
+            with mock.patch.object(csharp_api_diff, "REPO_ROOT", repo):
+                csharp_api_diff.build_and_dump("base", workdir)
+                csharp_api_diff.build_and_dump("base", workdir)
+
+            self.assertEqual(sorted(path.name for path in workdir.iterdir()), ["base.api", "current.api"])
+        first, second = docker.staged
+        self.assertEqual(first, second)
+        self.assertFalse([path for path in first if "api-diff" in path])
 
     def test_staging_copies_the_working_tree_without_build_output_and_the_base_from_git(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo, build = Path(directory, "repo"), Path(directory, "build")
-            library = repo / "sdks" / "csharp" / "src"
-            library.mkdir(parents=True)
-            (repo / "tools" / "csharp_api_dump").mkdir(parents=True)
-            (repo / "tools" / "csharp_api_dump" / "Program.cs").write_text("dumper")
-            (library / "A.cs").write_text("released")
-            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
-            subprocess.run(git[:3] + ["init", "-q"], check=True)
-            subprocess.run(git + ["add", "."], check=True)
-            subprocess.run(git + ["commit", "-q", "-m", "base"], check=True)
-            subprocess.run(git + ["tag", "base"], check=True)
+            library = git_repo(repo)
             (library / "A.cs").write_text("working")
             for output in ("bin", "obj"):
                 (library / output).mkdir()
                 (library / output / "Gemina.Sdk.dll").write_text("stale")
 
-            csharp_api_diff.stage_sources(repo, "base", build)
+            csharp_api_diff.stage_sources(repo, "base", build, Path(directory, "workdir"))
 
             current = build / "current" / "sdks" / "csharp" / "src"
             self.assertEqual((current / "A.cs").read_text(), "working")
@@ -124,31 +197,22 @@ class BuildIsolationTest(unittest.TestCase):
             self.assertEqual((build / "base" / "sdks" / "csharp" / "src" / "A.cs").read_text(), "released")
             self.assertFalse((build / "base" / "tools").exists())
 
-    def test_staging_skips_a_build_directory_inside_the_sources(self) -> None:
-        # Regression: with --workdir inside sdks/csharp, the copy of
-        # sdks/csharp walked into the build directory it was filling and
-        # failed before the comparison.
+    def test_staging_skips_a_workdir_inside_the_sources(self) -> None:
+        # With --workdir inside sdks/csharp, an earlier run's dumps there stay
+        # out of the build (the copy once walked into the build directory it
+        # was filling there, and failed).
         with tempfile.TemporaryDirectory() as directory:
-            repo = Path(directory, "repo")
-            library = repo / "sdks" / "csharp" / "src"
-            library.mkdir(parents=True)
-            (repo / "tools" / "csharp_api_dump").mkdir(parents=True)
-            (library / "A.cs").write_text("working")
-            git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
-            subprocess.run(git[:3] + ["init", "-q"], check=True)
-            subprocess.run(git + ["add", "."], check=True)
-            subprocess.run(git + ["commit", "-q", "-m", "base"], check=True)
-            subprocess.run(git + ["tag", "base"], check=True)
+            repo, build = Path(directory, "repo"), Path(directory, "build")
+            library = git_repo(repo)
             workdir = repo / "sdks" / "csharp" / ".api-diff"
             workdir.mkdir()
-            build = Path(tempfile.mkdtemp(prefix="build-", dir=workdir))
+            (workdir / "base.api").write_text("an earlier run's dump")
 
-            csharp_api_diff.stage_sources(repo, "base", build)
+            csharp_api_diff.stage_sources(repo, "base", build, workdir)
 
             current = build / "current" / "sdks" / "csharp"
-            self.assertEqual((current / "src" / "A.cs").read_text(), "working")
-            self.assertEqual(sorted(path.name for path in (current / ".api-diff").iterdir()), [])
-            self.assertEqual((build / "base" / "sdks" / "csharp" / "src" / "A.cs").read_text(), "working")
+            self.assertEqual((current / "src" / "A.cs").read_text(), "released")
+            self.assertFalse((current / ".api-diff").exists())
 
 
 if __name__ == "__main__":
