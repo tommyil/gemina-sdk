@@ -10,7 +10,6 @@ without waiting).
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import mimetypes
 import os
@@ -470,20 +469,37 @@ class GeminaClient:
         return self._webhooks
 
     def _submit_api(self, api_client: Any) -> Any:
-        """``client.documents`` as configured, but sending through
+        """``client.documents`` for one submit, sending through
         ``api_client``, a view of its own client; used only by the helper's
         submits.
 
-        A shallow copy per call keeps whatever the caller configured: a
-        replaced ``api_client`` (so the submit uses the same host, auth and
-        pool as the polls), a ``DocumentApi`` subclass, or an instance-level
-        override of a submit method, such as a test mock. Only the copy's
-        ``api_client`` changes; the generated ``DocumentApi`` holds nothing
-        else, and ``client.documents`` itself is never modified.
+        The submit runs on a stand-in that shares ``client.documents``'
+        attributes (its ``__dict__``), so it calls whatever the caller
+        configured, and any state a submit changes stays on the configured
+        object: an instance-level override of a submit method (a test mock,
+        say), or a ``DocumentApi`` subclass's own attributes. The stand-in's
+        class is a subclass of ``client.documents``' class, made for this
+        call, whose read-only ``api_client`` property returns ``api_client``.
+        A subclass override therefore runs as written, ``super()`` included,
+        and the generated method it reaches sends through this call's view,
+        so overlapping submits never share a view. ``client.documents`` keeps
+        its own ``api_client`` (replaced or not; the view wraps the one it
+        holds at that moment).
         """
-        documents = copy.copy(self.documents)
-        documents.api_client = api_client
-        return documents
+        documents = self.documents
+        configured = type(documents)
+        per_call = type(configured)(
+            configured.__name__,
+            (configured,),
+            {
+                "__module__": configured.__module__,
+                "__qualname__": configured.__qualname__,
+                "api_client": property(lambda _self: api_client),
+            },
+        )
+        stand_in = object.__new__(per_call)
+        object.__setattr__(stand_in, "__dict__", vars(documents))
+        return stand_in
 
     # -- stateful chat convenience -------------------------------------------
 
@@ -695,10 +711,8 @@ class GeminaClient:
             raise ValueError("extraction_types must be a non-empty list")
         if external_id is None:
             external_id = uuid.uuid4().hex
-        api_client = self.documents.api_client if response_view is None else response_view
-
         if isinstance(source, UrlSource):
-            documents = self.documents if response_view is None else self._submit_api(api_client)
+            documents = self.documents if response_view is None else self._submit_api(response_view)
             return await documents.create_web_document_processing_request(
                 WebDocumentUploadInDTO(
                     url=source.url,
@@ -707,6 +721,7 @@ class GeminaClient:
                     **options,
                 )
             )
+        api_client = self.documents.api_client if response_view is None else response_view
         return await self._submit_api(
             _ListFormApiClient(api_client)
         ).create_document_processing_request(

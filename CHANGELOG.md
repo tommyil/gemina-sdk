@@ -77,6 +77,10 @@ waiting. Spec snapshot unchanged (`gemina-1.12.0.json`).
   non-strict MIME type. The SDK now registers the API's whole format table
   with `mimetypes` (PDF, PNG, JPEG, GIF, WebP, HEIC with `.hif`, HEIF, AVIF),
   not just HEIC/HEIF/AVIF.
+- A `DocumentApi` subclass's own state, changed by its submit override, was
+  lost: `process_document`'s file submit ran the override on a copy of
+  `client.documents`. The helpers' submits now run on a stand-in that shares
+  the configured object's attributes.
 
 ### C#
 

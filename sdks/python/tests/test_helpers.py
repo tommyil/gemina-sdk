@@ -815,9 +815,90 @@ async def test_regression_document_api_subclass_override_is_honoured(client):
         for name, value in text_fields(multipart_parts(submit))
         if name == "extraction_types"
     ] == ["invoice_headers", "invoice_line_items"]
-    # The configured operation keeps its own client; only the per-call copy
-    # carries the multipart view.
+    # The configured operation keeps its own client; only the submit's
+    # stand-in carries the multipart view.
     assert client.documents.api_client is client.api_client
+
+
+async def test_regression_url_submit_on_a_replaced_document_group_without_api_client(client):
+    """Regression: ``process_document`` read ``client.documents.api_client``
+    before choosing the route, so a replaced document group implementing only
+    the URL submit (as 0.17.2 allowed) failed with ``AttributeError``."""
+
+    class UrlOnlyDocuments:
+        def __init__(self):
+            self.submitted = []
+
+        async def create_web_document_processing_request(self, dto):
+            self.submitted.append(dto)
+            return make_result(ResponseStatus.SUCCESS)
+
+    documents = UrlOnlyDocuments()
+    install(client, documents)
+
+    result = await client.process_document(
+        UrlSource(SAMPLE_URL), TYPES, external_id="inv-42", _sleep=None, _random=None
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    assert [(str(dto.url), dto.external_id) for dto in documents.submitted] == [(SAMPLE_URL, "inv-42")]
+
+
+@pytest.mark.parametrize("route", ["file", "url"])
+@pytest.mark.parametrize("helper", ["process_document", "submit_document"])
+async def test_regression_subclass_state_set_during_a_submit_stays_on_the_configured_group(
+    client, route, helper
+):
+    """Regression: the submit ran on a shallow copy of ``client.documents``,
+    so a ``DocumentApi`` subclass's own state, changed by its override, was
+    lost after every call. The override still reaches the generated method
+    with the helper's encoding and response capture."""
+    from gemina.generated.api.document_api import DocumentApi
+
+    class CountingDocumentApi(DocumentApi):
+        def __init__(self, api_client):
+            super().__init__(api_client)
+            self.calls = 0
+            self.seen = []
+
+        def _count(self):
+            self.calls += 1
+            self.seen.append(self.calls)
+
+        async def create_document_processing_request(self, **kwargs):
+            self._count()
+            return await super().create_document_processing_request(**kwargs)
+
+        async def create_web_document_processing_request(self, web_document_upload_in_dto, **kwargs):
+            self._count()
+            return await super().create_web_document_processing_request(
+                web_document_upload_in_dto, **kwargs
+            )
+
+    fake = FakeGeminaApi(submit=Reply(202, ACCEPTED_BODY), polls=[make_result(ResponseStatus.SUCCESS)] * 2)
+    serve(client, fake)
+    documents = CountingDocumentApi(client.api_client)
+    client._documents = documents
+    source = PNG_BYTES if route == "file" else UrlSource(SAMPLE_URL)
+    types = [UploadExtractionTypeEnum.INVOICE_HEADERS, UploadExtractionTypeEnum.INVOICE_LINE_ITEMS]
+
+    for _ in range(2):
+        if helper == "submit_document":
+            await client.submit_document(source, types)
+        else:
+            await client.process_document(source, types, _sleep=Recorder().sleep, _random=lambda: 0.5)
+
+    assert (documents.calls, documents.seen) == (2, [1, 2])
+    assert client.documents is documents
+    assert documents.api_client is client.api_client
+    assert len(fake.submits) == 2
+    if route == "file":
+        for submit in fake.submits:
+            assert [
+                value
+                for name, value in text_fields(multipart_parts(submit))
+                if name == "extraction_types"
+            ] == ["invoice_headers", "invoice_line_items"]
 
 
 async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
