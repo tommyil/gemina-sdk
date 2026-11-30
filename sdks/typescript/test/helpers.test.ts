@@ -1685,6 +1685,30 @@ describe('GeminaClient.submitDocument', () => {
     }
   });
 
+  it('new: an HTTP error keeps the headers object of the response it came from', async () => {
+    // Regression: the buffered copy rebuilt the headers from the original,
+    // and node-fetch's rebuild joins repeated headers such as two Set-Cookie
+    // values into one. The original object is passed on instead.
+    let sent: Headers | undefined;
+    const fetchApi = async (): Promise<Response> => {
+      const response = new Response('{"detail":"bad"}', {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      });
+      sent = response.headers;
+      return response;
+    };
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const call of [
+      () => client.submitDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+      () => client.processDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+    ]) {
+      const error = nativeError(await call().catch((e: unknown) => e));
+      expect(error.response.headers).toBe(sent);
+    }
+  });
+
   it('new: an HTTP error whose body a custom fetchApi already read keeps the native ResponseError', async () => {
     // Regression: the capture was a middleware, and the generated client
     // clones the response for every middleware before anyone checks its

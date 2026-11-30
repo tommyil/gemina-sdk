@@ -852,7 +852,9 @@ async function readErrorBody(error: ResponseError): Promise<string | undefined> 
  * with) gives `ok: false`, and the copy's body fails with that same error, so
  * the failure stays observable on the response. Only the read is guarded.
  * The copy also keeps the final `url`, `redirected` and `type`, which a
- * constructed `Response` can't take in its init.
+ * constructed `Response` can't take in its init, and the original `headers`
+ * object itself, since rebuilding it can merge repeated headers
+ * (node-fetch joins two `Set-Cookie` values into one).
  */
 async function readBodyOnce(
   response: Response,
@@ -881,9 +883,13 @@ async function readBodyOnce(
 /** The statuses whose response must have a null body (Fetch standard). */
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
 
-/** `copy` with `original`'s final `url`, `redirected` and `type`, which `new Response` sets to defaults. */
+/**
+ * `copy` with `original`'s `headers` object and its final `url`,
+ * `redirected` and `type`, which `new Response` rebuilds or sets to defaults.
+ */
 function keepOrigin(copy: Response, original: Response): Response {
   return Object.defineProperties(copy, {
+    headers: { value: original.headers },
     url: { value: original.url },
     redirected: { value: original.redirected },
     type: { value: original.type },

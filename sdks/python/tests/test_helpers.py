@@ -1561,7 +1561,9 @@ async def test_new_submit_sends_the_exact_external_id_types_end_user_template_an
         include_coordinates=False,
     )
 
-    fields = text_fields(multipart_parts(fake.submits[0]))
+    parts = multipart_parts(fake.submits[0])
+    assert [(p.filename, p.value) for p in parts if p.name == "file"] == [("document.png", PNG_BYTES)]
+    fields = text_fields(parts)
     assert [value for name, value in fields if name == "extraction_types"] == [
         "custom_template",
         "invoice_headers",
