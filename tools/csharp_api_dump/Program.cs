@@ -1,7 +1,9 @@
 // Prints the public API of a .NET assembly, one line per type or member, sorted (ordinal). Each
 // line is "<key>\t<signature>": the key names the type or member (overloads share it), the
 // signature is everything a caller compiles against, including each generic parameter's variance
-// and constraints (a trailing " where T : ..." per constrained parameter).
+// and constraints (a trailing " where T : ..." per constrained parameter) and the required custom
+// modifiers of each parameter and return type (" modreq(...)" after the type: an init accessor's
+// IsExternalInit, an in parameter's InAttribute).
 //
 // Usage: ApiDump <assembly.dll> <dependency-dir>
 //
@@ -115,7 +117,7 @@ internal static class Program
             }
 
             var modifiers = method.IsAbstract ? " abstract" : method.IsVirtual && !method.IsFinal ? " virtual" : "";
-            yield return $"{owner}::{method.Name}\t{owner}::{method.Name}{generic}({Parameters(method)}) : {Name(method.ReturnType)} {Access(method)}{modifiers}{constraints}";
+            yield return $"{owner}::{method.Name}\t{owner}::{method.Name}{generic}({Parameters(method)}) : {Name(method.ReturnType)}{RequiredModifiers(method.ReturnParameter)} {Access(method)}{modifiers}{constraints}";
         }
 
         foreach (var field in type.GetFields(Declared).Where(IsVisible))
@@ -180,7 +182,17 @@ internal static class Program
 
     private static string Parameters(MethodBase method) =>
         string.Join(", ", method.GetParameters().Select(p =>
-            $"{Name(p.ParameterType)} {p.Name}" + (p.HasDefaultValue ? " = " + Literal(p.RawDefaultValue) : "")));
+            $"{Name(p.ParameterType)}{RequiredModifiers(p)} {p.Name}" + (p.HasDefaultValue ? " = " + Literal(p.RawDefaultValue) : "")));
+
+    /// <summary>
+    /// " modreq(T)" for each required custom modifier of <paramref name="parameter"/> (sorted): what
+    /// a caller's compiler must understand to use it, such as an init accessor's IsExternalInit.
+    /// </summary>
+    private static string RequiredModifiers(ParameterInfo parameter) =>
+        string.Concat(parameter.GetRequiredCustomModifiers()
+            .Select(Name)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .Select(name => $" modreq({name})"));
 
     private static string Literal(object value)
     {
