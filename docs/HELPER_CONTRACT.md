@@ -206,7 +206,10 @@ override keeps working:
   `DocumentApi` is called as it is, with no view.
 - **C#:** URL submits read the status and raw content of the typed
   `CreateWebDocumentProcessingRequestWithHttpInfoAsync`; file submits read
-  the helper transport's raw response.
+  the helper transport's raw response. A 2xx with no raw content (an
+  injected `IDocumentApi` or `IAsynchronousClient` that returned only a
+  result) is read from its typed result; any other status keeps its status
+  and headers, raw content or not.
 - **Java:** the helper builds the generated call (`create…Call`, the builder
   the SDK's document group overrides) and reads its response itself.
 - **PHP:** file submits are `processDocument`'s hand-built request; URL

@@ -724,9 +724,11 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// <see cref="SubmitDocumentAsync"/>'s URL submit: the typed generated
-        /// call, read through its status and raw content. An injected
-        /// <see cref="IDocumentApi"/> whose response has no raw content returned
-        /// only a result, which the submit rule reads without response details.
+        /// call, read through its status and raw content. A 2xx with no raw
+        /// content (an injected <see cref="IDocumentApi"/> or
+        /// <see cref="IAsynchronousClient"/> returned only a result) is read
+        /// without response details; any other status keeps its status and
+        /// headers, raw content or not.
         /// </summary>
         private async Task<DocumentProcessingResultOutDTO> SubmitWebOnceAsync(
             WebDocumentUploadInDTO body, CancellationToken cancellationToken)
@@ -756,13 +758,14 @@ namespace Gemina.Sdk
                 throw new ApiException(0, $"Error calling {SubmitWebOperation}: {response.ErrorText}");
             }
 
-            if (response.RawContent == null)
+            var status = (int)response.StatusCode;
+            if (response.RawContent == null && status >= 200 && status <= 299)
             {
                 return SubmitResponses.Accept(response.Data, null);
             }
 
             return SubmitResponses.Accept(
-                new SubmitResponse((int)response.StatusCode, response.RawContent, response.Headers),
+                new SubmitResponse(status, response.RawContent, response.Headers),
                 SubmitWebOperation);
         }
 

@@ -744,6 +744,33 @@ namespace Gemina.Sdk.Tests
         }
 
         [Fact]
+        public async Task SubmitDocumentAsync_New_AConfiguredClientsNon2xxWithoutRawContentKeepsItsStatusAndHeaders()
+        {
+            // Regression: a response with no raw content was read as a result
+            // whatever its status, so a 307 (which the generated exception
+            // factory lets through) became a malformed-response error without
+            // its status and headers.
+            var headers = new Multimap<string, string> { { "Retry-After", "30" } };
+            var asyncClient = new Mock<IAsynchronousClient>(MockBehavior.Strict);
+            asyncClient
+                .Setup(c => c.PostAsync<DocumentProcessingResultOutDTO>(
+                    "/api/v1/documents/requests/web", It.IsAny<RequestOptions>(),
+                    It.IsAny<IReadableConfiguration>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ApiResponse<DocumentProcessingResultOutDTO>(
+                    System.Net.HttpStatusCode.TemporaryRedirect, headers, null));
+            var client = ClientWith();
+            client.Documents = new DocumentApi(
+                new Mock<ISynchronousClient>(MockBehavior.Strict).Object, asyncClient.Object, client.Configuration);
+
+            var error = await Assert.ThrowsAsync<ApiException>(
+                () => client.SubmitDocumentAsync(GeminaDocumentSource.FromUrl("https://example.com/invoice.pdf"), InvoiceHeaders));
+
+            Assert.Equal(307, error.ErrorCode);
+            Assert.Null(error.ErrorContent);
+            Assert.Equal(new[] { "30" }, error.Headers["Retry-After"]);
+        }
+
+        [Fact]
         public async Task ProcessDocumentAsync_Guard_SlowSubmitTimesOutAgainstTheDeadlineThatStartedBeforeIt()
         {
             // The deadline starts before the submit, so a submit slower than the
