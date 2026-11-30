@@ -1315,9 +1315,12 @@ describe('GeminaClient.submitDocument', () => {
   });
 
   it('new: the submit carries the exact external_id, ordered types, end user, template and all five settings', async () => {
+    // Binary bytes, not text: a submit that re-read the file as text would
+    // turn ff 00 fe into ef bf bd 00 ef bf bd.
+    const binary = Uint8Array.of(0xff, 0x00, 0xfe);
     const { requests } = await submitAgainst(
       [{ status: 202, body: ACCEPTED_BODY }],
-      BLOB_SOURCE,
+      new Blob([binary], { type: 'image/png' }),
       ['custom_template', 'invoice_headers'],
       {
         externalId: ATTEMPT_ID,
@@ -1343,7 +1346,7 @@ describe('GeminaClient.submitDocument', () => {
     expect(valuesOf(parts, 'include_coordinates')).toEqual(['false']);
     const files = parts.filter((part) => part.name === 'file');
     expect(files.map((part) => [part.filename, part.type, part.value])).toEqual([
-      ['blob', 'image/png', 'fake-image-bytes'],
+      ['blob', 'image/png', Buffer.from(binary).toString('latin1')],
     ]);
   });
 
