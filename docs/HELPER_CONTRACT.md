@@ -202,7 +202,8 @@ override keeps working:
   body on both routes (the deserializer's `2XX` fallback; the generated map
   has only 202 and 422). An instance or subclass override of the generated
   submit is called as it is, on a per-call shallow copy of
-  `client.documents`.
+  `client.documents`. A replaced `client.documents` that is not a
+  `DocumentApi` is called as it is, with no view.
 - **C#:** URL submits read the status and raw content of the typed
   `CreateWebDocumentProcessingRequestWithHttpInfoAsync`; file submits read
   the helper transport's raw response.

@@ -652,8 +652,19 @@ class GeminaClient:
         An overridden submit (a ``DocumentApi`` subclass, or an instance
         attribute such as a test mock) is called as it is; when it returns
         only a result, ``http_status`` and ``response_body`` stay ``None``.
+        A replaced ``client.documents`` that is not a ``DocumentApi`` is
+        called as it is too, without a view of the response, so those two
+        stay ``None``.
         """
-        view = _SubmitResponseView(self.documents.api_client)
+        from gemina.generated.api.document_api import DocumentApi
+
+        # Only the generated group (or a subclass) has an api_client to view;
+        # a replacement may have none (a URL-only group, say).
+        view = (
+            _SubmitResponseView(self.documents.api_client)
+            if isinstance(self.documents, DocumentApi)
+            else None
+        )
         try:
             result = await self._post_document(
                 source,
@@ -673,7 +684,7 @@ class GeminaClient:
         except ApiException as exc:
             _raise_if_failed_envelope(exc.status, exc.body, native=exc)
             raise
-        return _accept_submission(result, view.response)
+        return _accept_submission(result, view.response if view is not None else None)
 
     async def _post_document(
         self,
@@ -896,10 +907,10 @@ def _accept_submission(
 
     With the response the view kept, its body decides first: a failed
     envelope raises ``GeminaProcessingError``, any other ``failed`` body is
-    malformed. Without one (an overridden submit returned only a result), a
-    ``failed`` result raises ``GeminaProcessingError`` with no response
-    details. Then the submit rule: the three successful terminal statuses
-    return, and every other status needs a correlation id.
+    malformed. Without one (an overridden submit or a replaced group returned
+    only a result), a ``failed`` result raises ``GeminaProcessingError`` with
+    no response details. Then the submit rule: the three successful terminal
+    statuses return, and every other status needs a correlation id.
     """
     if response is not None and result is None:
         # The view leaves only a ``failed`` body unread.

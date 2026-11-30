@@ -821,9 +821,10 @@ async def test_regression_document_api_subclass_override_is_honoured(client):
 
 
 async def test_regression_url_submit_on_a_replaced_document_group_without_api_client(client):
-    """Regression: ``process_document`` read ``client.documents.api_client``
-    before choosing the route, so a replaced document group implementing only
-    the URL submit (as 0.17.2 allowed) failed with ``AttributeError``."""
+    """Regression: ``process_document``, and then ``submit_document``, read
+    ``client.documents.api_client`` before sending, so a replaced document
+    group implementing only the URL submit (as 0.17.2 allowed) failed with
+    ``AttributeError``."""
 
     class UrlOnlyDocuments:
         def __init__(self):
@@ -836,12 +837,16 @@ async def test_regression_url_submit_on_a_replaced_document_group_without_api_cl
     documents = UrlOnlyDocuments()
     install(client, documents)
 
-    result = await client.process_document(
+    processed = await client.process_document(
         UrlSource(SAMPLE_URL), TYPES, external_id="inv-42", _sleep=None, _random=None
     )
+    submitted = await client.submit_document(UrlSource(SAMPLE_URL), TYPES, external_id="inv-43")
 
-    assert result.status == ResponseStatus.SUCCESS
-    assert [(str(dto.url), dto.external_id) for dto in documents.submitted] == [(SAMPLE_URL, "inv-42")]
+    assert (processed.status, submitted.status) == (ResponseStatus.SUCCESS, ResponseStatus.SUCCESS)
+    assert [(str(dto.url), dto.external_id) for dto in documents.submitted] == [
+        (SAMPLE_URL, "inv-42"),
+        (SAMPLE_URL, "inv-43"),
+    ]
 
 
 async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
