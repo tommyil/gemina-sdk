@@ -820,32 +820,48 @@ async def test_regression_document_api_subclass_override_is_honoured(client):
     assert client.documents.api_client is client.api_client
 
 
-async def test_regression_url_submit_on_a_replaced_document_group_without_api_client(client):
+async def test_regression_submits_on_a_replaced_document_group_without_api_client(client):
     """Regression: ``process_document``, and then ``submit_document``, read
     ``client.documents.api_client`` before sending, so a replaced document
-    group implementing only the URL submit (as 0.17.2 allowed) failed with
-    ``AttributeError``."""
+    group without one (as 0.17.2 allowed) failed with ``AttributeError``:
+    first on URL submits, then on file submits. Both routes call it as it
+    is, the file submit with the helper's arguments and no multipart view."""
 
-    class UrlOnlyDocuments:
+    class ReplacedDocuments:
         def __init__(self):
             self.submitted = []
+            self.uploaded = []
 
         async def create_web_document_processing_request(self, dto):
             self.submitted.append(dto)
             return make_result(ResponseStatus.SUCCESS)
 
-    documents = UrlOnlyDocuments()
+        async def create_document_processing_request(self, **kwargs):
+            self.uploaded.append(kwargs)
+            return make_result(ResponseStatus.SUCCESS)
+
+    documents = ReplacedDocuments()
     install(client, documents)
 
-    processed = await client.process_document(
-        UrlSource(SAMPLE_URL), TYPES, external_id="inv-42", _sleep=None, _random=None
-    )
-    submitted = await client.submit_document(UrlSource(SAMPLE_URL), TYPES, external_id="inv-43")
+    results = [
+        await client.process_document(
+            UrlSource(SAMPLE_URL), TYPES, external_id="inv-42", _sleep=None, _random=None
+        ),
+        await client.submit_document(UrlSource(SAMPLE_URL), TYPES, external_id="inv-43"),
+        await client.process_document(
+            PNG_BYTES, TYPES, external_id="inv-44", _sleep=None, _random=None
+        ),
+        await client.submit_document(PNG_BYTES, TYPES, external_id="inv-45"),
+    ]
 
-    assert (processed.status, submitted.status) == (ResponseStatus.SUCCESS, ResponseStatus.SUCCESS)
+    assert [result.status for result in results] == [ResponseStatus.SUCCESS] * 4
     assert [(str(dto.url), dto.external_id) for dto in documents.submitted] == [
         (SAMPLE_URL, "inv-42"),
         (SAMPLE_URL, "inv-43"),
+    ]
+    assert [(upload["external_id"], upload["extraction_types"], upload["file"]) for upload in documents.uploaded] == [
+        ("inv-44", TYPES, ("document.png", PNG_BYTES)),
+        ("inv-45", TYPES, ("document.png", PNG_BYTES)),
     ]
 
 

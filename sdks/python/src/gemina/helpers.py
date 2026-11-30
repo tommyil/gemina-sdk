@@ -469,6 +469,15 @@ class GeminaClient:
             self._webhooks = WebhooksApi(self.api_client)
         return self._webhooks
 
+    def _documents_is_generated(self) -> bool:
+        """Whether ``client.documents`` is the generated ``DocumentApi`` (or
+        a subclass), the only group with an ``api_client`` the helper's
+        submits can view. A replacement may have none (a URL-only group,
+        say), so the helpers call it as it is."""
+        from gemina.generated.api.document_api import DocumentApi
+
+        return isinstance(self.documents, DocumentApi)
+
     def _submit_api(self, api_client: Any) -> Any:
         """``client.documents`` as configured, but sending through
         ``api_client``, a view of its own client; used only by the helper's
@@ -653,16 +662,12 @@ class GeminaClient:
         attribute such as a test mock) is called as it is; when it returns
         only a result, ``http_status`` and ``response_body`` stay ``None``.
         A replaced ``client.documents`` that is not a ``DocumentApi`` is
-        called as it is too, without a view of the response, so those two
-        stay ``None``.
+        called as it is too, on both routes, without a view of the response,
+        so those two stay ``None``.
         """
-        from gemina.generated.api.document_api import DocumentApi
-
-        # Only the generated group (or a subclass) has an api_client to view;
-        # a replacement may have none (a URL-only group, say).
         view = (
             _SubmitResponseView(self.documents.api_client)
-            if isinstance(self.documents, DocumentApi)
+            if self._documents_is_generated()
             else None
         )
         try:
@@ -701,8 +706,10 @@ class GeminaClient:
 
         ``options`` are the endpoint's optional fields. ``response_view``
         (``submit_document``'s) is the API client the submit sends through;
-        without one the generated client is used as configured. Errors pass
-        through as the generated client raised them.
+        without one the generated client is used as configured. A replaced
+        ``client.documents`` that is not a ``DocumentApi`` is called as it
+        is on both routes, without the file submit's multipart view. Errors
+        pass through as the submit raised them.
         """
         if not extraction_types:
             raise ValueError("extraction_types must be a non-empty list")
@@ -718,10 +725,11 @@ class GeminaClient:
                     **options,
                 )
             )
-        api_client = self.documents.api_client if response_view is None else response_view
-        return await self._submit_api(
-            _ListFormApiClient(api_client)
-        ).create_document_processing_request(
+        documents = self.documents
+        if self._documents_is_generated():
+            api_client = documents.api_client if response_view is None else response_view
+            documents = self._submit_api(_ListFormApiClient(api_client))
+        return await documents.create_document_processing_request(
             external_id=external_id,
             extraction_types=extraction_types,
             file=_coerce_file_source(source),

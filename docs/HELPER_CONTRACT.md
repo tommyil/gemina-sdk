@@ -203,7 +203,8 @@ override keeps working:
   has only 202 and 422). An instance or subclass override of the generated
   submit is called as it is, on a per-call shallow copy of
   `client.documents`. A replaced `client.documents` that is not a
-  `DocumentApi` is called as it is, with no view.
+  `DocumentApi` is called as it is on both routes, file and URL, with no
+  view (and no multipart view on the file route).
 - **C#:** URL submits read the status and raw content of the typed
   `CreateWebDocumentProcessingRequestWithHttpInfoAsync`; file submits read
   the helper transport's raw response. A 2xx with no raw content (an
