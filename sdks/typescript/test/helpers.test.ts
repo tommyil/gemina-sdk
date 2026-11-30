@@ -1688,6 +1688,28 @@ describe('GeminaClient.submitDocument', () => {
     }
   });
 
+  it("guard: a fetchApi's Response subclass with its own constructor still gives the error's status and body", async () => {
+    // A library's response class may take other constructor arguments, so the
+    // buffered copy must not be built with it (round 17: a 422 read as 200).
+    class ShapedResponse extends Response {
+      constructor({ payload, code }: { payload: string; code: number }) {
+        super(payload, { status: code, headers: { 'Content-Type': 'application/json' } });
+      }
+    }
+    const body = '{"detail":"bad"}';
+    const fetchApi = async (): Promise<Response> => new ShapedResponse({ payload: body, code: 422 });
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const call of [
+      () => client.submitDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+      () => client.processDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+    ]) {
+      const error = nativeError(await call().catch((e: unknown) => e));
+      expect(error.response.status).toBe(422);
+      expect(await error.response.text()).toBe(body);
+    }
+  });
+
   it('new: an HTTP error keeps the headers object of the response it came from', async () => {
     // Regression: the buffered copy rebuilt the headers from the original,
     // and node-fetch's rebuild joins repeated headers such as two Set-Cookie
