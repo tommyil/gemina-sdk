@@ -13,7 +13,10 @@ import {
   TemplatesApi,
   WebhooksApi,
   ResponseStatus,
+  type ApiResponse,
   type ChatQueryOutDTO,
+  type CreateDocumentProcessingRequestRequest,
+  type CreateWebDocumentProcessingRequestRequest,
   type DocumentAddExtractionsOutDTO,
   type DocumentProcessingResultOutDTO,
   type FetchAPI,
@@ -23,7 +26,12 @@ import {
   type ModelType,
   type UploadExtractionTypeEnum,
 } from './generated';
-import { GeminaError, GeminaProcessingError, GeminaTimeoutError } from './errors';
+import {
+  GeminaError,
+  GeminaProcessingError,
+  GeminaTimeoutError,
+  type GeminaErrorResponse,
+} from './errors';
 
 /** Default Gemina API base URL. */
 export const DEFAULT_BASE_URL = 'https://api.gemina.co';
@@ -87,8 +95,8 @@ export interface GeminaClientOptions {
  */
 export type DocumentSource = Blob | { url: string };
 
-/** Options for `GeminaClient.processDocument`. */
-export interface ProcessDocumentOptions {
+/** Options for `GeminaClient.submitDocument`: the submit endpoints' form fields. */
+export interface SubmitDocumentOptions {
   /** External identifier for the document. Auto-generated (UUID) when omitted. */
   externalId?: string;
   /** Template ID for `custom_template` extraction. */
@@ -105,7 +113,10 @@ export interface ProcessDocumentOptions {
   includeCoordinates?: boolean;
   /** End-user ID to associate with the document. */
   endUserId?: string;
+}
 
+/** Options for `GeminaClient.processDocument`: the form fields plus polling knobs. */
+export interface ProcessDocumentOptions extends SubmitDocumentOptions {
   // Polling knobs
   /** Overall deadline in seconds (default 300). */
   timeoutSeconds?: number;
@@ -488,62 +499,11 @@ export class GeminaClient {
     extractionTypes: UploadExtractionTypeEnum[],
     options: ProcessDocumentOptions = {},
   ): Promise<DocumentProcessingResultOutDTO> {
-    if (!Array.isArray(extractionTypes) || extractionTypes.length === 0) {
-      throw new GeminaError('extractionTypes must be a non-empty array');
-    }
-
-    const externalId = options.externalId ?? generateExternalId();
     let submitted: DocumentProcessingResultOutDTO;
-
-    if (typeof Blob !== 'undefined' && source instanceof Blob) {
-      try {
-        submitted = await this.documents.createDocumentProcessingRequest(
-          {
-            file: await normalizeBlobSource(source),
-            externalId,
-            extractionTypes,
-            templateId: options.templateId,
-            modelType: options.modelType,
-            thinking: options.thinking,
-            evaluation: options.evaluation,
-            correction: options.correction,
-            includeCoordinates: options.includeCoordinates,
-            endUserId: options.endUserId,
-          },
-          sendExtractionTypesAsSeparateParts(extractionTypes),
-        );
-      } catch (error) {
-        throw await asProcessingErrorIfFailedResult(error);
-      }
-    } else if (
-      typeof source === 'object' &&
-      source !== null &&
-      'url' in source &&
-      typeof source.url === 'string'
-    ) {
-      try {
-        submitted = await this.documents.createWebDocumentProcessingRequest({
-          webDocumentUploadInDTO: {
-            url: source.url,
-            externalId,
-            extractionTypes,
-            templateId: options.templateId,
-            modelType: options.modelType,
-            thinking: options.thinking,
-            evaluation: options.evaluation,
-            correction: options.correction,
-            includeCoordinates: options.includeCoordinates,
-            endUserId: options.endUserId,
-          },
-        });
-      } catch (error) {
-        throw await asProcessingErrorIfFailedResult(error);
-      }
-    } else {
-      throw new GeminaError(
-        'Unsupported document source: pass a Blob/File or { url: "https://..." }. ' +
-          'In Node, convert a Buffer with new Blob([buf]).',
-      );
+    try {
+      submitted = await this.postDocument(this.documents, source, extractionTypes, options);
+    } catch (error) {
+      throw await asProcessingErrorIfFailedResult(error);
     }
 
     if (isTerminal(submitted.status)) {
@@ -556,6 +516,123 @@ export class GeminaClient {
       );
     }
     return this.pollUntilTerminal(correlationId, options, submitted);
+  }
+
+  /**
+   * Submit a document once and return the accepted result without waiting,
+   * so you can save `meta.correlationId` before you read the result yourself
+   * (`client.documents.getDocumentProcessingResultByCorrelationId`). The
+   * request is exactly `processDocument`'s: the same endpoints, encoding and
+   * options, minus the polling knobs. It makes one submission, subject to the
+   * fetch implementation's own retry behaviour, and never polls.
+   *
+   * - `success`, `partial`, `empty` → returned as is.
+   * - Any other status (`pending`, `in_process`, or one this SDK doesn't
+   *   know) → returned when it carries `meta.correlationId`; without one it
+   *   throws {@link GeminaError} (malformed server response).
+   * - The API's failed envelope (`status: "failed"` with an `errors` list of
+   *   objects), whatever the HTTP status → throws
+   *   {@link GeminaProcessingError} carrying the result.
+   * - Any other non-2xx response → the generated `ResponseError`. The helper
+   *   has read its body, so its `response` is a buffered copy with the same
+   *   status, statusText, headers and body.
+   * - A 2xx whose body can't be read (cut off, aborted, or failed by a
+   *   custom `fetchApi`'s stream) → the generated `ResponseError` for that
+   *   response, so its status and headers (`Location`) stay readable, with
+   *   the read failure as its `cause`.
+   * - A 2xx body that is not a JSON object, or says `failed` without an
+   *   `errors` list of objects → throws {@link GeminaError} (malformed).
+   *
+   * The helper's errors carry the response's `httpStatus` and exact
+   * `responseBody`. An injected `DocumentApi` is called as it is; when it
+   * returns only a result, those two stay `undefined`.
+   *
+   * @param source          A `Blob`/`File`, or `{ url }` for a web document.
+   * @param extractionTypes Non-empty list of extraction types to run.
+   * @param options         The endpoint form fields.
+   */
+  async submitDocument(
+    source: DocumentSource,
+    extractionTypes: UploadExtractionTypeEnum[],
+    options: SubmitDocumentOptions = {},
+  ): Promise<DocumentProcessingResultOutDTO> {
+    // On the SDK's own transport each submit gets its own capture of the
+    // response, so the rules below read the body exactly as received.
+    const capture = this.apiOverrides.documents === undefined ? new SubmitResponseCapture(this.configuration) : undefined;
+    const documents = capture ?? this.documents;
+
+    let submitted: DocumentProcessingResultOutDTO;
+    try {
+      submitted = await this.postDocument(documents, source, extractionTypes, options);
+    } catch (error) {
+      if (error instanceof ResponseError) {
+        const body = await readErrorBody(error);
+        throw (body === undefined ? undefined : failedEnvelopeError({ status: error.response.status, body })) ?? error;
+      }
+      throw error;
+    }
+    return acceptSubmission(submitted, capture?.response);
+  }
+
+  /**
+   * The one submit POST, shared by `processDocument` and `submitDocument`:
+   * checks the arguments and sends the document through the typed generated
+   * method of `documents`, with the helper's encoding. Errors pass through as
+   * the generated client raised them; each caller maps the response itself.
+   */
+  private async postDocument(
+    documents: DocumentApi,
+    source: DocumentSource,
+    extractionTypes: UploadExtractionTypeEnum[],
+    options: SubmitDocumentOptions,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    if (!Array.isArray(extractionTypes) || extractionTypes.length === 0) {
+      throw new GeminaError('extractionTypes must be a non-empty array');
+    }
+
+    const externalId = options.externalId ?? generateExternalId();
+    if (typeof Blob !== 'undefined' && source instanceof Blob) {
+      return documents.createDocumentProcessingRequest(
+        {
+          file: await normalizeBlobSource(source),
+          externalId,
+          extractionTypes,
+          templateId: options.templateId,
+          modelType: options.modelType,
+          thinking: options.thinking,
+          evaluation: options.evaluation,
+          correction: options.correction,
+          includeCoordinates: options.includeCoordinates,
+          endUserId: options.endUserId,
+        },
+        sendExtractionTypesAsSeparateParts(extractionTypes),
+      );
+    }
+    if (
+      typeof source === 'object' &&
+      source !== null &&
+      'url' in source &&
+      typeof source.url === 'string'
+    ) {
+      return documents.createWebDocumentProcessingRequest({
+        webDocumentUploadInDTO: {
+          url: source.url,
+          externalId,
+          extractionTypes,
+          templateId: options.templateId,
+          modelType: options.modelType,
+          thinking: options.thinking,
+          evaluation: options.evaluation,
+          correction: options.correction,
+          includeCoordinates: options.includeCoordinates,
+          endUserId: options.endUserId,
+        },
+      });
+    }
+    throw new GeminaError(
+      'Unsupported document source: pass a Blob/File or { url: "https://..." }. ' +
+        'In Node, convert a Buffer with new Blob([buf]).',
+    );
   }
 
   /**
@@ -731,25 +808,232 @@ function isFormDataLike(body: unknown): body is Pick<FormData, 'append' | 'delet
  * generated client throws `ResponseError` before terminal handling can see
  * it. If `error` is that specific shape, return the contract-mandated
  * `GeminaProcessingError` carrying the parsed result; otherwise return the
- * original error unchanged. Callers `throw` whatever comes back.
+ * original error, whose `response` is now the buffered copy `readErrorBody`
+ * leaves. Callers `throw` whatever comes back.
  */
 async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown> {
   if (!(error instanceof ResponseError)) {
     return error;
   }
-  let json: unknown;
-  try {
-    // Clone so the original response body stays readable for callers that
-    // inspect the rethrown ResponseError.
-    json = await error.response.clone().json();
-  } catch {
-    return error; // non-JSON body — not a processing result
-  }
-  if (typeof json !== 'object' || json === null) {
-    return error;
-  }
-  if ((json as { status?: unknown }).status !== ResponseStatus.Failed) {
-    return error;
+  const body = await readErrorBody(error);
+  const json = body === undefined ? undefined : parseJsonObject(body);
+  if (json === undefined || json.status !== ResponseStatus.Failed) {
+    return error; // not a processing result
   }
   return new GeminaProcessingError(DocumentProcessingResultOutDTOFromJSON(json));
+}
+
+/**
+ * The body of `error`'s response as text, or `undefined` when it can't be
+ * read; the caller then keeps `error`, which still carries the status and
+ * headers. The body is read once, from the response itself, and
+ * `error.response` becomes the buffered copy `readBodyOnce` returns, so the
+ * `ResponseError` a caller rethrows is the same object with a readable body.
+ * The body may have been read already (by an injected `DocumentApi` or a
+ * custom `fetchApi`, say): `error` is then left exactly as it is.
+ */
+async function readErrorBody(error: ResponseError): Promise<string | undefined> {
+  if (error.response.bodyUsed) {
+    return undefined;
+  }
+  const read = await readBodyOnce(error.response);
+  error.response = read.response;
+  return read.ok ? read.text : undefined;
+}
+
+/**
+ * `response`'s body read once, with a copy of `response` to hand on in its
+ * place: same status, statusText and headers, and a body that reads back the
+ * same bytes. Nothing is cloned: `fetchApi` may be node-fetch, whose clone
+ * is a pair of piped streams with bounded buffers, so reading a clone while
+ * the original stays unread stalls once that buffer fills (a large 422,
+ * say). A body that fails mid-read (a broken connection, an aborted or
+ * timed-out request, or whatever error a custom `fetchApi`'s stream fails
+ * with) gives `ok: false`, and the copy's body fails with that same error, so
+ * the failure stays observable on the response. Only the read is guarded.
+ * The copy also keeps the final `url`, `redirected` and `type`, which a
+ * constructed `Response` can't take in its init, and the original `headers`
+ * object itself, since rebuilding it can merge repeated headers
+ * (node-fetch joins two `Set-Cookie` values into one).
+ */
+async function readBodyOnce(
+  response: Response,
+): Promise<{ ok: true; text: string; response: Response } | { ok: false; failure: unknown; response: Response }> {
+  if (response.body === null) {
+    return { ok: true, text: '', response }; // no body: nothing to read, and still readable
+  }
+  const init: ResponseInit = { status: response.status, statusText: response.statusText, headers: response.headers };
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await response.arrayBuffer();
+  } catch (failure) {
+    const failing = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(failure);
+      },
+    });
+    return { ok: false, failure, response: keepOrigin(new Response(failing, init), response) };
+  }
+  // A standard Fetch Response, whatever fetchApi returned: a library's own
+  // response class may read its constructor arguments differently, and its
+  // extra API (node-fetch's buffer(), a Node-stream body) is not part of the
+  // SDK's contract. A null-body status refuses any body, even an empty one;
+  // any other status keeps an empty body readable, as the original was.
+  const copy = keepOrigin(new Response(NULL_BODY_STATUSES.has(response.status) ? null : bytes, init), response);
+  return { ok: true, text: new TextDecoder().decode(bytes), response: copy };
+}
+
+/** The statuses whose response must have a null body (Fetch standard). */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
+
+/**
+ * `copy` with `original`'s `headers` object and its final `url`,
+ * `redirected` and `type`, which `new Response` rebuilds or sets to defaults.
+ */
+function keepOrigin(copy: Response, original: Response): Response {
+  return Object.defineProperties(copy, {
+    headers: { value: original.headers },
+    url: { value: original.url },
+    redirected: { value: original.redirected },
+    type: { value: original.type },
+  });
+}
+
+/**
+ * The SDK's own `DocumentApi` for one `submitDocument` call: the generated
+ * submit calls, which also record the 2xx response they read. The status is
+ * known before anything is read. A non-2xx never gets here: the generated
+ * client raises its `ResponseError` with the body untouched, and
+ * `submitDocument` reads it. A 2xx body is read once (`readBodyOnce`), and
+ * the generated reader parses the buffered copy; a body that is not a JSON
+ * object is refused before that reader runs, since there is no result in it.
+ * A 2xx body that can't be read raises the generated `ResponseError` for the
+ * response, its `cause` the read failure, so the status and headers stay
+ * with the caller.
+ */
+class SubmitResponseCapture extends DocumentApi {
+  response: GeminaErrorResponse | undefined;
+
+  override async createDocumentProcessingRequest(
+    requestParameters: CreateDocumentProcessingRequestRequest,
+    initOverrides?: RequestInit | InitOverrideFunction,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    return this.accept(await this.createDocumentProcessingRequestRaw(requestParameters, initOverrides));
+  }
+
+  override async createWebDocumentProcessingRequest(
+    requestParameters: CreateWebDocumentProcessingRequestRequest,
+    initOverrides?: RequestInit | InitOverrideFunction,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    return this.accept(await this.createWebDocumentProcessingRequestRaw(requestParameters, initOverrides));
+  }
+
+  private async accept(
+    response: ApiResponse<DocumentProcessingResultOutDTO>,
+  ): Promise<DocumentProcessingResultOutDTO> {
+    const read = await readBodyOnce(response.raw);
+    if (!read.ok) {
+      // The body broke off mid-read (or was aborted, or a custom fetchApi's
+      // stream failed): keep the accepted status and headers, Location among
+      // them, on the generated error, with the read failure as its cause.
+      throw Object.assign(
+        new ResponseError(read.response, 'The accepted submit response body could not be read'),
+        { cause: read.failure },
+      );
+    }
+    const captured = { status: read.response.status, body: read.text };
+    this.response = captured;
+    if (parseJsonObject(captured.body) === undefined) {
+      throw new GeminaError(
+        'Malformed server response: the submit response body is not a JSON object',
+        captured,
+      );
+    }
+    response.raw = read.response;
+    return response.value();
+  }
+}
+
+/**
+ * `submitDocument`'s rule for a submit the API accepted (2xx). With the
+ * captured response, its body decides first: a failed envelope throws
+ * `GeminaProcessingError`, any other `failed` body is malformed. Without one
+ * (an injected `DocumentApi` returned only a result), a `failed` result throws
+ * `GeminaProcessingError` with no response details. Then the submit rule: the
+ * three successful terminal statuses return, and every other status needs
+ * `meta.correlationId`.
+ */
+function acceptSubmission(
+  result: DocumentProcessingResultOutDTO,
+  response: GeminaErrorResponse | undefined,
+): DocumentProcessingResultOutDTO {
+  if (response !== undefined && parseJsonObject(response.body)?.status === ResponseStatus.Failed) {
+    throw (
+      failedEnvelopeError(response) ??
+      new GeminaError(
+        'Malformed server response: a failed submit response without an errors list of objects',
+        response,
+      )
+    );
+  }
+  if (result.status === ResponseStatus.Failed) {
+    throw new GeminaProcessingError(result);
+  }
+  if (isTerminal(result.status)) {
+    return result;
+  }
+  const correlationId = result.meta?.correlationId;
+  if (correlationId == null || correlationId === '') {
+    throw new GeminaError(
+      `Malformed server response: a submit response with status "${result.status}" is missing meta.correlationId`,
+      response,
+    );
+  }
+  return result;
+}
+
+/**
+ * The API's failed envelope (`api_exception_handlers.py`): a JSON object with
+ * `status: "failed"` and an `errors` list of JSON objects, sent with any HTTP
+ * status and with `meta` null or not. Returns the `GeminaProcessingError` for
+ * such a body, its result read from a copy in which a missing `data` is null
+ * and a missing or null `meta` is `{}`; `undefined` for any other body.
+ */
+function failedEnvelopeError(response: GeminaErrorResponse): GeminaProcessingError | undefined {
+  const json = parseJsonObject(response.body);
+  if (json === undefined || json.status !== ResponseStatus.Failed || !isListOfObjects(json.errors)) {
+    return undefined;
+  }
+  const result = DocumentProcessingResultOutDTOFromJSON({
+    ...json,
+    data: json.data ?? null,
+    meta: json.meta ?? {},
+  });
+  return new GeminaProcessingError(result, undefined, response);
+}
+
+/** The body as a JSON object, or `undefined` when it is not JSON or not an object. */
+function parseJsonObject(body: string): Record<string, unknown> | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw error;
+  }
+  return isJsonObject(value) ? value : undefined;
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isListOfObjects(value: unknown): boolean {
+  return Array.isArray(value) && value.every(isJsonObject);
+}
+
+function isSuccessStatus(status: number): boolean {
+  return status >= 200 && status <= 299;
 }

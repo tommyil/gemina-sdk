@@ -13,20 +13,25 @@ use Gemina\Sdk\GeminaProcessingException;
 use Gemina\Sdk\GeminaTimeoutException;
 use Gemina\Sdk\Model\DocumentProcessingMetaOutDTO;
 use Gemina\Sdk\Model\DocumentProcessingResultOutDTO;
+use Gemina\Sdk\Model\HTTPValidationError;
 use Gemina\Sdk\Model\WebDocumentUploadInDTO;
 use Gemina\Sdk\SdkVersion;
 use Gemina\Sdk\UrlSource;
 use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\RequestInterface;
 
 final class GeminaClientTest extends TestCase
 {
+    use MultipartParts;
+
     private const CORRELATION_ID = 'corr-123';
 
     private const SAMPLE_URL = 'https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png';
@@ -78,6 +83,21 @@ final class GeminaClientTest extends TestCase
         self::assertInstanceOf(WebhooksApi::class, $client->webhooks());
         self::assertSame($client->webhooks(), $client->webhooks());
         self::assertSame($client->getConfiguration(), $client->webhooks()->getConfig());
+    }
+
+    /**
+     * Every generated API group loads: PHP refuses a whole class when two
+     * generated methods share a name (TemplatesApi did, before the
+     * operationIdNameMappings in config/php.json).
+     */
+    public function testEveryGeneratedApiClassLoads(): void
+    {
+        $files = glob(__DIR__ . '/../lib/Api/*Api.php');
+        self::assertNotEmpty($files);
+        foreach ($files as $file) {
+            $class = 'Gemina\\Sdk\\Api\\' . basename($file, '.php');
+            self::assertInstanceOf($class, new $class());
+        }
     }
 
     // ------------------------------------------------------------------
@@ -554,6 +574,23 @@ final class GeminaClientTest extends TestCase
     // Malformed responses / bad input
     // ------------------------------------------------------------------
 
+    /**
+     * Regression: an exception serialized by 0.17.2 (no response properties)
+     * unserializes without the constructor, and the getters then read
+     * uninitialized typed properties and threw an Error.
+     */
+    public function testGeminaExceptionSerializedBy0172StillAnswersItsGetters(): void
+    {
+        // serialize(new GeminaException('saved by 0.17.2', 7)) with 0.17.2's class.
+        $saved = "O:26:\"Gemina\\Sdk\\GeminaException\":7:{s:10:\"\0*\0message\";s:15:\"saved by 0.17.2\";s:17:\"\0Exception\0string\";s:0:\"\";s:7:\"\0*\0code\";i:7;s:7:\"\0*\0file\";s:12:\"/r12/gen.php\";s:7:\"\0*\0line\";i:3;s:16:\"\0Exception\0trace\";a:0:{}s:19:\"\0Exception\0previous\";N;}";
+        $error = unserialize($saved);
+
+        self::assertInstanceOf(GeminaException::class, $error);
+        self::assertSame('saved by 0.17.2', $error->getMessage());
+        self::assertNull($error->getHttpStatus());
+        self::assertNull($error->getResponseBody());
+    }
+
     public function testNonTerminalSubmitWithoutCorrelationIdThrowsGeminaException(): void
     {
         $documents = $this->mockDocuments();
@@ -582,6 +619,470 @@ final class GeminaClientTest extends TestCase
         $this->expectException(GeminaException::class);
         $this->expectExceptionMessage('File not found');
         $client->processDocument('/no/such/file.png', ['invoice_headers']);
+    }
+
+    // ------------------------------------------------------------------
+    // Contract §4 #9 — submitDocument (submit only)
+    //
+    // "New" tests cover behaviour submitDocument adds and fail without it
+    // (the method does not exist before 0.18.0). "Guard" tests pin what
+    // processDocument's submit already did; the submitDocument guards can
+    // only run once the method exists.
+    // ------------------------------------------------------------------
+
+    private const ACCEPTED_CORRELATION_ID = '0b7c2a4e-58f1-4d0c-9a6e-2f4d8c1b3e57';
+
+    private const ATTEMPT_ID = '6f1e9d2c-3b4a-4e5f-8a7b-9c0d1e2f3a4b';
+
+    /** The API's accepted submit body (build_document_processing_accepted_response). */
+    private const ACCEPTED_BODY = '{"status":"in_process","data":null,"errors":[],"meta":{"correlationId":"'
+        . self::ACCEPTED_CORRELATION_ID . '","externalId":"' . self::ATTEMPT_ID . '"}}';
+
+    private const ACCEPTED_META = ['correlationId' => self::ACCEPTED_CORRELATION_ID];
+
+    /** The API's failed envelope (build_error_response). */
+    private static function failedEnvelope(string $errorCode, string $description, ?array $meta = self::ACCEPTED_META): string
+    {
+        return json_encode([
+            'status' => 'failed',
+            'data' => null,
+            'meta' => $meta,
+            'errors' => [['error_code' => $errorCode, 'description' => $description]],
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function submitRoutes(): array
+    {
+        return ['file' => [false], 'url' => [true]];
+    }
+
+    /**
+     * One submitDocument against $response, through the real generated
+     * DocumentApi and the facade's Guzzle client: its result or what it threw.
+     *
+     * @param string[] $extractionTypes
+     * @param array<string, mixed> $options
+     */
+    private function submitAgainst(
+        Response $response,
+        bool $url = false,
+        array $extractionTypes = ['invoice_headers'],
+        array $options = [],
+    ): DocumentProcessingResultOutDTO|\Throwable {
+        $client = $this->client(null, submitResponses: [$response]);
+        try {
+            return $client->submitDocument(
+                $url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(),
+                $extractionTypes,
+                $options,
+            );
+        } catch (\Throwable $e) {
+            return $e; // the test asserts on whatever was thrown
+        }
+    }
+
+    private static function json(int $status, string $body): Response
+    {
+        return new Response($status, ['Content-Type' => 'application/json'], $body);
+    }
+
+    /** The malformed-response GeminaException with this response, not the processing error. */
+    private static function assertMalformed(mixed $outcome, int $status, string $body): GeminaException
+    {
+        self::assertSame(GeminaException::class, get_class($outcome));
+        self::assertStringStartsWith('Malformed server response', $outcome->getMessage());
+        self::assertSame($status, $outcome->getHttpStatus());
+        self::assertSame($body, $outcome->getResponseBody());
+
+        return $outcome;
+    }
+
+    public function testNewSubmitReturnsTheAcceptedBodyAfterExactlyTheSubmitPost(): void
+    {
+        $result = $this->submitAgainst(self::json(202, self::ACCEPTED_BODY));
+
+        self::assertInstanceOf(DocumentProcessingResultOutDTO::class, $result);
+        self::assertSame('in_process', (string) $result->getStatus());
+        self::assertSame(self::ACCEPTED_CORRELATION_ID, $result->getMeta()->getCorrelationId());
+        self::assertCount(1, $this->httpHistory);
+        self::assertSame('POST', $this->httpHistory[0]['request']->getMethod());
+        self::assertSame('https://api.example.invalid/api/v1/documents/requests', (string) $this->httpHistory[0]['request']->getUri());
+    }
+
+    public function testNewSubmitSendsTheExactExternalIdTypesEndUserTemplateAndAllSettings(): void
+    {
+        $templateId = '3f2c1d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+        $this->submitAgainst(self::json(202, self::ACCEPTED_BODY), false, ['custom_template', 'invoice_headers'], [
+            'externalId' => self::ATTEMPT_ID,
+            'endUserId' => 'end-user-7',
+            'templateId' => $templateId,
+            'modelType' => 'invictus',
+            'thinking' => true,
+            'evaluation' => false,
+            'correction' => true,
+            'includeCoordinates' => false,
+        ]);
+
+        $parts = $this->multipartParts($this->httpHistory[0]['request']);
+        self::assertSame(['custom_template', 'invoice_headers'], $this->partValues($parts, 'extraction_types'));
+        self::assertSame([self::ATTEMPT_ID], $this->partValues($parts, 'external_id'));
+        self::assertSame(['end-user-7'], $this->partValues($parts, 'end_user_id'));
+        self::assertSame([$templateId], $this->partValues($parts, 'template_id'));
+        self::assertSame(['invictus'], $this->partValues($parts, 'model_type'));
+        self::assertSame(['true'], $this->partValues($parts, 'thinking'));
+        self::assertSame(['false'], $this->partValues($parts, 'evaluation'));
+        self::assertSame(['true'], $this->partValues($parts, 'correction'));
+        self::assertSame(['false'], $this->partValues($parts, 'include_coordinates'));
+    }
+
+    public function testNewSubmitUrlSourceGoesToTheWebRouteOnce(): void
+    {
+        $result = $this->submitAgainst(self::json(202, self::ACCEPTED_BODY), true, options: ['externalId' => self::ATTEMPT_ID]);
+
+        self::assertSame(self::ACCEPTED_CORRELATION_ID, $result->getMeta()->getCorrelationId());
+        self::assertSame(self::ATTEMPT_ID, $this->urlSubmitBody()['externalId']);
+    }
+
+    public function testNewSubmitRejectsAnEmptyTypeListBeforeAnyRequest(): void
+    {
+        $outcome = $this->submitAgainst(self::json(202, self::ACCEPTED_BODY), false, []);
+
+        self::assertInstanceOf(GeminaException::class, $outcome);
+        self::assertSame([], $this->httpHistory);
+    }
+
+    public function testNewSubmitNonTerminalWithoutCorrelationIdIsMalformed(): void
+    {
+        $body = '{"status":"in_process","data":null,"meta":{}}';
+        self::assertMalformed($this->submitAgainst(self::json(202, $body)), 202, $body);
+    }
+
+    public function testNewSubmitTerminalSuccessWithoutCorrelationIdIsReturned(): void
+    {
+        $result = $this->submitAgainst(self::json(200, '{"status":"success","data":null,"meta":{}}'));
+        self::assertSame('success', (string) $result->getStatus());
+    }
+
+    public function testNewSubmitUnknownStatusIsReturnedWithACorrelationIdAndMalformedWithout(): void
+    {
+        $withId = json_encode(['status' => 'queued_for_review', 'data' => null, 'meta' => self::ACCEPTED_META], JSON_THROW_ON_ERROR);
+        $withoutId = '{"status":"queued_for_review","data":null,"meta":{}}';
+
+        $result = $this->submitAgainst(self::json(202, $withId));
+        self::assertSame('unknown_default_open_api', (string) $result->getStatus());
+        self::assertSame(self::ACCEPTED_CORRELATION_ID, $result->getMeta()->getCorrelationId());
+        self::assertMalformed($this->submitAgainst(self::json(202, $withoutId)), 202, $withoutId);
+    }
+
+    #[DataProvider('submitRoutes')]
+    public function testNew200FailedRaisesTheProcessingErrorWithItsResponse(bool $url): void
+    {
+        $body = self::failedEnvelope('PROCESSING_ERROR', 'unreadable document');
+        $error = $this->submitAgainst(self::json(200, $body), $url);
+
+        self::assertInstanceOf(GeminaProcessingException::class, $error);
+        self::assertSame(200, $error->getHttpStatus());
+        self::assertSame($body, $error->getResponseBody());
+        self::assertSame('PROCESSING_ERROR', $error->getResult()->getErrors()[0]['error_code']);
+    }
+
+    public function testNewSubmit409And500WithTheSameCorrelationIdDifferByErrorCode(): void
+    {
+        $conflict = $this->submitAgainst(self::json(409, self::failedEnvelope('CONFLICT_ERROR', 'This attempt was already submitted')));
+        $server = $this->submitAgainst(self::json(500, self::failedEnvelope('INTERNAL_ERROR', 'Extraction engine unavailable')));
+
+        self::assertInstanceOf(GeminaProcessingException::class, $conflict);
+        self::assertInstanceOf(GeminaProcessingException::class, $server);
+        self::assertSame('CONFLICT_ERROR', $conflict->getResult()->getErrors()[0]['error_code']);
+        self::assertSame('INTERNAL_ERROR', $server->getResult()->getErrors()[0]['error_code']);
+        self::assertSame('This attempt was already submitted', $conflict->getResult()->getErrors()[0]['description']);
+        self::assertSame('Extraction engine unavailable', $server->getResult()->getErrors()[0]['description']);
+        self::assertSame(self::ACCEPTED_CORRELATION_ID, $conflict->getResult()->getMeta()->getCorrelationId());
+        self::assertSame(self::ACCEPTED_CORRELATION_ID, $server->getResult()->getMeta()->getCorrelationId());
+        self::assertSame([409, 500], [$conflict->getHttpStatus(), $server->getHttpStatus()]);
+    }
+
+    /**
+     * Regression: processDocument's mapper deserializes through the generated
+     * model, whose meta setter refuses null, so the API's 409 envelope (a
+     * guided upload with the wrong types) stayed an ApiException.
+     */
+    #[DataProvider('submitRoutes')]
+    public function testNew409WithDataAndMetaNullRaisesTheProcessingError(bool $url): void
+    {
+        $body = self::failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+        $error = $this->submitAgainst(self::json(409, $body), $url);
+
+        self::assertInstanceOf(GeminaProcessingException::class, $error);
+        self::assertSame(409, $error->getHttpStatus());
+        self::assertSame($body, $error->getResponseBody());
+        self::assertSame('failed', (string) $error->getResult()->getStatus());
+        self::assertNull($error->getResult()->getData());
+        self::assertNull($error->getResult()->getMeta()->getCorrelationId());
+        self::assertSame(
+            [['error_code' => 'CONFLICT_ERROR', 'description' => 'extraction types do not match the guide']],
+            $error->getResult()->getErrors(),
+        );
+    }
+
+    public function testNewSubmitFailedEnvelopeWithoutADataKeyHasATypedResult(): void
+    {
+        $body = '{"status":"failed","meta":{},"errors":[{"description":"failed"}]}';
+        $error = $this->submitAgainst(self::json(500, $body));
+
+        self::assertInstanceOf(GeminaProcessingException::class, $error);
+        self::assertNull($error->getResult()->getData());
+        self::assertSame([['description' => 'failed']], $error->getResult()->getErrors());
+        self::assertSame($body, $error->getResponseBody());
+    }
+
+    /**
+     * The plan lists this vector as a malformed-response error. PHP's model
+     * reads a correlation id as a string without checking its form, so the
+     * typed result is built and the processing error stands (contract §2,
+     * rule 1); see the task 5 report.
+     */
+    public function testNewSubmitNonUuidCorrelationIdIsKeptAsSent(): void
+    {
+        $body = self::failedEnvelope('INTERNAL_ERROR', 'boom', ['correlationId' => 'not-a-uuid']);
+        $error = $this->submitAgainst(self::json(500, $body));
+
+        self::assertInstanceOf(GeminaProcessingException::class, $error);
+        self::assertSame('not-a-uuid', $error->getResult()->getMeta()->getCorrelationId());
+        self::assertSame([500, $body], [$error->getHttpStatus(), $error->getResponseBody()]);
+    }
+
+    public function testNewSubmit2xxResultTheModelRejectsIsMalformed(): void
+    {
+        $body = '{"status":5,"data":null,"meta":{}}';
+        $error = self::assertMalformed($this->submitAgainst(self::json(202, $body)), 202, $body);
+        self::assertInstanceOf(\InvalidArgumentException::class, $error->getPrevious());
+    }
+
+    #[DataProvider('submitRoutes')]
+    public function testGuardSubmitFastApi422DetailKeepsTheApiException(bool $url): void
+    {
+        $body = '{"detail":[{"loc":["body","extraction_types",0],"msg":"bad","type":"enum"}]}';
+        $error = $this->submitAgainst(self::json(422, $body), $url);
+
+        self::assertInstanceOf(ApiException::class, $error);
+        self::assertSame(422, $error->getCode());
+        self::assertSame($body, $error->getResponseBody());
+        self::assertSame(['application/json'], $error->getResponseHeaders()['Content-Type']);
+        // Regression: the typed validation error the generated call attaches was missing.
+        self::assertInstanceOf(HTTPValidationError::class, $error->getResponseObject());
+        self::assertSame('bad', $error->getResponseObject()->getDetail()[0]->getMsg());
+    }
+
+    /** @return array<string, array{string}> */
+    public static function failedBodiesWithoutAnErrorsListOfObjects(): array
+    {
+        return [
+            'errors object' => ['{"status":"failed","errors":{}}'],
+            'errors strings' => ['{"status":"failed","errors":["upstream unavailable"]}'],
+        ];
+    }
+
+    #[DataProvider('failedBodiesWithoutAnErrorsListOfObjects')]
+    public function testNewSubmit500FailedWithoutAnErrorsListOfObjectsKeepsTheApiException(string $body): void
+    {
+        $error = $this->submitAgainst(self::json(500, $body));
+
+        self::assertInstanceOf(ApiException::class, $error);
+        self::assertSame(500, $error->getCode());
+        self::assertSame($body, $error->getResponseBody());
+    }
+
+    public function testNewSubmit200FailedWithStringErrorsIsMalformed(): void
+    {
+        $body = '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}';
+        self::assertMalformed($this->submitAgainst(self::json(200, $body)), 200, $body);
+    }
+
+    public function testNewSubmit2xxBodyThatIsNotAJsonObjectIsMalformed(): void
+    {
+        self::assertMalformed($this->submitAgainst(self::json(200, '<html>gateway</html>')), 200, '<html>gateway</html>');
+    }
+
+    #[DataProvider('submitRoutes')]
+    public function testGuardSubmit307WithoutLocationRaisesTheApiException(bool $url): void
+    {
+        $error = $this->submitAgainst(new Response(307), $url);
+
+        self::assertInstanceOf(ApiException::class, $error);
+        self::assertSame(307, $error->getCode());
+    }
+
+    public function testNewSubmitFailureWithoutADescriptionExposesItsStatusAndExactBody(): void
+    {
+        // Spacing and key order as sent, so only the raw text can match.
+        $body500 = '{ "status": "failed", "errors": [ { "error_code": "INTERNAL_ERROR" } ], "meta": null }';
+        $body200 = '{"errors":[{}],"status":"failed","data":null}';
+        $on500 = $this->submitAgainst(self::json(500, $body500));
+        $on200 = $this->submitAgainst(self::json(200, $body200));
+
+        self::assertInstanceOf(GeminaProcessingException::class, $on500);
+        self::assertInstanceOf(GeminaProcessingException::class, $on200);
+        self::assertSame([500, $body500], [$on500->getHttpStatus(), $on500->getResponseBody()]);
+        self::assertSame([200, $body200], [$on200->getHttpStatus(), $on200->getResponseBody()]);
+    }
+
+    /**
+     * Guard: a slow submit, then a deadline that passes before the first poll:
+     * the timeout carries the accepted result, and nothing was polled.
+     */
+    public function testGuardProcessDocumentTimeoutBeforeTheFirstPollKeepsTheAcceptedResult(): void
+    {
+        $accepted = $this->processingResult('in_process', self::ACCEPTED_CORRELATION_ID);
+        $documents = $this->mockDocuments();
+        $documents->method('createWebDocumentProcessingRequest')
+            ->willReturnCallback(static function () use ($accepted): DocumentProcessingResultOutDTO {
+                usleep(50_000);
+
+                return $accepted;
+            });
+        $documents->expects(self::never())->method('getDocumentProcessingResultByCorrelationId');
+
+        $client = $this->client($documents);
+        try {
+            $client->processDocument($this->urlSource(), ['invoice_headers'], ['timeoutSeconds' => 0]);
+            self::fail('Expected GeminaTimeoutException');
+        } catch (GeminaTimeoutException $e) {
+            self::assertSame(self::ACCEPTED_CORRELATION_ID, $e->getCorrelationId());
+            self::assertSame($accepted, $e->getLastResult());
+        }
+        self::assertSame([], $this->sleeps);
+    }
+
+    // ------------------------------------------------------------------
+    // sendRaw — the response exactly as sent
+    // ------------------------------------------------------------------
+
+    /**
+     * A 409 is returned, not thrown (http_errors off), with its body byte for
+     * byte: the typed models read an empty object back as [] and a number
+     * too big for an int as a float.
+     */
+    public function testSendRawReturnsA409WithItsExactBody(): void
+    {
+        $body = '{"status":"failed","data":{"values":{}},"errors":[],'
+            . '"meta":{"correlationId":"corr-409","above2pow53":9007199254740993,"aboveInt64":12345678901234567890123}}';
+        $mock = new MockHandler([new Response(409, ['Content-Type' => 'application/json'], $body)]);
+        $client = $this->rawClient($mock);
+
+        $request = $client->documents()->resumeTutorialRequestRequest('attempt-1');
+        $response = $client->sendRaw($request);
+
+        self::assertSame(409, $response->getStatusCode());
+        self::assertSame($body, (string) $response->getBody());
+        self::assertSame('POST', $mock->getLastRequest()->getMethod());
+        self::assertSame(
+            'https://api.example.invalid/api/v1/documents/tutorials/attempt-1/resume',
+            (string) $mock->getLastRequest()->getUri(),
+        );
+        self::assertFalse($mock->getLastOptions()['http_errors']);
+    }
+
+    /** Regression: Guzzle followed the redirect, so the 307 itself was never returned. */
+    public function testSendRawReturnsA307WithoutFollowingIt(): void
+    {
+        $mock = new MockHandler([
+            new Response(307, ['Location' => 'https://api.example.invalid/elsewhere']),
+            new Response(200, ['Content-Type' => 'application/json'], '{}'),
+        ]);
+        $client = $this->rawClient($mock);
+
+        $response = $client->sendRaw($client->documents()->resumeTutorialRequestRequest('attempt-1'));
+
+        self::assertSame(307, $response->getStatusCode());
+        self::assertSame(['https://api.example.invalid/elsewhere'], $response->getHeader('Location'));
+        self::assertCount(1, $mock, 'the redirect must not be followed');
+    }
+
+    /**
+     * sendRaw adds the options a generated call sends with (client
+     * certificate, private key, debug stream), from the same Configuration.
+     */
+    public function testSendRawSendsWithTheGeneratedCallsOptions(): void
+    {
+        $debugFile = tempnam(sys_get_temp_dir(), 'gemina-sdk-debug-');
+        try {
+            $mock = new MockHandler([
+                new Response(200, ['Content-Type' => 'application/json'], $this->resultJson('success')),
+                new Response(409, ['Content-Type' => 'application/json'], '{}'),
+            ]);
+            $client = $this->rawClient($mock);
+            $config = $client->getConfiguration();
+            $config->setCertFile('/certs/client.pem');
+            $config->setKeyFile('/certs/client.key');
+            $config->setDebug(true);
+            $config->setDebugFile($debugFile);
+
+            $client->documents()->getDocumentProcessingResultByCorrelationId(self::CORRELATION_ID);
+            $generated = $mock->getLastOptions();
+            $client->sendRaw($client->documents()->getDocumentProcessingResultByCorrelationIdRequest(self::CORRELATION_ID));
+            $raw = $mock->getLastOptions();
+
+            foreach ([[$generated, true], [$raw, false]] as [$options, $httpErrors]) {
+                self::assertSame('/certs/client.pem', $options['cert']);
+                self::assertSame('/certs/client.key', $options['ssl_key']);
+                self::assertSame($debugFile, stream_get_meta_data($options['debug'])['uri']);
+                self::assertSame($httpErrors, $options['http_errors']);
+            }
+        } finally {
+            unlink($debugFile);
+        }
+    }
+
+    /**
+     * Defect: the hand-built file submit sent with no options, so
+     * processDocument ignored the Configuration's client certificate, key
+     * and debug settings that every generated call honours.
+     */
+    public function testFileSubmitSendsWithTheConfiguredSendOptions(): void
+    {
+        $debugFile = tempnam(sys_get_temp_dir(), 'gemina-sdk-debug-');
+        try {
+            $mock = new MockHandler([
+                new Response(200, ['Content-Type' => 'application/json'], $this->resultJson('success')),
+            ]);
+            $client = $this->rawClient($mock);
+            $config = $client->getConfiguration();
+            $config->setCertFile('/certs/client.pem');
+            $config->setKeyFile('/certs/client.key');
+            $config->setDebug(true);
+            $config->setDebugFile($debugFile);
+
+            $client->processDocument($this->tempInvoicePath(), ['invoice_headers']);
+
+            self::assertSame('/api/v1/documents/requests', $mock->getLastRequest()->getUri()->getPath());
+            $options = $mock->getLastOptions();
+            self::assertSame('/certs/client.pem', $options['cert'] ?? null);
+            self::assertSame('/certs/client.key', $options['ssl_key'] ?? null);
+            self::assertArrayHasKey('debug', $options);
+            self::assertSame($debugFile, stream_get_meta_data($options['debug'])['uri']);
+        } finally {
+            unlink($debugFile);
+        }
+    }
+
+    /** With no response to return, sendRaw raises ApiException, as a generated call does. */
+    public function testSendRawRaisesApiExceptionWhenNoResponseArrives(): void
+    {
+        $mock = new MockHandler([
+            static fn (RequestInterface $request) => throw new ConnectException('connection refused', $request),
+        ]);
+        $client = $this->rawClient($mock);
+
+        try {
+            $client->sendRaw($client->documents()->resumeTutorialRequestRequest('attempt-1'));
+            self::fail('expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame(0, $e->getCode());
+            self::assertStringContainsString('connection refused', $e->getMessage());
+            self::assertNull($e->getResponseBody());
+        }
     }
 
     // ------------------------------------------------------------------
@@ -621,6 +1122,14 @@ final class GeminaClientTest extends TestCase
         ]);
     }
 
+    /** A client on $mock with the real generated APIs and Guzzle's default middleware. */
+    private function rawClient(MockHandler $mock): GeminaClient
+    {
+        return new GeminaClient('test-api-key', 'https://api.example.invalid', [
+            'httpClient' => new Client(['handler' => HandlerStack::create($mock)]),
+        ]);
+    }
+
     private function processingResult(string $status, ?string $correlationId = self::CORRELATION_ID): DocumentProcessingResultOutDTO
     {
         $data = ['status' => $status];
@@ -640,60 +1149,6 @@ final class GeminaClientTest extends TestCase
     }
 
     /**
-     * Splits a multipart/form-data request into its parts by the boundary it
-     * declared, keeping each part's name, filename, Content-Type and value
-     * exactly as sent.
-     *
-     * @return list<array{name: string, filename: ?string, contentType: ?string, value: string}>
-     */
-    private function multipartParts(RequestInterface $request): array
-    {
-        self::assertSame(1, preg_match('/^multipart\/form-data; boundary=(\S+)$/', $request->getHeaderLine('Content-Type'), $m));
-        $sections = explode('--' . $m[1], (string) $request->getBody());
-        self::assertGreaterThan(2, count($sections));
-        self::assertSame("--\r\n", array_pop($sections), 'multipart body is not closed by its boundary');
-        self::assertSame('', array_shift($sections), 'unexpected multipart preamble');
-
-        $parts = [];
-        foreach ($sections as $section) {
-            self::assertStringStartsWith("\r\n", $section);
-            self::assertStringEndsWith("\r\n", $section);
-            [$head, $value] = explode("\r\n\r\n", substr($section, 2, -2), 2) + [1 => null];
-            self::assertNotNull($value, "malformed multipart part:\n" . $section);
-
-            $headers = [];
-            foreach (explode("\r\n", $head) as $line) {
-                [$headerName, $headerValue] = array_map('trim', explode(':', $line, 2)) + [1 => null];
-                self::assertNotNull($headerValue, 'malformed multipart part header: ' . $line);
-                $headers[strtolower($headerName)] = $headerValue;
-            }
-            $disposition = $headers['content-disposition'] ?? '';
-            self::assertSame(1, preg_match('/^form-data; name="([^"]*)"/', $disposition, $name), 'part without a name: ' . $disposition);
-
-            $parts[] = [
-                'name' => $name[1],
-                'filename' => preg_match('/; filename="([^"]*)"/', $disposition, $filename) === 1 ? $filename[1] : null,
-                'contentType' => $headers['content-type'] ?? null,
-                'value' => $value,
-            ];
-        }
-
-        return $parts;
-    }
-
-    /**
-     * @param list<array{name: string, value: string}> $parts
-     * @return list<string> the values of every part with that name, in wire order
-     */
-    private function partValues(array $parts, string $name): array
-    {
-        return array_values(array_map(
-            static fn (array $part): string => $part['value'],
-            array_filter($parts, static fn (array $part): bool => $part['name'] === $name),
-        ));
-    }
-
-    /**
      * The JSON body of the single request the URL submit sent.
      *
      * @return array<string, mixed>
@@ -702,6 +1157,7 @@ final class GeminaClientTest extends TestCase
     {
         self::assertCount(1, $this->httpHistory);
         $request = $this->httpHistory[0]['request'];
+        self::assertSame('POST', $request->getMethod());
         self::assertSame('https://api.example.invalid/api/v1/documents/requests/web', (string) $request->getUri());
         self::assertSame('application/json', $request->getHeaderLine('Content-Type'));
 

@@ -8,6 +8,8 @@
 directly (the generator prints a "3.1 support is beta" warning; harmless).
 No 3.0 down-convert step is needed. `tools/generate.py` retains a
 `downconvert` config hook per language in case a future generator regresses.
+C# gets the 3.1 spec after one transform (`optional_nullable_enum_refs`, see
+"C# required nullable enums" below).
 
 Every choice below was validated by: generate → compile in Docker → (Python)
 live smoke call against production.
@@ -76,13 +78,109 @@ fix these by editing generated code):
   Direct generated multipart calls stay wrong in TypeScript, Python, C# and
   PHP. Fixing the generated methods is a separate decision (Phase 3 of
   `docs/plans/2026-11-28-multipart-lists-and-url-external-id.md`).
-- **C# nullable referenced enums**: `anyOf [$ref-to-enum, null]` generates a
-  NON-nullable enum property (`PurgeReasonModel`); a null in the payload then
-  silently nulls the whole deserialized object. Tried and failed: 3.0
-  down-convert with both `allOf`-wrapped and `$ref`-sibling `nullable: true`
-  (the `_normalize_nullables` pass in `tools/generate.py` remains available).
-  Containment: the C# helper's `DocumentTransport` deserializes with a
-  null-tolerant error handler and exposes `GetProcessingResultAsync`.
+- **C# generated multipart: file parts and fileless requests.** Two fixes on
+  the generated `ApiClient`, for every generated multipart operation
+  (resume, FileTag, the document routes, templates); the form-field encoding
+  above is unchanged:
+  - **File parts** (`config/templates/csharp/ApiClient.mustache`): the stock
+    writer called `AddFile` with no content type (every part went out as
+    `application/octet-stream`), named a non-`FileStream` part
+    `no_file_name_provided`, and wrote a non-ASCII name only as RFC 2047
+    `filename="=?utf-8?B?…?="`, which the API stores literally. The override
+    resolves the type and a missing name with the helpers'
+    `MediaTypeResolver` (recognised bytes win over the extension; an unnamed
+    stream becomes `document` plus the sniffed extension) and passes
+    `DisableFilenameStar = false`, so RestSharp also writes
+    `filename*=utf-8''…`, which the API prefers. The helper transports pass
+    the same option. The file is the v7.23.0 original with only that writer
+    block changed: re-copy and re-apply it when the generator is bumped.
+  - **Fileless requests** (`Helpers/ApiClientInterceptors.cs`): a hand-written
+    half of the generated `partial class ApiClient` implements its
+    `InterceptRequest` hook, which runs just before sending on the path sync
+    and async calls share. A multipart request with no files and no form or
+    body parameters (resume with no file) would go out as RestSharp's
+    zero-part body, which the API answers with a 400. The hook turns
+    `AlwaysMultipartFormData` off and removes the multipart Content-Type, so
+    it goes out with no body; an empty body under a boundary-less multipart
+    type would also be a 400. Auth, operation servers, retry policies and
+    `WithHttpInfo` results stay on the generated path.
+- **Java generated multipart: file parts and fileless requests.**
+  `GeminaApiClient` (so the default client only; a plain injected `ApiClient`
+  keeps the generated behaviour) fixes three more things for every generated
+  multipart operation:
+  - **Filename:** the stock file hook builds the part header with
+    `Headers.of`, which throws on a non-ASCII name before sending. The
+    override adds the part with `addFormDataPart(key, file.getName(), …)`, so
+    OkHttp writes the name as raw UTF-8, which the API reads.
+  - **Part type:** `guessContentTypeFromFile` checks the final extension
+    against a table mirroring the API's formats
+    (gemina-api-v2 `src/app/common/media/formats.py`) before the JDK lookup,
+    which lacks HEIC/HEIF/AVIF and reads `#` as a URL fragment. It stays
+    overridable and gets the original `File`.
+  - **Fileless requests:** with no form values (resume with no file),
+    `buildRequestBodyMultipart` sends the closing delimiter alone under its
+    own boundary; OkHttp refuses to build a form with no parts.
+- **PHP generated multipart and send options**
+  (`config/templates/php/api.mustache`). The file is the v7.23.0 original
+  with two edits; re-copy and re-apply them when the generator is bumped.
+  - **File parts:** the generated `FormDataProcessor` opens an
+    `SplFileObject` by its resolved path, and Guzzle names and types the part
+    from that path, so a symlink went out under its target's name. For an
+    `SplFileObject` argument, the override adds the part's `filename` (the
+    basename of the path the caller opened; `./0` for a file named `0`, which
+    Guzzle would read as no name) and, for an extension the API accepts, its
+    `Content-Type`. The bytes still come from the resolved path. Both come
+    from the hand-written `src/UploadPart.php`, whose extension table mirrors
+    gemina-api-v2 `src/app/common/media/formats.py`; the helper's file submit
+    uses it too. A raw `fopen()` resource keeps Guzzle's own handling.
+  - **Send options:** `createHttpClientOption()` (debug stream, client
+    certificate and key) delegates to the hand-written
+    `src/HttpClientOptions.php`, which the facade's own sends
+    (`processDocument`'s file submit and `sendRaw()`) also use.
+  - `basename()` was checked under non-UTF-8 `LC_CTYPE`s (C, ISO-8859-1,
+    ISO-8859-8, Shift JIS, GB18030, Big5): PHP 8 leaves UTF-8 names intact.
+- **PHP method names** (`operationIdNameMappings` in `config/php.json`): the
+  PHP generator adds an `…Async` promise method for every operation, so
+  `generate_template` and the API's `generate_template_async` both became
+  `generateTemplateAsync`, and `TemplatesApi` failed to load. The two queued
+  operations are named `generateTemplateQueued` and
+  `generateTemplateFromUrlQueued` instead. No other PHP API class has a
+  colliding name.
+- **PHP on guzzlehttp/psr7 1.x:** `composer.json` allows it, but Composer
+  blocks every 1.x release for advisories, so it can't be resolved live.
+  `tools/php_psr7_v1` holds a reviewed, test-only lockfile (Guzzle 7.8.2,
+  PSR-7 1.9.1, the newest pair that allows 1.x) that CI's `php-psr7-v1` job
+  uses to run `tests/MultipartWireTest.php` alone.
+- **Python part types:** the generated client types each file part with the
+  strict `mimetypes.guess_type`, whose table varies by Python version and
+  platform (3.12 has `.webp` only as a non-strict type; no version has
+  `.hif`; HEIC/HEIF/AVIF come from the system's MIME files where there are
+  any). `helpers.py` registers the API's format table
+  (gemina-api-v2 `src/app/common/media/formats.py`) with `mimetypes.add_type`
+  at import, so every generated upload and the helper's own submit type parts
+  the same way. TypeScript takes the type of the caller's `Blob`/`File`; C#
+  resolves it with `MediaTypeResolver`.
+- **C# required nullable enums**: for a property that is in `required` AND
+  typed `anyOf [$ref-to-enum, null]`, the csharp generator emits a
+  NON-nullable enum (`PurgeReasonModel`), and a null in the payload then
+  silently nulls the whole deserialized object. The same property outside
+  `required` generates as `PurgeReasonModel?`. 3.0 down-convert with
+  `nullable: true` (`allOf`-wrapped or `$ref`-sibling) did not help.
+  Fix: the C#-only spec transform `optional_nullable_enum_refs` in
+  `tools/generate.py` (enabled by `"optional_nullable_enum_refs": true` in
+  `languages.json`) drops every such property from `required` before
+  generating, writing `.build/<spec>-csharp.json`. On the current spec it
+  touches exactly `purgeReason` on `ExtractionMetaOutDTO` and
+  `ExtractionViewMetaOutDTO` (the run logs each one). It is per language
+  because the others already read these fields as nullable, and dropping
+  `required` API-side would loosen their models. The cost:
+  `DataMember.IsRequired` is gone, so a response that omits `purgeReason`
+  reads as null, the same as an explicit `null`; the API always sends the
+  key. The generated poll (`client.Documents`, `new DocumentApi(cfg)`) and
+  the helpers' reader (`DocumentTransport`, `GetProcessingResultAsync`) both
+  read `purgeReason: null` as null. The helpers' reader still differs in
+  its error mapping (a `failed` result served as a 500 throws
+  `GeminaProcessingException`) and reads unknown enum values (below).
 - **typescript-fetch bearer tokens**: the oauth2 template sends `accessToken`
   verbatim (no `Bearer ` prefix); the TS facade prepends it.
 - **Unknown enum values** (`enumUnknownDefaultCase: true` in the Python, C#,

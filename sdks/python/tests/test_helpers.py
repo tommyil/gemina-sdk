@@ -14,8 +14,11 @@ Tests named ``test_regression_*`` failed before the multipart list fix
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import subprocess
+import sys
 import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -817,6 +820,86 @@ async def test_regression_document_api_subclass_override_is_honoured(client):
     assert client.documents.api_client is client.api_client
 
 
+async def test_regression_submits_on_a_replaced_document_group_without_api_client(client):
+    """Regression: ``process_document``, and then ``submit_document``, read
+    ``client.documents.api_client`` before sending, so a replaced document
+    group without one (as 0.17.2 allowed) failed with ``AttributeError``:
+    first on URL submits, then on file submits. Both routes call it as it
+    is, the file submit with the helper's arguments and no multipart view."""
+    from unittest import mock
+
+    from gemina.generated.api.document_api import DocumentApi
+
+    class ReplacedDocuments:
+        def __init__(self):
+            self.submitted = []
+            self.uploaded = []
+
+        async def create_web_document_processing_request(self, dto):
+            self.submitted.append(dto)
+            return make_result(ResponseStatus.SUCCESS)
+
+        async def create_document_processing_request(self, **kwargs):
+            self.uploaded.append(kwargs)
+            return make_result(ResponseStatus.SUCCESS)
+
+    documents = ReplacedDocuments()
+    install(client, documents)
+
+    results = [
+        await client.process_document(
+            UrlSource(SAMPLE_URL), TYPES, external_id="inv-42", _sleep=None, _random=None
+        ),
+        await client.submit_document(UrlSource(SAMPLE_URL), TYPES, external_id="inv-43"),
+        await client.process_document(
+            PNG_BYTES, TYPES, external_id="inv-44", _sleep=None, _random=None
+        ),
+        await client.submit_document(PNG_BYTES, TYPES, external_id="inv-45"),
+    ]
+
+    assert [result.status for result in results] == [ResponseStatus.SUCCESS] * 4
+    assert [(str(dto.url), dto.external_id) for dto in documents.submitted] == [
+        (SAMPLE_URL, "inv-42"),
+        (SAMPLE_URL, "inv-43"),
+    ]
+    assert [(upload["external_id"], upload["extraction_types"], upload["file"]) for upload in documents.uploaded] == [
+        ("inv-44", TYPES, ("document.png", PNG_BYTES)),
+        ("inv-45", TYPES, ("document.png", PNG_BYTES)),
+    ]
+
+    # Regression: a group autospecced from DocumentApi passes isinstance but
+    # has no api_client, so the helpers read it and failed with
+    # AttributeError on both routes before calling the configured submit.
+    autospecced = mock.create_autospec(DocumentApi, instance=True)
+    autospecced.create_web_document_processing_request.return_value = make_result(ResponseStatus.SUCCESS)
+    autospecced.create_document_processing_request.return_value = make_result(ResponseStatus.SUCCESS)
+    install(client, autospecced)
+
+    results = [
+        await client.process_document(
+            UrlSource(SAMPLE_URL), TYPES, external_id="inv-46", _sleep=None, _random=None
+        ),
+        await client.submit_document(UrlSource(SAMPLE_URL), TYPES, external_id="inv-47"),
+        await client.process_document(
+            PNG_BYTES, TYPES, external_id="inv-48", _sleep=None, _random=None
+        ),
+        await client.submit_document(PNG_BYTES, TYPES, external_id="inv-49"),
+    ]
+
+    assert [result.status for result in results] == [ResponseStatus.SUCCESS] * 4
+    assert [
+        (str(call.args[0].url), call.args[0].external_id)
+        for call in autospecced.create_web_document_processing_request.await_args_list
+    ] == [(SAMPLE_URL, "inv-46"), (SAMPLE_URL, "inv-47")]
+    assert [
+        (call.kwargs["external_id"], call.kwargs["extraction_types"], call.kwargs["file"])
+        for call in autospecced.create_document_processing_request.await_args_list
+    ] == [
+        ("inv-48", TYPES, ("document.png", PNG_BYTES)),
+        ("inv-49", TYPES, ("document.png", PNG_BYTES)),
+    ]
+
+
 async def test_file_like_source_uses_name_and_bytes(client, tmp_path):
     doc = tmp_path / "receipt.pdf"
     doc.write_bytes(b"%PDF-fake")
@@ -912,15 +995,92 @@ def test_nameless_file_like_with_unknown_bytes_passes_through():
     assert helpers._coerce_file_source(io.BytesIO(b"data")) == b"data"
 
 
-def test_heic_family_registered_with_mimetypes():
-    # Importing gemina must make PATH-based guesses deterministic: stock
-    # CPython lacks these on some platforms (Windows/macOS especially).
-    import mimetypes
+#: The API's upload formats (gemina-api-v2 src/app/common/media/formats.py),
+#: written out here rather than read from the SDK, so a mapping the SDK drops
+#: fails the test.
+API_UPLOAD_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".heic": "image/heic",
+    ".hif": "image/heic",
+    ".heif": "image/heif",
+    ".avif": "image/avif",
+}
 
-    assert mimetypes.guess_type("x.heic")[0] == "image/heic"
-    assert mimetypes.guess_type("x.hif")[0] == "image/heic"
-    assert mimetypes.guess_type("x.heif")[0] == "image/heif"
-    assert mimetypes.guess_type("x.avif")[0] == "image/avif"
+#: Run in a fresh interpreter: the ``mimetypes`` registry is replaced by a
+#: fresh ``MimeTypes`` (only CPython's built-in table: ``init(files=[])``
+#: would still read the system's files), and every tested extension is then
+#: mapped to a wrong type, as an application's own registration might do,
+#: before ``gemina`` is imported. CPython's table already knows most of the
+#: extensions, so without that seed a missing SDK registration could pass;
+#: with it, every right mapping the probe shows was made by importing the
+#: SDK. It prints what the registry and the generated serializer's file parts
+#: say for each extension.
+_IMPORT_PROBE = """
+import json, mimetypes, sys, tempfile, pathlib
+mimetypes._db = mimetypes.MimeTypes()
+extensions = json.loads(sys.argv[1])
+for extension in extensions:
+    mimetypes.add_type("application/x-wrong-before-import", extension)
+import gemina
+from gemina.generated.api_client import ApiClient
+with tempfile.TemporaryDirectory() as directory:
+    parts = {}
+    for extension in extensions:
+        path = pathlib.Path(directory, "scan" + extension)
+        path.write_bytes(b"x")
+        ((_, (_, _, part_type)),) = ApiClient().files_parameters({"file": str(path)})
+        parts[extension] = part_type
+print(json.dumps({
+    "registry": {e: mimetypes.guess_type("scan" + e)[0] for e in extensions},
+    "parts": parts,
+}))
+"""
+
+
+def test_importing_the_sdk_registers_every_api_upload_type():
+    probe = subprocess.run(
+        [sys.executable, "-I", "-c", _IMPORT_PROBE, json.dumps(sorted(API_UPLOAD_MEDIA_TYPES))],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    seen = json.loads(probe.stdout)
+
+    assert seen["registry"] == API_UPLOAD_MEDIA_TYPES
+    assert seen["parts"] == API_UPLOAD_MEDIA_TYPES
+
+
+@pytest.mark.parametrize(
+    ("filename", "media_type"),
+    [
+        # Regression: CPython 3.12 has .webp only among its non-strict types,
+        # so the generated client sent it as application/octet-stream.
+        ("scan.webp", "image/webp"),
+        # Guard against the platform: no CPython table knows .hif, and some
+        # systems' MIME files map it to image/avif.
+        ("scan.hif", "image/heic"),
+    ],
+)
+async def test_generated_file_tag_upload_types_the_part_from_the_api_table(
+    client, tmp_path, filename, media_type
+):
+    # The registry as the SDK's import left it, on this platform.
+    path = tmp_path / filename
+    path.write_bytes(PNG_BYTES)
+    fake = FakeGeminaApi(submit=Reply(500, '{"detail": "not needed by this test"}'))
+    serve(client, fake)
+
+    with pytest.raises(ServiceException):
+        await client.file_tag.tag_document(str(path))
+
+    (part,) = multipart_parts(fake.submits[0])
+    assert (part.name, part.filename, part.content_type) == ("file", filename, media_type)
+    assert part.value == PNG_BYTES
 
 
 async def test_failed_result_served_as_http_error_raises_processing_error(client):
@@ -1316,3 +1476,405 @@ async def test_add_extractions_and_wait_timeout_carries_pollcorrelation(
     assert excinfo.value.correlation_id == POLL_CORRELATION_ID
     assert excinfo.value.last_result is in_process
     assert fake.poll_calls == [POLL_CORRELATION_ID] * 2
+
+
+# -- 9. submit_document (contract §4 #9) ---------------------------------------
+#
+# ``test_new_*`` cover behaviour ``submit_document`` adds and fail without it
+# (the method does not exist before task 5). ``test_guard_*`` pin what
+# ``process_document``'s submit already did; the ``submit_document`` guards can
+# only run once the method exists.
+
+ACCEPTED_CORRELATION_ID = uuid.UUID("0b7c2a4e-58f1-4d0c-9a6e-2f4d8c1b3e57")
+ATTEMPT_ID = "6f1e9d2c-3b4a-4e5f-8a7b-9c0d1e2f3a4b"
+TYPES = [UploadExtractionTypeEnum.INVOICE_HEADERS]
+
+#: The API's accepted submit body (``build_document_processing_accepted_response``).
+ACCEPTED_BODY = json.dumps(
+    {
+        "status": "in_process",
+        "data": None,
+        "errors": [],
+        "meta": {"correlationId": str(ACCEPTED_CORRELATION_ID), "externalId": ATTEMPT_ID},
+    }
+)
+
+_ACCEPTED_META = {"correlationId": str(ACCEPTED_CORRELATION_ID)}
+
+
+def failed_envelope(error_code, description, meta=_ACCEPTED_META) -> str:
+    """The API's failed envelope (``build_error_response``)."""
+    return json.dumps(
+        {
+            "status": "failed",
+            "data": None,
+            "meta": meta,
+            "errors": [{"error_code": error_code, "description": description}],
+        }
+    )
+
+
+async def submit_outcome(client, reply, source=PNG_BYTES, extraction_types=TYPES, **options):
+    """One ``submit_document`` against ``reply``: its result or the exception
+    it raised, and the fake API with its request log."""
+    fake = FakeGeminaApi(submit=reply)
+    serve(client, fake)
+    try:
+        outcome = await client.submit_document(source, extraction_types, **options)
+    except Exception as exc:  # the test asserts on whatever was raised
+        outcome = exc
+    return outcome, fake
+
+
+def assert_malformed(outcome, status, body):
+    """The malformed-response ``GeminaError`` with this response, and not the
+    processing error (a base ``GeminaError`` check would accept both)."""
+    assert isinstance(outcome, GeminaError)
+    assert not isinstance(outcome, GeminaProcessingError)
+    assert str(outcome).startswith("Malformed server response")
+    assert (outcome.http_status, outcome.response_body) == (status, body)
+
+
+async def test_new_submit_returns_the_accepted_body_with_one_post_and_no_get(client):
+    outcome, fake = await submit_outcome(client, Reply(202, ACCEPTED_BODY))
+
+    assert outcome.status == ResponseStatus.IN_PROCESS
+    assert outcome.meta.correlation_id == ACCEPTED_CORRELATION_ID
+    assert [(r.method, str(r.url)) for r in fake.requests] == [("POST", SUBMIT_URL)]
+
+
+async def test_new_submit_sends_the_exact_external_id_types_end_user_template_and_settings(client):
+    _, fake = await submit_outcome(
+        client,
+        Reply(202, ACCEPTED_BODY),
+        extraction_types=[
+            UploadExtractionTypeEnum.CUSTOM_TEMPLATE,
+            UploadExtractionTypeEnum.INVOICE_HEADERS,
+        ],
+        external_id=ATTEMPT_ID,
+        end_user_id="end-user-7",
+        template_id=TEMPLATE_ID,
+        model_type=ModelType.INVICTUS,
+        thinking=True,
+        evaluation=False,
+        correction=True,
+        include_coordinates=False,
+    )
+
+    parts = multipart_parts(fake.submits[0])
+    assert [(p.filename, p.value) for p in parts if p.name == "file"] == [("document.png", PNG_BYTES)]
+    fields = text_fields(parts)
+    assert [value for name, value in fields if name == "extraction_types"] == [
+        "custom_template",
+        "invoice_headers",
+    ]
+    assert dict(field for field in fields if field[0] != "extraction_types") == {
+        "external_id": ATTEMPT_ID,
+        "end_user_id": "end-user-7",
+        "template_id": str(TEMPLATE_ID),
+        "model_type": "invictus",
+        "thinking": "true",
+        "evaluation": "false",
+        "correction": "true",
+        "include_coordinates": "false",
+    }
+    assert len(fields) == 10
+
+
+async def test_new_submit_url_source_reads_a_201_result_from_the_web_route(client):
+    body = make_result(ResponseStatus.SUCCESS, ACCEPTED_CORRELATION_ID).to_json()
+    outcome, fake = await submit_outcome(
+        client, Reply(201, body), UrlSource(SAMPLE_URL), external_id=ATTEMPT_ID
+    )
+
+    assert outcome.status == ResponseStatus.SUCCESS
+    assert outcome.meta.correlation_id == ACCEPTED_CORRELATION_ID
+    assert [str(r.url) for r in fake.requests] == [WEB_SUBMIT_URL]
+    assert json.loads(fake.submits[0].content)["externalId"] == ATTEMPT_ID
+
+
+async def test_new_submit_file_reads_a_200_result(client):
+    body = make_result(ResponseStatus.SUCCESS, ACCEPTED_CORRELATION_ID).to_json()
+    outcome, fake = await submit_outcome(client, Reply(200, body))
+
+    assert outcome.status == ResponseStatus.SUCCESS
+    assert [str(r.url) for r in fake.requests] == [SUBMIT_URL]
+
+
+async def test_new_submit_rejects_an_empty_type_list_before_any_request(client):
+    outcome, fake = await submit_outcome(client, Reply(202, ACCEPTED_BODY), extraction_types=[])
+
+    assert isinstance(outcome, ValueError)
+    assert fake.requests == []
+
+
+async def test_new_submit_nonterminal_without_correlation_id_is_malformed(client):
+    body = json.dumps({"status": "in_process", "data": None, "meta": {}})
+    outcome, _ = await submit_outcome(client, Reply(202, body))
+    assert_malformed(outcome, 202, body)
+
+
+async def test_new_submit_terminal_success_without_correlation_id_is_returned(client):
+    body = json.dumps({"status": "success", "data": None, "meta": {}})
+    outcome, _ = await submit_outcome(client, Reply(200, body))
+    assert outcome.status == ResponseStatus.SUCCESS
+    assert outcome.meta.correlation_id is None
+
+
+async def test_new_submit_unknown_status_with_correlation_id_is_returned(client):
+    body = json.dumps({"status": "queued_for_review", "data": None, "meta": _ACCEPTED_META})
+    outcome, _ = await submit_outcome(client, Reply(202, body))
+    assert outcome.status == ResponseStatus.UNKNOWN_DEFAULT_OPEN_API
+    assert outcome.meta.correlation_id == ACCEPTED_CORRELATION_ID
+
+
+async def test_new_submit_unknown_status_without_correlation_id_is_malformed(client):
+    body = json.dumps({"status": "queued_for_review", "data": None, "meta": {}})
+    outcome, _ = await submit_outcome(client, Reply(202, body))
+    assert_malformed(outcome, 202, body)
+
+
+async def test_new_submit_200_failed_raises_processing_error_with_its_response(client):
+    body = failed_envelope("PROCESSING_ERROR", "unreadable document")
+    outcome, _ = await submit_outcome(client, Reply(200, body))
+
+    assert isinstance(outcome, GeminaProcessingError)
+    assert (outcome.http_status, outcome.response_body) == (200, body)
+    assert outcome.result.errors == [
+        {"error_code": "PROCESSING_ERROR", "description": "unreadable document"}
+    ]
+    assert outcome.__cause__ is None
+
+
+async def test_new_submit_409_and_500_with_the_same_correlation_id_differ_by_error_code(client):
+    conflict, _ = await submit_outcome(
+        client, Reply(409, failed_envelope("CONFLICT_ERROR", "This attempt was already submitted"))
+    )
+    server, _ = await submit_outcome(
+        client, Reply(500, failed_envelope("INTERNAL_ERROR", "Extraction engine unavailable"))
+    )
+
+    assert isinstance(conflict, GeminaProcessingError)
+    assert isinstance(server, GeminaProcessingError)
+    assert conflict.result.errors[0]["error_code"] == "CONFLICT_ERROR"
+    assert server.result.errors[0]["error_code"] == "INTERNAL_ERROR"
+    assert conflict.result.errors[0]["description"] == "This attempt was already submitted"
+    assert server.result.errors[0]["description"] == "Extraction engine unavailable"
+    assert conflict.result.meta.correlation_id == ACCEPTED_CORRELATION_ID
+    assert server.result.meta.correlation_id == ACCEPTED_CORRELATION_ID
+    assert (conflict.http_status, server.http_status) == (409, 500)
+    assert isinstance(conflict.__cause__, ApiException) and conflict.__cause__.status == 409
+    assert isinstance(server.__cause__, ServiceException)
+
+
+async def test_new_submit_409_with_data_and_meta_null_raises_processing_error(client):
+    """Regression: the generated ``ConflictException`` escaped for the API's
+    409 envelope with ``meta: null`` (a guided upload with the wrong types)."""
+    body = failed_envelope("CONFLICT_ERROR", "extraction types do not match the guide", meta=None)
+    outcome, _ = await submit_outcome(client, Reply(409, body))
+
+    assert isinstance(outcome, GeminaProcessingError)
+    assert (outcome.http_status, outcome.response_body) == (409, body)
+    assert outcome.result.status == ResponseStatus.FAILED
+    assert outcome.result.data is None
+    assert outcome.result.meta.correlation_id is None
+    assert outcome.result.errors == [
+        {"error_code": "CONFLICT_ERROR", "description": "extraction types do not match the guide"}
+    ]
+
+
+async def test_new_submit_failed_envelope_without_data_key_has_a_typed_result(client):
+    body = '{"status":"failed","meta":{},"errors":[{"description":"failed"}]}'
+    outcome, _ = await submit_outcome(client, Reply(500, body))
+
+    assert isinstance(outcome, GeminaProcessingError)
+    assert isinstance(outcome.result, DocumentProcessingResultOutDTO)
+    assert outcome.result.data is None
+    assert outcome.result.errors == [{"description": "failed"}]
+    assert outcome.response_body == body
+
+
+async def test_new_submit_non_uuid_correlation_id_is_malformed_not_a_validation_error(client):
+    body = failed_envelope("INTERNAL_ERROR", "boom", meta={"correlationId": "not-a-uuid"})
+    outcome, _ = await submit_outcome(client, Reply(500, body))
+
+    assert_malformed(outcome, 500, body)
+    assert isinstance(outcome.__cause__, pydantic.ValidationError)
+
+
+async def test_new_submit_2xx_result_the_model_rejects_is_malformed(client):
+    body = json.dumps({"status": "in_process", "data": None, "meta": {"correlationId": "not-a-uuid"}})
+    outcome, _ = await submit_outcome(client, Reply(202, body))
+
+    assert_malformed(outcome, 202, body)
+    assert isinstance(outcome.__cause__, pydantic.ValidationError)
+
+
+async def test_guard_submit_fastapi_422_detail_keeps_the_generated_exception(client):
+    body = json.dumps({"detail": [{"loc": ["body", "extraction_types", 0], "msg": "bad", "type": "enum"}]})
+    outcome, _ = await submit_outcome(client, Reply(422, body))
+
+    assert isinstance(outcome, UnprocessableEntityException)
+    assert (outcome.status, outcome.body) == (422, body)
+    # The generated 422 mapping's typed validation error, not just the raw body.
+    assert isinstance(outcome.data, HTTPValidationError)
+    assert outcome.data.detail[0].loc[1].actual_instance == "extraction_types"
+    assert outcome.data.detail[0].msg == "bad"
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['{"status":"failed","errors":{}}', '{"status":"failed","errors":["upstream unavailable"]}'],
+)
+async def test_new_submit_500_failed_without_an_errors_list_of_objects_keeps_the_native_error(
+    client, body
+):
+    outcome, _ = await submit_outcome(client, Reply(500, body))
+
+    assert isinstance(outcome, ServiceException)
+    assert (outcome.status, outcome.body) == (500, body)
+
+
+async def test_new_submit_200_failed_with_string_errors_is_malformed(client):
+    body = '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}'
+    outcome, _ = await submit_outcome(client, Reply(200, body))
+    assert_malformed(outcome, 200, body)
+
+
+async def test_new_submit_2xx_body_that_is_not_a_json_object_is_malformed(client):
+    outcome, _ = await submit_outcome(client, Reply(200, "<html>gateway</html>"))
+    assert_malformed(outcome, 200, "<html>gateway</html>")
+
+
+async def test_new_submit_2xx_body_that_is_not_utf8_is_malformed(client):
+    fake = FakeGeminaApi(submit=None)
+    fake._reply = lambda item, ok_status: httpx.Response(200, content=b"\xff\xfe")
+    serve(client, fake)
+
+    with pytest.raises(GeminaError) as excinfo:
+        await client.submit_document(PNG_BYTES, TYPES)
+
+    assert not isinstance(excinfo.value, GeminaProcessingError)
+    assert excinfo.value.http_status == 200
+    # Regression: the body was left None although the status was set.
+    assert excinfo.value.response_body == "\ufffd\ufffd"
+    assert isinstance(excinfo.value.__cause__, UnicodeDecodeError)
+
+
+async def test_guard_submit_307_without_location_keeps_the_native_error(client):
+    outcome, _ = await submit_outcome(client, Reply(307, ""))
+
+    assert type(outcome) is ApiException
+    assert outcome.status == 307
+
+
+async def test_new_submit_descriptionless_failure_exposes_status_and_exact_body(client):
+    # Spacing and key order as sent, so only the raw text can match.
+    body_500 = '{ "status": "failed", "errors": [ { "error_code": "INTERNAL_ERROR" } ], "meta": null }'
+    body_200 = '{"errors":[{}],"status":"failed","data":null}'
+    on_500, _ = await submit_outcome(client, Reply(500, body_500))
+    on_200, _ = await submit_outcome(client, Reply(200, body_200))
+
+    assert isinstance(on_500, GeminaProcessingError)
+    assert isinstance(on_200, GeminaProcessingError)
+    assert (on_500.http_status, on_500.response_body) == (500, body_500)
+    assert (on_200.http_status, on_200.response_body) == (200, body_200)
+
+
+async def test_new_overlapping_submits_on_one_client_keep_their_own_status_and_body(client):
+    """The first submit is held after the SDK's view kept its response and
+    before the helper builds its error, while a second submit completes."""
+    from gemina.generated.api.document_api import DocumentApi
+
+    held = failed_envelope("PROCESSING_ERROR", "first")
+    quick = failed_envelope("INTERNAL_ERROR", "second", meta=None)
+    first_captured = asyncio.Event()
+    release = asyncio.Event()
+
+    class HoldingDocumentApi(DocumentApi):
+        async def create_web_document_processing_request(self, web_document_upload_in_dto, **kwargs):
+            result = await super().create_web_document_processing_request(
+                web_document_upload_in_dto, **kwargs
+            )
+            if str(web_document_upload_in_dto.url).endswith("/first.pdf"):
+                first_captured.set()
+                await release.wait()
+            return result
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        first = json.loads(request.content)["url"].endswith("/first.pdf")
+        return httpx.Response(
+            200 if first else 202,
+            content=(held if first else quick).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+
+    client.api_client.rest_client.pool_manager = httpx.AsyncClient(
+        transport=httpx.MockTransport(handle)
+    )
+    client._documents = HoldingDocumentApi(client.api_client)
+
+    first = asyncio.create_task(
+        client.submit_document(UrlSource("https://files.example.test/first.pdf"), TYPES)
+    )
+    await first_captured.wait()
+    with pytest.raises(GeminaProcessingError) as second:
+        await client.submit_document(UrlSource("https://files.example.test/second.pdf"), TYPES)
+    release.set()
+    with pytest.raises(GeminaProcessingError) as first_error:
+        await first
+
+    assert (second.value.http_status, second.value.response_body) == (202, quick)
+    assert second.value.result.meta.correlation_id is None
+    assert (first_error.value.http_status, first_error.value.response_body) == (200, held)
+    assert first_error.value.result.meta.correlation_id == ACCEPTED_CORRELATION_ID
+
+
+async def test_new_submit_instance_override_returning_failed_is_called_once_without_http(client):
+    """The override guard above, through ``submit_document``: an overridden
+    submit that returns only a result leaves the response details empty."""
+    from unittest.mock import AsyncMock
+
+    fake = FakeGeminaApi(submit=Reply(202, ACCEPTED_BODY))
+    serve(client, fake)
+    failed = make_result(ResponseStatus.FAILED, errors=[{"error_code": "PROCESSING_ERROR"}])
+    submit = AsyncMock(return_value=failed)
+    client.documents.create_document_processing_request = submit
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.submit_document(PNG_BYTES, TYPES, external_id="inv-42")
+
+    submit.assert_awaited_once()
+    assert submit.await_args.kwargs["external_id"] == "inv-42"
+    assert fake.requests == []
+    assert excinfo.value.result is failed
+    assert (excinfo.value.http_status, excinfo.value.response_body) == (None, None)
+
+
+async def test_guard_process_document_timeout_before_first_poll_keeps_the_accepted_result(
+    client, monkeypatch
+):
+    """A slow submit (the fake clock moves while the POST is answered) then a
+    deadline that passes before the first poll: the timeout carries the
+    accepted result, and nothing was polled."""
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    fake = FakeGeminaApi(submit=Reply(202, ACCEPTED_BODY))
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        clock.advance(30.0)
+        return fake.handle(request)
+
+    client.api_client.rest_client.pool_manager = httpx.AsyncClient(
+        transport=httpx.MockTransport(slow)
+    )
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.process_document(
+            PNG_BYTES, TYPES, timeout_seconds=0, _sleep=Recorder(clock).sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value.correlation_id == ACCEPTED_CORRELATION_ID
+    assert excinfo.value.last_result.status == ResponseStatus.IN_PROCESS
+    assert excinfo.value.last_result.meta.correlation_id == ACCEPTED_CORRELATION_ID
+    assert fake.polled == []

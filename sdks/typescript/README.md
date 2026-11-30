@@ -56,6 +56,8 @@ console.log("date:", fields?.invoiceDate?.value ?? "not found");
 console.log("line items:", lineItems?.values?.line_items?.length ?? "unavailable");
 ```
 
+The document is stored under the name of the `File` you pass. A bare `Blob` has none: on runtimes with a global `File` (browsers, Node 20 and later), the SDK names it `document.<ext>` when it recognises the format from its bytes; otherwise it is sent unnamed. Ordinary names arrive exactly as given: any letters and digits (Hebrew, Arabic, CJK, accents), spaces and `. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is sent as `FormData` encodes it, and may not arrive unchanged.
+
 Processing a document by URL works the same way — pass `{ url }` instead of a file:
 
 ```ts
@@ -407,6 +409,20 @@ for (const doc of view.data?.documents ?? []) {
   console.log(doc.meta.documentId, doc.meta.filename, doc.meta.createdAt);
 }
 ```
+
+**Templates.** The API picks a template file's conversion by its extension, so pass a `File` whose name ends in the file's real extension (`invoice.pdf`, `scan.png`) to the `client.templates` uploads.
+
+**Submit without waiting.** `submitDocument` takes the same arguments as `processDocument` (minus the polling knobs), submits once and returns the accepted result, so you can save its `meta.correlationId` first and read the result later:
+
+```ts
+const accepted = await client.submitDocument(file, ["invoice_headers"]);
+const correlationId = accepted.meta.correlationId!; // save it
+
+// Later, from anywhere: status "in_process" until it finishes.
+const result = await client.documents.getDocumentProcessingResultByCorrelationId({ correlationId });
+```
+
+The API's failure envelope throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. That differs from `processDocument`, which maps any failed HTTP response body: a 500 `{"status":"failed","errors":["upstream unavailable"]}` (no list of error objects) is a `ResponseError` here and a `GeminaProcessingError` there. The SDK's own errors from a submit also carry `httpStatus` and `responseBody`, the response exactly as received. An accepted (2xx) response whose body breaks off mid-read also throws `ResponseError`, so its status and `Location` header stay readable; the read failure is its `cause`.
 
 **Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume polling yourself:
 

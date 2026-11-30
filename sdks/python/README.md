@@ -91,7 +91,10 @@ SDK names them from their first bytes (`document.pdf`, `document.png`, and so
 on for JPEG, GIF, WebP, HEIC/HEIF and AVIF). Anything else goes as `file` with
 type `application/octet-stream`, which the API refuses as an unsupported
 format. A `(filename, bytes)` pair is not accepted: to choose the name, pass a
-path or a file opened from one.
+path or a file opened from one. Ordinary names arrive exactly as given: any
+letters and digits (Hebrew, Arabic, CJK, accents), spaces and
+`. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is
+sent as HTTPX encodes it, and may not arrive unchanged.
 
 To process a document that lives at a URL, wrap it in `UrlSource`:
 
@@ -506,6 +509,36 @@ async def list_documents():
         for doc in page.data.documents:
             print(doc.meta.document_id, doc.meta.created_at)
 ```
+
+**Templates.** The API picks a template file's conversion by its extension,
+so give the `client.templates` uploads a path, or a `(filename, bytes)`
+tuple, whose name ends in the file's real extension (`invoice.pdf`,
+`scan.png`). An open file object is not accepted there.
+
+**Submit without waiting.** `submit_document` takes the same arguments as
+`process_document` (minus the polling knobs), submits once and returns the
+accepted result, so you can save its `meta.correlation_id` first and read the
+result later:
+
+```python
+accepted = await client.submit_document(
+    "invoice.pdf", [UploadExtractionTypeEnum.INVOICE_HEADERS]
+)
+correlation_id = accepted.meta.correlation_id  # save it
+
+# Later, from anywhere: status IN_PROCESS until it finishes.
+result = await client.documents.get_document_processing_result_by_correlation_id(
+    correlation_id
+)
+```
+
+The API's failure envelope raises `GeminaProcessingError`, and any other HTTP
+error the generated `ApiException`. That differs from `process_document`,
+which maps a failed HTTP response only when it has a `meta` object: the API's
+409 for a guided upload with the wrong types (`meta: null`) is a
+`GeminaProcessingError` here and an `ApiException` there. The SDK's own errors
+from a submit also carry `http_status` and `response_body`, the response
+exactly as received.
 
 **Polling knobs.** `process_document` accepts `timeout_seconds` (default 300),
 `initial_interval_seconds` (default 2.0) and `max_interval_seconds` (default

@@ -40,13 +40,14 @@ namespace Gemina.Sdk
     /// headers, user-agent, timeout, proxy, certificates, OAuth) — mirroring
     /// <see cref="DocumentTransport"/>'s structure.
     ///
-    /// The generated <c>ApiClient</c> passes NO content type to
-    /// <c>RestSharp.AddFile</c>, so every FileTag upload goes out as
-    /// <c>application/octet-stream</c> (and non-<c>FileStream</c> streams get
+    /// Before 0.18.0 the generated <c>ApiClient</c> passed NO content type
+    /// to <c>RestSharp.AddFile</c>, so every FileTag upload went out as
+    /// <c>application/octet-stream</c> (and non-<c>FileStream</c> streams got
     /// the filename <c>no_file_name_provided</c>). The FileTag endpoint is
-    /// content-type-driven, so those uploads are rejected. This transport
+    /// content-type-driven, so those uploads were rejected. This transport
     /// resolves the part's content type and filename via
-    /// <see cref="MediaTypeResolver"/> instead.
+    /// <see cref="MediaTypeResolver"/>, as the generated writer now does too
+    /// (<c>config/templates/csharp</c>).
     ///
     /// Behaviours preserved from the generated pipeline:
     /// <list type="bullet">
@@ -126,7 +127,9 @@ namespace Gemina.Sdk
 
             var bytes = ClientUtils.ReadAsBytes(file);
             var contentType = MediaTypeResolver.ResolveContentTypeAndFileName(bytes, ref fileName);
-            request.AddFile("file", bytes, fileName, contentType);
+            // filename* carries a non-ASCII name as UTF-8; RestSharp sends only an
+            // RFC 2047 filename by default, which the API stores literally.
+            request.AddFile("file", bytes, fileName, contentType, new FileParameterOptions { DisableFilenameStar = false });
 
             return ExecuteAsync(request, operationName, cancellationToken);
         }
@@ -209,7 +212,7 @@ namespace Gemina.Sdk
                 return HandleResponse(
                     (int)response.StatusCode,
                     response.Content,
-                    CollectHeaders(response),
+                    DocumentTransport.ResponseHeaders(response),
                     operationName);
             }
         }
@@ -250,29 +253,6 @@ namespace Gemina.Sdk
 
             return new ApiResponse<FileTagResultOutDTO>(
                 (HttpStatusCode)statusCode, headers ?? new Multimap<string, string>(), result, content);
-        }
-
-        private static Multimap<string, string> CollectHeaders(RestResponse response)
-        {
-            // Same header surfacing as the generated ApiClient.ToApiResponse.
-            var headers = new Multimap<string, string>();
-            if (response.Headers != null)
-            {
-                foreach (var responseHeader in response.Headers)
-                {
-                    headers.Add(responseHeader.Name, ClientUtils.ParameterToString(responseHeader.Value));
-                }
-            }
-
-            if (response.ContentHeaders != null)
-            {
-                foreach (var responseHeader in response.ContentHeaders)
-                {
-                    headers.Add(responseHeader.Name, ClientUtils.ParameterToString(responseHeader.Value));
-                }
-            }
-
-            return headers;
         }
     }
 }

@@ -118,6 +118,9 @@ namespace Gemina.Sdk
         private IWebhooksApi _webhooks;
         private IDocumentTransport _documentTransport;
 
+        /// <summary>The generated operation the URL submit calls, named in its errors.</summary>
+        private const string SubmitWebOperation = "CreateWebDocumentProcessingRequest";
+
         private static readonly Random SharedRandom = new Random();
 
         /// <summary>
@@ -221,10 +224,11 @@ namespace Gemina.Sdk
         }
 
         /// <summary>
-        /// FileTag document tagging. Returns a decorator that fixes the
-        /// upload calls — the generated multipart path sends every file as
-        /// <c>application/octet-stream</c>, which the content-type-driven
-        /// FileTag endpoint rejects (see <see cref="FileTagApiWithTypedUploads"/>).
+        /// FileTag document tagging. Returns a decorator whose upload calls
+        /// use the helper transport, which rethrows a transport failure
+        /// instead of returning a status-0 response and fails on an empty or
+        /// unreadable 2xx body instead of returning null (see
+        /// <see cref="FileTagApiWithTypedUploads"/>).
         /// The internal setter accepts any <see cref="IFileTagApi"/> unwrapped,
         /// for tests.
         /// </summary>
@@ -345,20 +349,17 @@ namespace Gemina.Sdk
             ProcessDocumentOptions options = null,
             CancellationToken cancellationToken = default)
         {
-            if (source == null)
-            {
-                throw new ArgumentNullException(nameof(source));
-            }
-
-            if (extractionTypes == null || extractionTypes.Count == 0)
-            {
-                throw new ArgumentException("extractionTypes must be a non-empty list.", nameof(extractionTypes));
-            }
-
+            CheckSubmitArguments(source, extractionTypes);
             options = options ?? new ProcessDocumentOptions();
             var stopwatch = Stopwatch.StartNew();
 
-            var result = await SubmitAsync(source, extractionTypes, options, cancellationToken).ConfigureAwait(false);
+            var result = await PostDocumentAsync(
+                source,
+                extractionTypes,
+                options,
+                body => SubmitWebAsync(body, cancellationToken),
+                (stream, fileName, externalId) => Transport.SubmitMultipartAsync(
+                    stream, fileName, externalId, extractionTypes, options, cancellationToken)).ConfigureAwait(false);
             if (IsTerminal(result.Status))
             {
                 return HandleTerminal(result);
@@ -373,6 +374,65 @@ namespace Gemina.Sdk
 
             return await PollUntilTerminalAsync(correlationId.Value, result, options, stopwatch, cancellationToken)
                 .ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Submits a document once and returns the accepted result without
+        /// waiting, so you can save <c>Meta.CorrelationId</c> before you read
+        /// the result yourself (<see cref="GetProcessingResultAsync"/>). The
+        /// request is exactly <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>'s:
+        /// the same endpoints, encoding and form-field options. It makes one
+        /// submission, subject to the configured retry policy, and never polls.
+        /// </summary>
+        /// <remarks>
+        /// Reuses <see cref="ProcessDocumentOptions"/>; its polling knobs
+        /// (<c>TimeoutSeconds</c>, the intervals, <c>Delay</c>, <c>Random</c>)
+        /// do not apply and are ignored.
+        /// <list type="bullet">
+        /// <item><c>success</c>, <c>partial</c> and <c>empty</c> are returned as they are.</item>
+        /// <item>Any other status (<c>pending</c>, <c>in_process</c>, or one this
+        /// SDK doesn't know) is returned when it carries <c>Meta.CorrelationId</c>;
+        /// without one it throws <see cref="GeminaException"/> (malformed server
+        /// response).</item>
+        /// <item>The API's failed envelope (<c>status: "failed"</c> with an
+        /// <c>errors</c> list of objects), whatever the HTTP status, throws
+        /// <see cref="GeminaProcessingException"/> carrying the result; for a
+        /// non-2xx, on either route, its <c>InnerException</c> is the
+        /// <c>ApiException</c> the generated client builds for that response,
+        /// with its status and headers.</item>
+        /// <item>Any other status outside 200–299 throws the generated client's
+        /// <c>ApiException</c>, a 3xx included.</item>
+        /// <item>A 2xx body that is not a JSON object, says <c>failed</c>
+        /// without an <c>errors</c> list of objects, or can't be read as a
+        /// result throws <see cref="GeminaException"/> (malformed).</item>
+        /// </list>
+        /// The helper's exceptions carry the response's
+        /// <see cref="GeminaException.HttpStatus"/> and exact
+        /// <see cref="GeminaException.ResponseBody"/>.
+        /// </remarks>
+        /// <param name="source">The document: <see cref="GeminaDocumentSource.FromStream"/>, <see cref="GeminaDocumentSource.FromFile"/> or <see cref="GeminaDocumentSource.FromUrl"/>.</param>
+        /// <param name="extractionTypes">Non-empty list of extractions to run.</param>
+        /// <param name="options">Form-field options; the polling knobs are ignored.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        public async Task<DocumentProcessingResultOutDTO> SubmitDocumentAsync(
+            GeminaDocumentSource source,
+            List<UploadExtractionTypeEnum> extractionTypes,
+            ProcessDocumentOptions options = null,
+            CancellationToken cancellationToken = default)
+        {
+            CheckSubmitArguments(source, extractionTypes);
+            options = options ?? new ProcessDocumentOptions();
+
+            return await PostDocumentAsync(
+                source,
+                extractionTypes,
+                options,
+                body => SubmitWebOnceAsync(body, cancellationToken),
+                async (stream, fileName, externalId) => SubmitResponses.Accept(
+                    await Transport
+                        .SendMultipartAsync(stream, fileName, externalId, extractionTypes, options, cancellationToken)
+                        .ConfigureAwait(false),
+                    DocumentTransport.SubmitMultipartOperation)).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -423,13 +483,11 @@ namespace Gemina.Sdk
                 templateId: options.TemplateId,
                 thinking: options.Thinking);
 
-            // Route through DocumentTransport (not the generated client): the
-            // add-on response is a document view whose extraction meta carries
-            // purgeReason: null, which the generated deserializer rejects
-            // (returning Data == null). The transport also surfaces endpoint
-            // rejections (404/409/410/422/429) as a plain ApiException
-            // instead of misreading the error envelope as a terminal failed
-            // result — the add-on POST never returns one.
+            // Route through DocumentTransport, the seam the tests inject. It
+            // surfaces endpoint rejections (404/409/410/422/429) as a plain
+            // ApiException, never mapping the error envelope to a terminal
+            // failed result as the poll does — the add-on POST never returns
+            // one.
             var submitted = await Transport
                 .AddExtractionsAsync(documentId, body, cancellationToken)
                 .ConfigureAwait(false);
@@ -532,10 +590,14 @@ namespace Gemina.Sdk
         /// running.
         /// </summary>
         /// <remarks>
-        /// Prefer this over the generated
+        /// Reads the same response as the generated
         /// <c>Documents.GetDocumentProcessingResultByCorrelationIdAsync</c>,
-        /// which silently returns <c>null</c> for finished documents (see
-        /// <see cref="DocumentTransport"/>).
+        /// with the waiting helpers' error mapping: a terminal <c>failed</c>
+        /// result (usually served as an HTTP 500) throws
+        /// <see cref="GeminaProcessingException"/> carrying the result, where
+        /// the generated call throws a plain <c>ApiException</c>. An
+        /// extraction's <c>Meta.PurgeReason</c> is null until its content is
+        /// purged.
         /// </remarks>
         /// <param name="correlationId">The processing request's correlation id.</param>
         /// <param name="cancellationToken">Cancels the request.</param>
@@ -546,18 +608,39 @@ namespace Gemina.Sdk
             return Transport.GetResultAsync(correlationId, cancellationToken);
         }
 
-        private async Task<DocumentProcessingResultOutDTO> SubmitAsync(
+        private static void CheckSubmitArguments(
+            GeminaDocumentSource source, List<UploadExtractionTypeEnum> extractionTypes)
+        {
+            if (source == null)
+            {
+                throw new ArgumentNullException(nameof(source));
+            }
+
+            if (extractionTypes == null || extractionTypes.Count == 0)
+            {
+                throw new ArgumentException("extractionTypes must be a non-empty list.", nameof(extractionTypes));
+            }
+        }
+
+        /// <summary>
+        /// The one submit POST, shared by <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>
+        /// and <see cref="SubmitDocumentAsync"/>: builds the URL submit's body,
+        /// or opens the file with its real name, and hands it to the caller's
+        /// send, which reads the response its own way.
+        /// </summary>
+        private static async Task<DocumentProcessingResultOutDTO> PostDocumentAsync(
             GeminaDocumentSource source,
             List<UploadExtractionTypeEnum> extractionTypes,
             ProcessDocumentOptions options,
-            CancellationToken cancellationToken)
+            Func<WebDocumentUploadInDTO, Task<DocumentProcessingResultOutDTO>> sendUrl,
+            Func<Stream, string, string, Task<DocumentProcessingResultOutDTO>> sendFile)
         {
             // The submit endpoints require external_id; generate one when the caller has none.
             var externalId = options.ExternalId ?? Guid.NewGuid().ToString();
 
             if (source.IsUrl)
             {
-                var body = new WebDocumentUploadInDTO(
+                return await sendUrl(new WebDocumentUploadInDTO(
                     correction: options.Correction,
                     endUserId: options.EndUserId,
                     evaluation: options.Evaluation,
@@ -567,38 +650,7 @@ namespace Gemina.Sdk
                     modelType: options.ModelType,
                     templateId: options.TemplateId,
                     thinking: options.Thinking,
-                    url: source.Url);
-
-                DocumentProcessingResultOutDTO webResult;
-                try
-                {
-                    webResult = await Documents
-                        .CreateWebDocumentProcessingRequestAsync(body, cancellationToken: cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (ApiException ex)
-                {
-                    // Terminal failed can arrive as an HTTP error whose body IS
-                    // the result (contract §2.4a) — surface it as a processing
-                    // failure; any other error passes through unchanged.
-                    var failedResult = DocumentTransport.TryParseFailedResult(ex.ErrorContent as string);
-                    if (failedResult != null)
-                    {
-                        throw new GeminaProcessingException(failedResult);
-                    }
-
-                    throw;
-                }
-
-                if (webResult == null)
-                {
-                    // The generated client swallows deserialization errors and
-                    // returns null instead of throwing (see DocumentTransport).
-                    throw new GeminaException(
-                        "The generated client could not deserialize the web submit response.");
-                }
-
-                return webResult;
+                    url: source.Url)).ConfigureAwait(false);
             }
 
             // FromFile sources open (and own) a FileStream here so the real
@@ -623,9 +675,7 @@ namespace Gemina.Sdk
 
             try
             {
-                return await Transport
-                    .SubmitMultipartAsync(stream, fileName, externalId, extractionTypes, options, cancellationToken)
-                    .ConfigureAwait(false);
+                return await sendFile(stream, fileName, externalId).ConfigureAwait(false);
             }
             finally
             {
@@ -634,6 +684,89 @@ namespace Gemina.Sdk
                     stream.Dispose();
                 }
             }
+        }
+
+        /// <summary><see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>'s URL submit.</summary>
+        private async Task<DocumentProcessingResultOutDTO> SubmitWebAsync(
+            WebDocumentUploadInDTO body, CancellationToken cancellationToken)
+        {
+            DocumentProcessingResultOutDTO webResult;
+            try
+            {
+                webResult = await Documents
+                    .CreateWebDocumentProcessingRequestAsync(body, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ApiException ex)
+            {
+                // Terminal failed can arrive as an HTTP error whose body IS
+                // the result (contract §2.4a) — surface it as a processing
+                // failure; any other error passes through unchanged.
+                var failedResult = DocumentTransport.TryParseFailedResult(ex.ErrorContent as string);
+                if (failedResult != null)
+                {
+                    throw new GeminaProcessingException(failedResult);
+                }
+
+                throw;
+            }
+
+            if (webResult == null)
+            {
+                // RestSharp leaves the response's data null when it can't
+                // deserialize the body, and the generated client returns it.
+                throw new GeminaException(
+                    "The generated client could not deserialize the web submit response.");
+            }
+
+            return webResult;
+        }
+
+        /// <summary>
+        /// <see cref="SubmitDocumentAsync"/>'s URL submit: the typed generated
+        /// call, read through its status and raw content. A 2xx with no raw
+        /// content (an injected <see cref="IDocumentApi"/> or
+        /// <see cref="IAsynchronousClient"/> returned only a result) is read
+        /// without response details; any other status keeps its status and
+        /// headers, raw content or not.
+        /// </summary>
+        private async Task<DocumentProcessingResultOutDTO> SubmitWebOnceAsync(
+            WebDocumentUploadInDTO body, CancellationToken cancellationToken)
+        {
+            ApiResponse<DocumentProcessingResultOutDTO> response;
+            try
+            {
+                response = await Documents
+                    .CreateWebDocumentProcessingRequestWithHttpInfoAsync(body, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (ApiException ex)
+            {
+                var failure = SubmitResponses.FailedEnvelopeException(ex.ErrorCode, ex.ErrorContent as string, ex);
+                if (failure != null)
+                {
+                    throw failure;
+                }
+
+                throw;
+            }
+
+            if ((int)response.StatusCode == 0)
+            {
+                // No response arrived: the generated client reports a transport
+                // failure as status 0 instead of throwing.
+                throw new ApiException(0, $"Error calling {SubmitWebOperation}: {response.ErrorText}");
+            }
+
+            var status = (int)response.StatusCode;
+            if (response.RawContent == null && status >= 200 && status <= 299)
+            {
+                return SubmitResponses.Accept(response.Data, null);
+            }
+
+            return SubmitResponses.Accept(
+                new SubmitResponse(status, response.RawContent, response.Headers),
+                SubmitWebOperation);
         }
 
         private static bool IsTerminal(ResponseStatus status)

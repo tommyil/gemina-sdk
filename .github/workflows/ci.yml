@@ -73,6 +73,10 @@ jobs:
   java:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: sdks/java } }
+    # Java 17 encodes file names with the locale's charset (sun.jnu.encoding);
+    # the non-ASCII filename wire tests need a UTF-8 locale, stated here
+    # rather than assumed from the runner image.
+    env: { LANG: C.UTF-8 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -86,8 +90,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with: { php-version: "8.3" }
+      # No lockfile: live resolution, with Composer's advisory checks.
       - run: composer install --no-interaction
+      - name: guzzlehttp/psr7 2.x is installed
+        run: |
+          php -r 'require "vendor/autoload.php"; $v = Composer\InstalledVersions::getVersion("guzzlehttp/psr7"); echo "guzzlehttp/psr7 $v\n"; exit(str_starts_with($v, "2.") ? 0 : 1);'
       - run: vendor/bin/phpunit tests
+
+  # composer.json still allows guzzlehttp/psr7 1.x, whose multipart writer and
+  # MimeType table differ. Composer blocks every 1.x release for advisories,
+  # so 1.x can't be resolved live: tools/php_psr7_v1 holds a reviewed,
+  # test-only lockfile (Guzzle 7.8.2 + PSR-7 1.9.1, the newest pair that
+  # allows 1.x) and runs only the self-contained multipart wire test, which
+  # sends nothing over the network.
+  php-psr7-v1:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: tools/php_psr7_v1 } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        # The lockfile's platform; PSR-7 1.x predates PHP 8.2's
+        # dynamic-property deprecation.
+        with: { php-version: "8.1" }
+      - run: composer install --no-interaction
+      - name: guzzlehttp/psr7 1.x is installed
+        run: |
+          php -r 'require "vendor/autoload.php"; $v = Composer\InstalledVersions::getVersion("guzzlehttp/psr7"); echo "guzzlehttp/psr7 $v\n"; exit(str_starts_with($v, "1.") ? 0 : 1);'
+      - run: vendor/bin/phpunit ../../sdks/php/tests/MultipartWireTest.php
 
   elements:
     runs-on: ubuntu-latest

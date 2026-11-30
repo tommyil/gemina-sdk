@@ -440,12 +440,7 @@ public class GeminaClient {
             GeminaDocumentSource source,
             List<UploadExtractionTypeEnum> extractionTypes,
             ProcessDocumentOptions options) throws ApiException {
-        if (source == null) {
-            throw new IllegalArgumentException("source must not be null");
-        }
-        if (extractionTypes == null || extractionTypes.isEmpty()) {
-            throw new IllegalArgumentException("extractionTypes must be a non-empty list");
-        }
+        checkSubmitArguments(source, extractionTypes);
         ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
 
         long startNanos = System.nanoTime();
@@ -473,6 +468,71 @@ public class GeminaClient {
                     "Malformed server response: non-terminal result without meta.correlationId");
         }
         return pollUntilTerminal(correlationId, result, opts, startNanos);
+    }
+
+    /** {@link #submitDocument(GeminaDocumentSource, List, ProcessDocumentOptions)} with default options. */
+    public DocumentProcessingResultOutDTO submitDocument(
+            GeminaDocumentSource source, List<UploadExtractionTypeEnum> extractionTypes) throws ApiException {
+        return submitDocument(source, extractionTypes, null);
+    }
+
+    /**
+     * Submit a document once and return the accepted result without waiting,
+     * so you can save {@code getMeta().getCorrelationId()} before you read the
+     * result yourself
+     * ({@code documents().getDocumentProcessingResultByCorrelationId}). The
+     * request is exactly {@link #processDocument}'s: the same endpoints,
+     * encoding and submission options. It makes one submission, subject to
+     * OkHttp's own retry behaviour, and never polls.
+     *
+     * <p>Reuses {@link ProcessDocumentOptions}; its polling knobs (timeout,
+     * intervals, sleeper, random) do not apply and are ignored.</p>
+     *
+     * <ul>
+     *   <li>{@code success} / {@code partial} / {@code empty} — returned as
+     *       they are.</li>
+     *   <li>Any other status ({@code pending}, {@code in_process}, or one this
+     *       SDK doesn't know) — returned when it carries
+     *       {@code meta.correlationId}; without one it throws
+     *       {@link GeminaException} (malformed server response).</li>
+     *   <li>The API's failed envelope ({@code status: "failed"} with an
+     *       {@code errors} list of objects), whatever the HTTP status — throws
+     *       {@link GeminaProcessingException} carrying the result.</li>
+     *   <li>Any other status outside 200–299 — throws {@link ApiException},
+     *       as the generated client builds it.</li>
+     *   <li>A 2xx body that is not a JSON object, says {@code failed} without
+     *       an {@code errors} list of objects, or can't be read as a result —
+     *       throws {@link GeminaException} (malformed).</li>
+     * </ul>
+     *
+     * <p>The helper's errors carry the response's
+     * {@link GeminaException#getHttpStatus()} and exact
+     * {@link GeminaException#getResponseBody()}. The submit is the call the
+     * document group builds ({@code create...Call}), read by this method
+     * itself, so the body is classified before the result model reads it; an
+     * override of the call builder applies.</p>
+     *
+     * @param source          the document (file or URL)
+     * @param extractionTypes required, non-empty list of extraction types
+     * @param options         optional submission fields, or {@code null} for none
+     * @throws ApiException a non-2xx response that is not the failed envelope, or an I/O failure
+     */
+    public DocumentProcessingResultOutDTO submitDocument(
+            GeminaDocumentSource source,
+            List<UploadExtractionTypeEnum> extractionTypes,
+            ProcessDocumentOptions options) throws ApiException {
+        checkSubmitArguments(source, extractionTypes);
+        ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
+
+        String externalId = externalIdOf(opts);
+        okhttp3.Call call = source.isUrl()
+                ? documents().createWebDocumentProcessingRequestCall(webUpload(source, extractionTypes, opts, externalId),
+                        null)
+                : documents().createDocumentProcessingRequestCall(externalId, extractionTypes, source.getFile(),
+                        opts.getCorrection(), opts.getEndUserId(), opts.getEvaluation(),
+                        opts.getIncludeCoordinates(), opts.getModelType(), opts.getTemplateId(), opts.getThinking(),
+                        null);
+        return SubmitResponses.accept(SubmitResponses.execute(call));
     }
 
     /**
@@ -649,28 +709,24 @@ public class GeminaClient {
         });
     }
 
+    private static void checkSubmitArguments(
+            GeminaDocumentSource source, List<UploadExtractionTypeEnum> extractionTypes) {
+        if (source == null) {
+            throw new IllegalArgumentException("source must not be null");
+        }
+        if (extractionTypes == null || extractionTypes.isEmpty()) {
+            throw new IllegalArgumentException("extractionTypes must be a non-empty list");
+        }
+    }
+
+    /** {@link #processDocument}'s submit, through the document group's typed methods. */
     private DocumentProcessingResultOutDTO submit(
             GeminaDocumentSource source,
             List<UploadExtractionTypeEnum> extractionTypes,
             ProcessDocumentOptions opts) throws ApiException {
-        // external_id is a required form field (1-100 chars); generate one when unset.
-        String externalId = opts.getExternalId() != null
-                ? opts.getExternalId()
-                : UUID.randomUUID().toString();
-
+        String externalId = externalIdOf(opts);
         if (source.isUrl()) {
-            WebDocumentUploadInDTO body = new WebDocumentUploadInDTO()
-                    .url(URI.create(source.getUrl()))
-                    .externalId(externalId)
-                    .extractionTypes(extractionTypes)
-                    .correction(opts.getCorrection())
-                    .endUserId(opts.getEndUserId())
-                    .evaluation(opts.getEvaluation())
-                    .includeCoordinates(opts.getIncludeCoordinates())
-                    .modelType(opts.getModelType())
-                    .templateId(opts.getTemplateId())
-                    .thinking(opts.getThinking());
-            return documents().createWebDocumentProcessingRequest(body);
+            return documents().createWebDocumentProcessingRequest(webUpload(source, extractionTypes, opts, externalId));
         }
 
         return documents().createDocumentProcessingRequest(
@@ -684,5 +740,29 @@ public class GeminaClient {
                 opts.getModelType(),
                 opts.getTemplateId(),
                 opts.getThinking());
+    }
+
+    /** external_id is a required form field (1-100 chars); generate one when unset. */
+    private static String externalIdOf(ProcessDocumentOptions opts) {
+        return opts.getExternalId() != null ? opts.getExternalId() : UUID.randomUUID().toString();
+    }
+
+    /** The URL submit's body, shared by {@link #processDocument} and {@link #submitDocument}. */
+    private static WebDocumentUploadInDTO webUpload(
+            GeminaDocumentSource source,
+            List<UploadExtractionTypeEnum> extractionTypes,
+            ProcessDocumentOptions opts,
+            String externalId) {
+        return new WebDocumentUploadInDTO()
+                .url(URI.create(source.getUrl()))
+                .externalId(externalId)
+                .extractionTypes(extractionTypes)
+                .correction(opts.getCorrection())
+                .endUserId(opts.getEndUserId())
+                .evaluation(opts.getEvaluation())
+                .includeCoordinates(opts.getIncludeCoordinates())
+                .modelType(opts.getModelType())
+                .templateId(opts.getTemplateId())
+                .thinking(opts.getThinking());
     }
 }

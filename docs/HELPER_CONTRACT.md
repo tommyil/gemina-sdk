@@ -28,7 +28,18 @@ Constructor: `(apiKey, baseUrl = "https://api.gemina.co", options?)`.
   is refused. So is the retrieval session token that `POST /v1/sessions/token`
   mints: it is a different credential, and passing it through the same
   factory does not give it access to the `webhooks` group.
-- Exposes `processDocument(...)` / `process_document(...)` (below).
+- Exposes `processDocument(...)` / `process_document(...)` and
+  `submitDocument(...)` / `submit_document(...)` (below).
+- **PHP only:** `sendRaw(RequestInterface $request): ResponseInterface` sends
+  a request built by a generated `...Request()` method and returns the
+  response exactly as sent, whatever its status. It uses the facade's own
+  Guzzle client, the send options a generated call adds (debug stream, client
+  certificate and key, from the generated `Configuration`),
+  `http_errors => false` and `allow_redirects => false`, so a 3xx is returned
+  rather than followed; a transfer error with no response raises the
+  generated `ApiException`. It exists because the PHP models can't return a
+  body unchanged (`{}` reads back as `[]`) and the facade's Guzzle client is
+  private. The other four SDKs expose raw responses natively.
 - Session-token auth variant: a static/named constructor
   `GeminaClient.withSessionToken(token, baseUrl?)` configuring the
   `OAuth2PasswordBearer` bearer scheme instead of the API key (used by
@@ -103,15 +114,117 @@ processDocument(source, extractionTypes, options?) -> DocumentProcessingResultOu
 ### Error types (hand-written, exported)
 
 - `GeminaError` — base.
-- `GeminaProcessingError(result)` — terminal `failed`.
+- `GeminaProcessingError(result)` — terminal `failed`. The result's `errors`
+  list (each entry's `error_code` and `description`) and
+  `meta.correlationId` are read through it, so a caller can tell a
+  `CONFLICT_ERROR` 409 from a 500 that carries the same id.
 - `GeminaTimeoutError(correlationId, lastResult?)` — deadline exceeded.
 - Transport/HTTP errors from the generated client pass through unwrapped.
+
+Every `GeminaError` also has two accessors for the HTTP response it was
+raised for: `httpStatus` and `responseBody` (Python `http_status` and
+`response_body`, C# `HttpStatus` and `ResponseBody`, Java and PHP
+`getHttpStatus()` and `getResponseBody()`). The body is the text exactly as
+received. `submitDocument` sets them on the processing and malformed-response
+errors it raises from a response it read. They are empty (null, `None`,
+`undefined`) everywhere else: on `processDocument`'s and the poll's errors,
+and when an injected override returned only a result, with no response to
+read. Python's body is the text decoded as UTF-8, with replacement
+characters for a body that isn't. For a non-2xx, Python and C# also chain the
+HTTP error: Python the generated `ApiException` as `__cause__`, C# the
+`ApiException` the generated client builds for the response (status, body
+and headers) as `InnerException`, on both submit routes.
 
 ### Testability requirement
 
 The polling wait must be injectable (a sleep function / scheduler / clock
 parameter with a production default) so unit tests can assert the backoff
 schedule without real waiting.
+
+### `submitDocument` — submit without waiting
+
+```
+submitDocument(source, extractionTypes, options?) -> DocumentProcessingResultOutDTO
+```
+
+(`submit_document` in Python, `SubmitDocumentAsync` in C#.) It submits the
+document once, exactly as `processDocument` does (the same endpoints,
+encoding and options, minus the polling knobs), and returns the accepted
+result without polling. A caller can then save `meta.correlationId` before it
+waits. It is one submission, subject to the transport's built-in and
+configured retry behaviour (C#'s retry policy on URL submits, OkHttp's own
+resend); the SDK itself never resubmits or polls.
+
+An empty `extractionTypes` is rejected before any request. Then the response
+decides, read from its raw body before any model validation:
+
+1. **The API's failed envelope** (`api_exception_handlers.py`): a JSON object
+   with `status: "failed"` and an `errors` list whose items are all JSON
+   objects, with any HTTP status and with `meta` null or not. It raises
+   `GeminaProcessingError`. Its result is built from a copy of the body in
+   which a missing `data` is null and a missing or null `meta` is an empty
+   metadata object (no correlation id); `responseBody` keeps the body as
+   sent. If the result still can't be built in the language's model, the
+   malformed-response `GeminaError` is raised instead, with the status and
+   body: no model-validation error leaves the helper. (Python, Java and C#
+   check a correlation id's form, so `"not-a-uuid"` is malformed there.
+   TypeScript and PHP read it as sent, as they read every result.)
+2. **Any other status outside 200–299** raises the generated client's native
+   HTTP error, unchanged: FastAPI's 422 `detail` list, a proxy's HTML, an
+   empty body, a `failed` body whose `errors` is not a list of objects, a
+   `307` without `Location`. It keeps the response's status and headers,
+   also when the body can't be read (Java: cut off mid-read; TypeScript:
+   cut off, aborted or timed out, failed by a custom `fetchApi`'s stream, or
+   already read by an injected `DocumentApi` or a custom `fetchApi`). PHP
+   attaches the 422's typed validation error as `getResponseObject()`, as
+   the generated call does.
+3. **Any other 2xx body that is not a JSON object, or says `failed`,** raises
+   the malformed-response `GeminaError`, with the status and body.
+4. **Otherwise the typed result,** read from the body; a body the
+   language's model can't read raises the malformed-response `GeminaError`,
+   with the status and body. `success`, `partial` and `empty` are returned
+   as they are. Any other status (`pending`, `in_process`, or one the SDK
+   doesn't know) is returned when it carries `meta.correlationId`; without
+   one it raises the malformed-response `GeminaError`.
+
+`processDocument` keeps its own mapping (step 4a above) and its own
+per-language rule for an unknown status, on the same private POST, and its
+timeout still carries the accepted result.
+
+The response is captured per call on the SDK's own transport, while the
+submit still dispatches through the typed generated call, so an injected
+override keeps working:
+- **TypeScript:** a per-call subclass of the SDK's own `DocumentApi` calls
+  the generated `…Raw` submit and reads a 2xx body after the status is
+  known; any other status is read from the generated `ResponseError`. Each
+  body is read once, never from a clone (node-fetch's clone stalls on a
+  large body while the original is unread), and the generated reader and
+  the `ResponseError` get a buffered standard Fetch `Response` with the
+  same status, statusText, headers object, final URL and body (not the
+  fetch library's own response class). A 2xx body that can't be read (cut
+  off, aborted, or failed by a custom `fetchApi`'s stream) raises the
+  generated `ResponseError` for that response, with the read failure as its
+  `cause`, so its status and headers (the 202's `Location`) stay readable.
+  An injected `apis.documents` is called as it is.
+- **Python:** a per-call view of the API client, which also reads any 2xx
+  body on both routes (the deserializer's `2XX` fallback; the generated map
+  has only 202 and 422). An instance or subclass override of the generated
+  submit is called as it is, on a per-call shallow copy of
+  `client.documents`. A replaced `client.documents` whose type is not
+  `DocumentApi` or a subclass (a mock autospecced from it, say) is called
+  as it is on both routes, file and URL, with no view (and no multipart
+  view on the file route).
+- **C#:** URL submits read the status and raw content of the typed
+  `CreateWebDocumentProcessingRequestWithHttpInfoAsync`; file submits read
+  the helper transport's raw response. A 2xx with no raw content (an
+  injected `IDocumentApi` or `IAsynchronousClient` that returned only a
+  result) is read from its typed result; any other status keeps its status
+  and headers, raw content or not.
+- **Java:** the helper builds the generated call (`create…Call`, the builder
+  the SDK's document group overrides) and reads its response itself.
+- **PHP:** file submits are `processDocument`'s hand-built request; URL
+  submits are built by the generated `createWebDocumentProcessingRequestRequest`.
+  Both are sent on the facade's Guzzle client with `http_errors` off.
 
 ## 3. `conversation` — multi-turn chat threading
 
@@ -177,6 +290,52 @@ cover at minimum:
    (including an explicit `false`), and options left out are not sent.
 8. **A URL submit's serialized JSON body carries `externalId`**, never
    `external_id`, whether the caller passed the id or the helper generated it.
+9. **`submitDocument`** (§2), against the API's own bodies:
+   - the accepted body (`status: "in_process"` with a known correlation id,
+     as `documents/utils.py` builds it) is returned with that status and id,
+     and the whole request log is exactly the one submit POST. A terminal
+     fixture would return early even from `processDocument`, so it could not
+     catch a submit that still polls;
+   - on that fixture the captured request carries the caller's exact
+     `external_id` (a known attempt UUID; an unmatched id is silently an
+     ordinary upload), the ordered extraction types, `end_user_id`,
+     `template_id` and all five settings, including an explicit `false` (the
+     API fills an omitted setting from the account's defaults);
+   - an empty type list is rejected before any request;
+   - a non-terminal response without an id is malformed; a terminal success
+     without an id is returned; an unknown status is returned with an id and
+     malformed without one;
+   - a 200 `failed` envelope raises `GeminaProcessingError`;
+   - a backend-shaped 409 (`CONFLICT_ERROR`) and a 500 carrying the **same**
+     correlation id both raise it, and the caught error tells them apart by
+     `error_code`, gives the description and that exact correlation id;
+   - the backend's 409 with `data: null` and `meta: null` raises it, with
+     status 409, the original body and no correlation id; its typed result
+     carries the original error entry;
+   - a failed envelope with no `data` key raises it with a typed result;
+   - a failed envelope whose `meta.correlationId` is `"not-a-uuid"` follows
+     rule 1 for that language;
+   - a FastAPI 422 `detail` body, a `307` without `Location`, and a 500 whose
+     `errors` is `{}` or `["upstream unavailable"]` keep the native HTTP
+     error, its status and body readable;
+   - a 200 `{"status":"failed","data":null,"meta":{},"errors":["upstream
+     unavailable"]}` raises the malformed-response error, asserted to be
+     *not* the processing error;
+   - a failure with no description exposes its status and exact raw body, on
+     a 500 and on a 200 `failed`;
+   - Python: `Reply(201, …)` on a URL source returns the result from
+     `/requests/web`, and `Reply(200, …)` on a file does the same;
+   - TypeScript, Python, C# and Java: on one client, a first submit answered
+     `200 failed` is held between response capture and error construction
+     while a second, answered `202 failed` with a distinct body and
+     `meta: null`, completes; each error carries its own status and body;
+   - TypeScript and Python: the injected-override guards run through
+     `submitDocument` with an override returning a failed result: it ran
+     once, no HTTP request was made, the processing error carries the result
+     and the status and body accessors are empty;
+   - `processDocument` still passes its own tests, and a slow submit followed
+     by a timeout before the first poll still carries the accepted result (in
+     Java and C#, against the deadline that started before the submit).
 
 ## 5. Versioning
 

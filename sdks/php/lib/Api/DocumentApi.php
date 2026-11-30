@@ -33,7 +33,6 @@ use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Psr7\MultipartStream;
 use GuzzleHttp\Psr7\Request;
-use GuzzleHttp\RequestOptions;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Gemina\Sdk\ApiException;
@@ -1306,6 +1305,15 @@ class DocumentApi
                         ];
                     }
                 }
+                // Gemina: an SplFileObject's part is named and typed after the
+                // caller's path, not the resolved one (config/README.md).
+                if ($file instanceof \SplFileObject) {
+                    foreach ($multipartContents as $index => $part) {
+                        if ($part['name'] === 'file') {
+                            $multipartContents[$index] += \Gemina\Sdk\UploadPart::fields($file);
+                        }
+                    }
+                }
                 // for HTTP post (form)
                 $httpBody = new MultipartStream($multipartContents);
 
@@ -1680,6 +1688,15 @@ class DocumentApi
                             'name' => $formParamName,
                             'contents' => $formParamValueItem
                         ];
+                    }
+                }
+                // Gemina: an SplFileObject's part is named and typed after the
+                // caller's path, not the resolved one (config/README.md).
+                if ($file instanceof \SplFileObject) {
+                    foreach ($multipartContents as $index => $part) {
+                        if ($part['name'] === 'file') {
+                            $multipartContents[$index] += \Gemina\Sdk\UploadPart::fields($file);
+                        }
                     }
                 }
                 // for HTTP post (form)
@@ -9441,6 +9458,15 @@ class DocumentApi
                         ];
                     }
                 }
+                // Gemina: an SplFileObject's part is named and typed after the
+                // caller's path, not the resolved one (config/README.md).
+                if ($file instanceof \SplFileObject) {
+                    foreach ($multipartContents as $index => $part) {
+                        if ($part['name'] === 'file') {
+                            $multipartContents[$index] += \Gemina\Sdk\UploadPart::fields($file);
+                        }
+                    }
+                }
                 // for HTTP post (form)
                 $httpBody = new MultipartStream($multipartContents);
 
@@ -9831,6 +9857,15 @@ class DocumentApi
                         ];
                     }
                 }
+                // Gemina: an SplFileObject's part is named and typed after the
+                // caller's path, not the resolved one (config/README.md).
+                if ($file instanceof \SplFileObject) {
+                    foreach ($multipartContents as $index => $part) {
+                        if ($part['name'] === 'file') {
+                            $multipartContents[$index] += \Gemina\Sdk\UploadPart::fields($file);
+                        }
+                    }
+                }
                 // for HTTP post (form)
                 $httpBody = new MultipartStream($multipartContents);
 
@@ -10219,6 +10254,15 @@ class DocumentApi
                             'name' => $formParamName,
                             'contents' => $formParamValueItem
                         ];
+                    }
+                }
+                // Gemina: an SplFileObject's part is named and typed after the
+                // caller's path, not the resolved one (config/README.md).
+                if ($file instanceof \SplFileObject) {
+                    foreach ($multipartContents as $index => $part) {
+                        if ($part['name'] === 'file') {
+                            $multipartContents[$index] += \Gemina\Sdk\UploadPart::fields($file);
+                        }
                     }
                 }
                 // for HTTP post (form)
@@ -10882,23 +10926,9 @@ class DocumentApi
      */
     protected function createHttpClientOption()
     {
-        $options = [];
-        if ($this->config->getDebug()) {
-            $options[RequestOptions::DEBUG] = fopen($this->config->getDebugFile(), 'a');
-            if (!$options[RequestOptions::DEBUG]) {
-                throw new \RuntimeException('Failed to open the debug file: ' . $this->config->getDebugFile());
-            }
-        }
-
-        if ($this->config->getCertFile()) {
-            $options[RequestOptions::CERT] = $this->config->getCertFile();
-        }
-
-        if ($this->config->getKeyFile()) {
-            $options[RequestOptions::SSL_KEY] = $this->config->getKeyFile();
-        }
-
-        return $options;
+        // Gemina: one implementation, shared with GeminaClient::sendRaw()
+        // (config/README.md).
+        return \Gemina\Sdk\HttpClientOptions::fromConfiguration($this->config);
     }
 
     private function handleResponseWithDataType(

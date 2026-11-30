@@ -12,7 +12,7 @@ Requires Java 8 or later.
 <dependency>
     <groupId>co.gemina</groupId>
     <artifactId>gemina-sdk</artifactId>
-    <version>0.17.2</version>
+    <version>0.18.0</version>
 </dependency>
 ```
 
@@ -112,6 +112,16 @@ DocumentProcessingResultOutDTO result = client.processDocument(
 There is also a non-blocking variant, `processDocumentAsync(...)`, which
 returns a `CompletableFuture<DocumentProcessingResultOutDTO>` (it wraps the
 same submit-and-poll flow on `ForkJoinPool.commonPool()`).
+
+A file keeps its name. Ordinary names arrive exactly as given: any letters
+and digits (Hebrew, Arabic, CJK, accents), spaces and
+`. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is
+sent as OkHttp encodes it, and may not arrive unchanged. Java reads file
+names in the platform's charset, so run with a UTF-8 locale (for example
+`LANG=C.UTF-8`) to upload non-ASCII names. A part's type comes from the
+name's final extension, looked up first in the API's own format table
+(PDF, PNG, JPEG, GIF, WebP, HEIC/HEIF, AVIF); a custom `FileNameMap` applies
+only to other extensions.
 
 ## What you get back
 
@@ -503,6 +513,32 @@ example, list your processed documents:
 DocumentsViewOutDTO docs = client.documents().findDocuments(
         0, 20, null, null, null, null, null, null); // skip, limit, filters...
 ```
+
+**Templates.** The API picks a template file's conversion by its extension,
+so give the `client.templates()` uploads a `File` whose name ends in the
+file's real extension (`invoice.pdf`, `scan.png`).
+
+**Submit without waiting.** `submitDocument` takes the same arguments as
+`processDocument`, submits once and returns the accepted result, so you can
+save its correlation id first and read the result later. It ignores the
+polling knobs in `ProcessDocumentOptions`.
+
+```java
+DocumentProcessingResultOutDTO accepted = client.submitDocument(source, types);
+UUID correlationId = accepted.getMeta().getCorrelationId(); // save it
+
+// Later, from anywhere: status IN_PROCESS until it finishes.
+DocumentProcessingResultOutDTO result = client.documents()
+        .getDocumentProcessingResultByCorrelationId(correlationId);
+```
+
+The API's failure envelope throws `GeminaProcessingException`, and any other
+HTTP error the generated `ApiException`. That differs from `processDocument`,
+which maps a failed HTTP response only when it has a `meta` object: the API's
+409 for a guided upload with the wrong types (`meta: null`) is a
+`GeminaProcessingException` here and an `ApiException` there. The SDK's own
+exceptions from a submit also carry `getHttpStatus()` and
+`getResponseBody()`, the response exactly as received.
 
 **Polling knobs.** `processDocument` accepts options — including
 `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2.0, grows

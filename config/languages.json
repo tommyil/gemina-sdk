@@ -25,6 +25,7 @@
     "csharp": {
       "generator": "csharp",
       "config": "config/csharp.json",
+      "optional_nullable_enum_refs": true,
       "copy": [
         {
           "from": "src/Gemina.Sdk",
@@ -33,7 +34,8 @@
             "*.csproj"
           ]
         }
-      ]
+      ],
+      "templates": "config/templates/csharp"
     },
     "java": {
       "generator": "java",

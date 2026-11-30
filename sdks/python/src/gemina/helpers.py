@@ -3,13 +3,15 @@
 Implements the cross-language helper contract: a ``GeminaClient`` facade over
 the generated ``*Api`` groups plus the headline ``process_document`` helper
 (submit via the async endpoints, poll with jittered exponential backoff,
-return the typed terminal result).
+return the typed terminal result) and ``submit_document`` (the same submit,
+without waiting).
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import mimetypes
 import os
 import random
@@ -20,12 +22,15 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import UUID
 
 import httpx
+import pydantic
 
 from gemina._version import __version__
 from gemina.errors import GeminaError, GeminaProcessingError, GeminaTimeoutError
 from gemina.generated.api_client import ApiClient, RequestSerialized
+from gemina.generated.api_response import ApiResponse
 from gemina.generated.configuration import Configuration
 from gemina.generated.exceptions import ApiException
+from gemina.generated.rest import RESTResponse
 from gemina.generated.models.add_extractions_in_dto import AddExtractionsInDTO
 from gemina.generated.models.chat_query_in_dto import ChatQueryInDTO
 from gemina.generated.models.chat_query_out_dto import ChatQueryOutDTO
@@ -39,19 +44,43 @@ from gemina.generated.models.web_document_upload_in_dto import WebDocumentUpload
 
 DEFAULT_BASE_URL = "https://api.gemina.co"
 
-# Stock CPython's mimetypes table lacks the HEIC/HEIF/AVIF families on some
-# platforms: Linux usually picks them up from /etc/mime.types, but Windows and
-# macOS often don't ship entries for them. Without these, PATH-based uploads
-# of those formats were platform-dependent — the generated client would guess
-# application/octet-stream, which the content-type-driven FileTag endpoint
-# rejects with a 415. Registering here (the module every import path goes
-# through) makes the guess deterministic everywhere. Note this mutates the
-# process-global ``mimetypes`` registry, visible to the host application —
-# the mappings are the IANA-registered ones, so the side effect is benign.
-mimetypes.add_type("image/heic", ".heic")
-mimetypes.add_type("image/heic", ".hif")
-mimetypes.add_type("image/heif", ".heif")
-mimetypes.add_type("image/avif", ".avif")
+#: The part type for each file extension the API accepts. Mirrors the
+#: backend's supported formats (gemina-api-v2 src/app/common/media/formats.py);
+#: keep the two in step.
+_UPLOAD_MEDIA_TYPES = (
+    (".pdf", "application/pdf"),
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".gif", "image/gif"),
+    (".webp", "image/webp"),
+    (".heic", "image/heic"),
+    (".hif", "image/heic"),
+    (".heif", "image/heif"),
+    (".avif", "image/avif"),
+)
+
+
+def _register_upload_media_types() -> None:
+    """Register the API's upload types with ``mimetypes``.
+
+    The generated client types every file part with the strict
+    ``mimetypes.guess_type``, whose table depends on the Python version and
+    the platform: CPython 3.12 has ``.webp`` only among its non-strict types,
+    no version knows ``.hif``, and the HEIC/HEIF/AVIF entries come from the
+    system's MIME files where there are any (often none on Windows and macOS).
+    A part guessed as ``application/octet-stream`` is refused by the
+    content-type-driven FileTag endpoint with a 415. Registering the API's
+    table here (the module every import path goes through) makes the guess the
+    same everywhere. This mutates the process-global ``mimetypes`` registry,
+    visible to the host application; the mappings are the IANA-registered
+    ones, so the side effect is benign.
+    """
+    for extension, media_type in _UPLOAD_MEDIA_TYPES:
+        mimetypes.add_type(media_type, extension)
+
+
+_register_upload_media_types()
 
 #: Statuses that end polling. ``failed`` raises; the rest are returned.
 _TERMINAL_STATUSES = frozenset(
@@ -134,6 +163,79 @@ class _ListFormApiClient:
             },
             **kwargs,
         )
+
+
+@dataclass(frozen=True)
+class _SubmitResponse:
+    """One submit response as received: its status (``None`` when the
+    generated exception carried none) and body text."""
+
+    status: Optional[int]
+    body: str
+
+
+class _SubmitResponseView:
+    """``client.documents``' API client as one ``submit_document`` call sees
+    it: the generated path, except for how a 2xx response is read.
+
+    - The response is kept, as ``response``, for the helper's error rule. The
+      view belongs to one call, so overlapping submits never share it.
+    - Any 2xx body is read as the result. The generated submit maps list only
+      202 and 422, so a 200 or 201 result would come back as ``None``; the
+      deserializer's ``2XX`` fallback reads it.
+    - A body that says ``failed`` is left unread for the helper: the result
+      model requires a ``meta`` object, which the API's failed envelope may
+      send as null.
+    - A body that is not a JSON object, or whose result the model rejects,
+      raises the malformed-response ``GeminaError`` with the status and body.
+
+    Non-2xx responses go to the generated handler unchanged, which raises
+    its ``ApiException``.
+    """
+
+    def __init__(self, api_client: Any) -> None:
+        self._api_client = api_client
+        self.response: Optional[_SubmitResponse] = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._api_client, name)
+
+    def response_deserialize(
+        self,
+        response_data: RESTResponse,
+        response_types_map: Dict[str, Optional[str]],
+    ) -> ApiResponse[Any]:
+        if not 200 <= response_data.status <= 299:
+            return self._api_client.response_deserialize(response_data, response_types_map)
+        try:
+            body = response_data.data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise GeminaError(
+                "Malformed server response: the submit response body is not UTF-8 text",
+                http_status=response_data.status,
+                # The body as text, as the other SDKs' HTTP clients read it.
+                response_body=response_data.data.decode("utf-8", errors="replace"),
+            ) from exc
+        self.response = _SubmitResponse(response_data.status, body)
+        envelope = _json_object(body)
+        if envelope is None:
+            raise _malformed("the submit response body is not a JSON object", self.response)
+        if envelope.get("status") == ResponseStatus.FAILED.value:
+            return ApiResponse(
+                status_code=response_data.status,
+                data=None,
+                headers=response_data.headers,
+                raw_data=response_data.data,
+            )
+        try:
+            return self._api_client.response_deserialize(
+                response_data,
+                {**response_types_map, "2XX": "DocumentProcessingResultOutDTO"},
+            )
+        except pydantic.ValidationError as exc:
+            raise _malformed(
+                "the result model can't read the submit response", self.response
+            ) from exc
 
 
 def _form_text(value: Any) -> Any:
@@ -367,21 +469,33 @@ class GeminaClient:
             self._webhooks = WebhooksApi(self.api_client)
         return self._webhooks
 
-    def _file_submit_api(self) -> Any:
+    def _documents_is_generated(self) -> bool:
+        """Whether ``client.documents`` is the generated ``DocumentApi`` (or
+        a subclass), the only group with an ``api_client`` the helper's
+        submits can view. A replacement may have none (a URL-only group,
+        say), so the helpers call it as it is. The concrete type decides,
+        not ``isinstance``: a mock autospecced from ``DocumentApi`` passes
+        ``isinstance`` but has no ``api_client``."""
+        from gemina.generated.api.document_api import DocumentApi
+
+        return issubclass(type(self.documents), DocumentApi)
+
+    def _submit_api(self, api_client: Any) -> Any:
         """``client.documents`` as configured, but sending through
-        ``_ListFormApiClient``; used only for ``process_document``'s file
-        submit.
+        ``api_client``, a view of its own client; used only by the helper's
+        submits.
 
         A shallow copy per call keeps whatever the caller configured: a
         replaced ``api_client`` (so the submit uses the same host, auth and
         pool as the polls), a ``DocumentApi`` subclass, or an instance-level
-        override of ``create_document_processing_request``, such as a test
-        mock. Only the copy's ``api_client`` changes; the generated
-        ``DocumentApi`` holds nothing else, and ``client.documents`` itself
-        is never modified.
+        override of a submit method, such as a test mock. Only the copy's
+        ``api_client`` changes; the generated ``DocumentApi`` holds nothing
+        else, and ``client.documents`` itself is never modified. An attribute
+        a subclass override rebinds on ``self`` lands on the copy; subclassing
+        the generated ``DocumentApi`` is not a supported extension point.
         """
         documents = copy.copy(self.documents)
-        documents.api_client = _ListFormApiClient(self.documents.api_client)
+        documents.api_client = api_client
         return documents
 
     # -- stateful chat convenience -------------------------------------------
@@ -463,17 +577,12 @@ class GeminaClient:
         the last error is rethrown unchanged. Submit errors are never
         retried.
         """
-        if not extraction_types:
-            raise ValueError("extraction_types must be a non-empty list")
-        if external_id is None:
-            external_id = uuid.uuid4().hex
-
         try:
-            if isinstance(source, UrlSource):
-                dto = WebDocumentUploadInDTO(
-                    url=source.url,
-                    external_id=external_id,
-                    extraction_types=extraction_types,
+            result = await self._post_document(
+                source,
+                extraction_types,
+                external_id,
+                dict(
                     template_id=template_id,
                     model_type=model_type,
                     thinking=thinking,
@@ -481,23 +590,8 @@ class GeminaClient:
                     correction=correction,
                     include_coordinates=include_coordinates,
                     end_user_id=end_user_id,
-                )
-                result = await self.documents.create_web_document_processing_request(
-                    dto
-                )
-            else:
-                result = await self._file_submit_api().create_document_processing_request(
-                    external_id=external_id,
-                    extraction_types=extraction_types,
-                    file=_coerce_file_source(source),
-                    template_id=template_id,
-                    model_type=model_type,
-                    thinking=thinking,
-                    evaluation=evaluation,
-                    correction=correction,
-                    include_coordinates=include_coordinates,
-                    end_user_id=end_user_id,
-                )
+                ),
+            )
         except ApiException as exc:
             _raise_if_failed_result(exc)
             raise
@@ -520,6 +614,130 @@ class GeminaClient:
             _sleep=_sleep,
             _random=_random,
             last_result=result,
+        )
+
+    async def submit_document(
+        self,
+        source: Union[bytes, "os.PathLike[str]", str, Any, UrlSource],
+        extraction_types: List[UploadExtractionTypeEnum],
+        *,
+        external_id: Optional[str] = None,
+        template_id: Optional[Any] = None,
+        model_type: Optional[ModelType] = None,
+        thinking: Optional[bool] = None,
+        evaluation: Optional[bool] = None,
+        correction: Optional[bool] = None,
+        include_coordinates: Optional[bool] = None,
+        end_user_id: Optional[str] = None,
+    ) -> DocumentProcessingResultOutDTO:
+        """Submit a document once and return the accepted result without
+        waiting, so you can save ``meta.correlation_id`` before you read the
+        result yourself
+        (``client.documents.get_document_processing_result_by_correlation_id``).
+
+        The request is exactly ``process_document``'s: the same endpoints,
+        encoding and arguments, minus the polling knobs. It makes one
+        submission, subject to the configured ``retries``, and never polls.
+
+        Returns:
+            The accepted ``DocumentProcessingResultOutDTO``: ``success``,
+            ``partial`` and ``empty`` as they are; any other status
+            (``pending``, ``in_process``, or one this SDK doesn't know) when
+            it carries ``meta.correlation_id``.
+
+        Raises:
+            ValueError: ``extraction_types`` is empty (nothing is sent).
+            GeminaProcessingError: The API's failed envelope (``status:
+                "failed"`` with an ``errors`` list of objects), whatever the
+                HTTP status. ``.result`` carries it; ``http_status`` and
+                ``response_body`` the response; ``__cause__`` the generated
+                ``ApiException`` for a non-2xx.
+            ApiException: Any other non-2xx response, unchanged (a FastAPI
+                422 ``detail`` list, say).
+            GeminaError: Malformed server response, with ``http_status`` and
+                ``response_body``: a 2xx body that is not a JSON object, says
+                ``failed`` without an ``errors`` list of objects, or can't be
+                read as a result; or a non-terminal status without a
+                correlation id.
+
+        An overridden submit (a ``DocumentApi`` subclass, or an instance
+        attribute such as a test mock) is called as it is; when it returns
+        only a result, ``http_status`` and ``response_body`` stay ``None``.
+        A replaced ``client.documents`` whose type is not ``DocumentApi`` or
+        a subclass (a mock autospecced from it, say) is called as it is too,
+        on both routes, without a view of the response, so those two stay
+        ``None``.
+        """
+        view = (
+            _SubmitResponseView(self.documents.api_client)
+            if self._documents_is_generated()
+            else None
+        )
+        try:
+            result = await self._post_document(
+                source,
+                extraction_types,
+                external_id,
+                dict(
+                    template_id=template_id,
+                    model_type=model_type,
+                    thinking=thinking,
+                    evaluation=evaluation,
+                    correction=correction,
+                    include_coordinates=include_coordinates,
+                    end_user_id=end_user_id,
+                ),
+                response_view=view,
+            )
+        except ApiException as exc:
+            _raise_if_failed_envelope(exc.status, exc.body, native=exc)
+            raise
+        return _accept_submission(result, view.response if view is not None else None)
+
+    async def _post_document(
+        self,
+        source: Union[bytes, "os.PathLike[str]", str, Any, UrlSource],
+        extraction_types: List[UploadExtractionTypeEnum],
+        external_id: Optional[str],
+        options: Dict[str, Any],
+        *,
+        response_view: Optional[_SubmitResponseView] = None,
+    ) -> DocumentProcessingResultOutDTO:
+        """The one submit POST, shared by ``process_document`` and
+        ``submit_document``: checks the arguments and sends the document
+        through the generated submit method with the helper's encoding.
+
+        ``options`` are the endpoint's optional fields. ``response_view``
+        (``submit_document``'s) is the API client the submit sends through;
+        without one the generated client is used as configured. A replaced
+        ``client.documents`` whose type is not ``DocumentApi`` or a subclass
+        is called as it is on both routes, without the file submit's
+        multipart view. Errors
+        pass through as the submit raised them.
+        """
+        if not extraction_types:
+            raise ValueError("extraction_types must be a non-empty list")
+        if external_id is None:
+            external_id = uuid.uuid4().hex
+        if isinstance(source, UrlSource):
+            documents = self.documents if response_view is None else self._submit_api(response_view)
+            return await documents.create_web_document_processing_request(
+                WebDocumentUploadInDTO(
+                    url=source.url,
+                    external_id=external_id,
+                    extraction_types=extraction_types,
+                    **options,
+                )
+            )
+        documents = self.documents
+        if self._documents_is_generated():
+            api_client = documents.api_client if response_view is None else response_view
+            documents = self._submit_api(_ListFormApiClient(api_client))
+        return await documents.create_document_processing_request(
+            external_id=external_id,
+            extraction_types=extraction_types,
+            file=_coerce_file_source(source),
+            **options,
         )
 
     async def add_extractions_and_wait(
@@ -691,6 +909,99 @@ def _raise_if_failed_result(exc: ApiException) -> None:
         return
     if parsed is not None and parsed.status == ResponseStatus.FAILED:
         raise GeminaProcessingError(parsed) from exc
+
+
+def _accept_submission(
+    result: Optional[DocumentProcessingResultOutDTO],
+    response: Optional[_SubmitResponse],
+) -> DocumentProcessingResultOutDTO:
+    """``submit_document``'s rule for a submit the API accepted (2xx).
+
+    With the response the view kept, its body decides first: a failed
+    envelope raises ``GeminaProcessingError``, any other ``failed`` body is
+    malformed. Without one (an overridden submit or a replaced group returned
+    only a result), a ``failed`` result raises ``GeminaProcessingError`` with
+    no response details. Then the submit rule: the three successful terminal
+    statuses return, and every other status needs a correlation id.
+    """
+    if response is not None and result is None:
+        # The view leaves only a ``failed`` body unread.
+        _raise_if_failed_envelope(response.status, response.body)
+        raise _malformed(
+            "a failed submit response without an errors list of objects", response
+        )
+    if result.status == ResponseStatus.FAILED:
+        raise GeminaProcessingError(result)
+    if result.status in _TERMINAL_STATUSES:
+        return result
+    if result.meta is None or result.meta.correlation_id is None:
+        raise _malformed(
+            f"a submit response with status {result.status.value!r} has no "
+            "meta.correlationId",
+            response,
+        )
+    return result
+
+
+def _raise_if_failed_envelope(
+    status: Optional[int],
+    body: Optional[str],
+    *,
+    native: Optional[ApiException] = None,
+) -> None:
+    """Raise ``GeminaProcessingError`` if ``body`` is the API's failed
+    envelope; return for any other body.
+
+    The envelope (``api_exception_handlers.py``) is a JSON object with
+    ``status: "failed"`` and an ``errors`` list of JSON objects, sent with
+    any HTTP status and with ``meta`` null or not. Its result is read from a
+    copy in which a missing ``data`` is null and a missing or null ``meta``
+    is ``{}``; the error keeps the body as received. A copy the result model
+    still rejects raises the malformed-response ``GeminaError`` instead. A
+    non-2xx response's ``native`` exception becomes the ``__cause__``.
+    """
+    envelope = _json_object(body) if body is not None else None
+    if (
+        envelope is None
+        or envelope.get("status") != ResponseStatus.FAILED.value
+        or not _is_list_of_objects(envelope.get("errors"))
+    ):
+        return
+    response = _SubmitResponse(status, body)
+    readable = {
+        **envelope,
+        "data": envelope.get("data"),
+        "meta": envelope["meta"] if envelope.get("meta") is not None else {},
+    }
+    try:
+        result = DocumentProcessingResultOutDTO.from_dict(readable)
+    except pydantic.ValidationError as exc:
+        raise _malformed("the result model can't read the failed submit response", response) from exc
+    raise GeminaProcessingError(
+        result, http_status=status, response_body=body
+    ) from native
+
+
+def _malformed(reason: str, response: Optional[_SubmitResponse]) -> GeminaError:
+    """The malformed-response ``GeminaError``, carrying the response if any."""
+    return GeminaError(
+        f"Malformed server response: {reason}",
+        http_status=response.status if response is not None else None,
+        response_body=response.body if response is not None else None,
+    )
+
+
+def _json_object(body: str) -> Optional[Dict[str, Any]]:
+    """The body as a JSON object, or ``None`` when it is not JSON or not an object."""
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _is_list_of_objects(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
 
 
 #: ISO-BMFF ``ftyp`` major brands mapped to a still-image extension.

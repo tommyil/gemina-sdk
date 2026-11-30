@@ -26,6 +26,9 @@ var scenarios = new (string Flag, string Name, Func<GeminaClient, Task> Run)[]
 {
     ("GEMINA_SMOKE_TWO_TYPES", "two-types", Smoke.TwoTypesAsync),
     ("GEMINA_SMOKE_URL_UPLOAD", "url-upload", Smoke.UrlUploadAsync),
+    ("GEMINA_SMOKE_HEBREW_FILENAME", "hebrew-filename", Smoke.HebrewFilenameAsync),
+    ("GEMINA_SMOKE_SUBMIT_ONLY", "submit-only", Smoke.SubmitOnlyAsync),
+    ("GEMINA_SMOKE_RESUME_NO_FILE", "resume-no-file", Smoke.ResumeNoFileAsync),
 };
 
 try
@@ -75,6 +78,11 @@ internal static class Smoke
     private const string SampleUrl = "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png";
     private const string SampleContentType = "image/png";
 
+    // The sample under a non-ASCII name: the stored filename must be this exactly.
+    private const string HebrewFileName = "חשבונית.png";
+    private static readonly TimeSpan ResultReadInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ResultReadDeadline = TimeSpan.FromSeconds(300);
+
     /// <summary>One file, two extraction types: each must reach the server as its own value.</summary>
     internal static async Task TwoTypesAsync(GeminaClient client)
     {
@@ -96,6 +104,107 @@ internal static class Smoke
         Console.WriteLine($"url-upload: documentId={result.Meta?.DocumentId} status={result.Status}");
         CheckContentType(result);
         CheckExtractionTypes(result, ExtractionTypeModel.InvoiceHeaders);
+    }
+
+    /// <summary>
+    /// The stored filename is the caller's, byte for byte: through
+    /// ProcessDocumentAsync (read off the terminal result), then FileTag (whose
+    /// response has no original name, so the document is read back).
+    /// </summary>
+    internal static async Task HebrewFilenameAsync(GeminaClient client)
+    {
+        var directory = Directory.CreateTempSubdirectory("gemina-smoke-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, HebrewFileName);
+            File.Copy(VerifiedSamplePath(), path);
+
+            Console.WriteLine($"hebrew-filename: ProcessDocumentAsync({HebrewFileName}, [invoice_headers]) ...");
+            var result = await client.ProcessDocumentAsync(
+                GeminaDocumentSource.FromFile(path),
+                new List<UploadExtractionTypeEnum> { UploadExtractionTypeEnum.InvoiceHeaders });
+            Console.WriteLine($"hebrew-filename: documentId={result.Meta?.DocumentId} status={result.Status}");
+            CheckContentType(result);
+            CheckFileName("ProcessDocumentAsync result meta", result.Meta?.Filename);
+
+            Console.WriteLine($"hebrew-filename: FileTag.TagDocumentAsync({HebrewFileName}) ...");
+            FileTagResultOutDTO tagged;
+            using (var file = File.OpenRead(path))
+            {
+                tagged = await client.FileTag.TagDocumentAsync(file);
+            }
+            Console.WriteLine($"hebrew-filename: tagged documentId={tagged.DocumentId}");
+            var document = await client.Documents.GetDocumentAsync(tagged.DocumentId);
+            CheckFileName("tagged document meta", document.Meta.Filename);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// SubmitDocumentAsync returns the accepted result at once; the generated
+    /// result call then reads it to completion.
+    /// </summary>
+    internal static async Task SubmitOnlyAsync(GeminaClient client)
+    {
+        Console.WriteLine("submit-only: SubmitDocumentAsync(sample, [invoice_headers]) ...");
+        var accepted = await client.SubmitDocumentAsync(
+            GeminaDocumentSource.FromFile(VerifiedSamplePath()),
+            new List<UploadExtractionTypeEnum> { UploadExtractionTypeEnum.InvoiceHeaders });
+        Console.WriteLine($"submit-only: accepted status={accepted.Status} correlationId={accepted.Meta?.CorrelationId}");
+        var correlationId = accepted.Meta?.CorrelationId
+            ?? throw new SmokeFailure("SubmitDocumentAsync returned no meta.correlationId");
+
+        var deadline = DateTime.UtcNow + ResultReadDeadline;
+        var result = await client.Documents.GetDocumentProcessingResultByCorrelationIdAsync(correlationId);
+        while (result.Status == ResponseStatus.Pending || result.Status == ResponseStatus.InProcess)
+        {
+            if (DateTime.UtcNow >= deadline)
+            {
+                throw new SmokeFailure($"result still {result.Status} after {ResultReadDeadline.TotalSeconds} s");
+            }
+            await Task.Delay(ResultReadInterval);
+            result = await client.Documents.GetDocumentProcessingResultByCorrelationIdAsync(correlationId);
+        }
+        Console.WriteLine($"submit-only: documentId={result.Meta?.DocumentId} status={result.Status}");
+        if (result.Meta?.CorrelationId != correlationId)
+        {
+            throw new SmokeFailure("result is for a different correlation id");
+        }
+        CheckContentType(result);
+        CheckExtractionTypes(result, ExtractionTypeModel.InvoiceHeaders);
+    }
+
+    /// <summary>Resume with no file returns the seeded attempt's own correlation id.</summary>
+    internal static async Task ResumeNoFileAsync(GeminaClient client)
+    {
+        var attempt = Environment.GetEnvironmentVariable("GEMINA_SMOKE_RESUME_ATTEMPT");
+        var expected = Environment.GetEnvironmentVariable("GEMINA_SMOKE_RESUME_CORRELATION");
+        if (string.IsNullOrEmpty(attempt) || string.IsNullOrEmpty(expected))
+        {
+            throw new SmokeFailure("resume-no-file needs GEMINA_SMOKE_RESUME_ATTEMPT and GEMINA_SMOKE_RESUME_CORRELATION");
+        }
+        var attemptId = Guid.Parse(attempt);
+        var expectedId = Guid.Parse(expected);
+
+        Console.WriteLine($"resume-no-file: ResumeTutorialRequestWithHttpInfoAsync({attemptId}) with no file ...");
+        var response = await client.Documents.ResumeTutorialRequestWithHttpInfoAsync(attemptId);
+        var correlationId = response.Data?.Meta?.CorrelationId;
+        Console.WriteLine($"resume-no-file: HTTP {(int)response.StatusCode} status={response.Data?.Status} correlationId={correlationId}");
+        if (correlationId != expectedId)
+        {
+            throw new SmokeFailure($"resume returned correlation {correlationId?.ToString() ?? "null"}, expected {expectedId}");
+        }
+    }
+
+    private static void CheckFileName(string where, string fileName)
+    {
+        if (fileName != HebrewFileName)
+        {
+            throw new SmokeFailure($"{where} filename is {fileName ?? "null"}, expected {HebrewFileName}");
+        }
     }
 
     /// <summary>The sample's path, after checking its bytes against the recorded digest.</summary>

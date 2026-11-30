@@ -640,5 +640,171 @@ namespace Gemina.Sdk.Tests
 
             Assert.Same(fake, client.FileTag);
         }
+
+        // ---- Contract §4 #9: SubmitDocumentAsync (the wire cases are in MultipartWireTests) ----
+
+        private static Mock<IDocumentApi> WebSubmitReturning(
+            Func<WebDocumentUploadInDTO, Task<ApiResponse<DocumentProcessingResultOutDTO>>> respond)
+        {
+            var documents = new Mock<IDocumentApi>(MockBehavior.Strict);
+            documents
+                .Setup(d => d.CreateWebDocumentProcessingRequestWithHttpInfoAsync(
+                    It.IsAny<WebDocumentUploadInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .Returns<WebDocumentUploadInDTO, int, CancellationToken>((body, _, __) => respond(body));
+            return documents;
+        }
+
+        [Fact]
+        public async Task SubmitDocumentAsync_New_AnEmptyOrMissingTypeListThrowsBeforeAnySend()
+        {
+            // Counted at the transport boundary: both seams are strict mocks with
+            // no setups, so a send started before the check, even one never
+            // awaited, is recorded and fails the test.
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            var documents = new Mock<IDocumentApi>(MockBehavior.Strict);
+            var client = ClientWith(transport.Object, documents.Object);
+            var sources = new[]
+            {
+                GeminaDocumentSource.FromStream(new MemoryStream(new byte[] { 1 })),
+                GeminaDocumentSource.FromUrl("https://files.example.test/invoice.pdf"),
+            };
+
+            foreach (var source in sources)
+            {
+                await Assert.ThrowsAsync<ArgumentException>(
+                    () => client.SubmitDocumentAsync(source, new List<UploadExtractionTypeEnum>()));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.SubmitDocumentAsync(source, null));
+            }
+
+            transport.VerifyNoOtherCalls();
+            documents.VerifyNoOtherCalls();
+        }
+
+        [Fact]
+        public async Task SubmitDocumentAsync_New_OverlappingSubmitsEachKeepTheirOwnStatusAndBody()
+        {
+            // The first submit's response is in hand (status and raw content, as
+            // the generated call returns them) and held before the helper builds
+            // its error, while a second submit completes.
+            const string held =
+                "{\"status\":\"failed\",\"data\":null,\"meta\":{\"correlationId\":\"0b7c2a4e-58f1-4d0c-9a6e-2f4d8c1b3e57\"}," +
+                "\"errors\":[{\"error_code\":\"PROCESSING_ERROR\",\"description\":\"first\"}]}";
+            const string quick =
+                "{\"status\":\"failed\",\"data\":null,\"meta\":null," +
+                "\"errors\":[{\"error_code\":\"INTERNAL_ERROR\",\"description\":\"second\"}]}";
+            var firstCaptured = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var documents = WebSubmitReturning(async body =>
+            {
+                if (body.Url.EndsWith("/first.pdf", StringComparison.Ordinal))
+                {
+                    var response = new ApiResponse<DocumentProcessingResultOutDTO>(
+                        System.Net.HttpStatusCode.OK, new Multimap<string, string>(), null, held);
+                    firstCaptured.SetResult(true);
+                    await release.Task.ConfigureAwait(false);
+                    return response;
+                }
+
+                return new ApiResponse<DocumentProcessingResultOutDTO>(
+                    System.Net.HttpStatusCode.Accepted, new Multimap<string, string>(), null, quick);
+            });
+            var client = ClientWith(documents: documents.Object);
+
+            var first = client.SubmitDocumentAsync(GeminaDocumentSource.FromUrl("https://files.example.test/first.pdf"), InvoiceHeaders);
+            await firstCaptured.Task;
+            var second = await Assert.ThrowsAsync<GeminaProcessingException>(
+                () => client.SubmitDocumentAsync(GeminaDocumentSource.FromUrl("https://files.example.test/second.pdf"), InvoiceHeaders));
+            release.SetResult(true);
+            var firstError = await Assert.ThrowsAsync<GeminaProcessingException>(() => first);
+
+            Assert.Equal((202, quick), (second.HttpStatus.Value, second.ResponseBody));
+            Assert.Null(second.Result.Meta.CorrelationId);
+            Assert.Equal((200, held), (firstError.HttpStatus.Value, firstError.ResponseBody));
+            Assert.Equal(Guid.Parse("0b7c2a4e-58f1-4d0c-9a6e-2f4d8c1b3e57"), firstError.Result.Meta.CorrelationId);
+        }
+
+        [Fact]
+        public async Task SubmitDocumentAsync_New_AnInjectedDocumentApiReturningOnlyAFailedResultLeavesTheResponseEmpty()
+        {
+            var failed = Result(ResponseStatus.Failed, Guid.NewGuid());
+            var documents = WebSubmitReturning(body => Task.FromResult(
+                new ApiResponse<DocumentProcessingResultOutDTO>(System.Net.HttpStatusCode.Accepted, failed)));
+            var client = ClientWith(documents: documents.Object);
+
+            var error = await Assert.ThrowsAsync<GeminaProcessingException>(
+                () => client.SubmitDocumentAsync(GeminaDocumentSource.FromUrl("https://example.com/invoice.pdf"), InvoiceHeaders));
+
+            Assert.Same(failed, error.Result);
+            Assert.Null(error.HttpStatus);
+            Assert.Null(error.ResponseBody);
+            documents.Verify(
+                d => d.CreateWebDocumentProcessingRequestWithHttpInfoAsync(
+                    It.IsAny<WebDocumentUploadInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+
+        [Fact]
+        public async Task SubmitDocumentAsync_New_AConfiguredClientsNon2xxWithoutRawContentKeepsItsStatusAndHeaders()
+        {
+            // Regression: a response with no raw content was read as a result
+            // whatever its status, so a 307 (which the generated exception
+            // factory lets through) became a malformed-response error without
+            // its status and headers.
+            var headers = new Multimap<string, string> { { "Retry-After", "30" } };
+            var asyncClient = new Mock<IAsynchronousClient>(MockBehavior.Strict);
+            asyncClient
+                .Setup(c => c.PostAsync<DocumentProcessingResultOutDTO>(
+                    "/api/v1/documents/requests/web", It.IsAny<RequestOptions>(),
+                    It.IsAny<IReadableConfiguration>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ApiResponse<DocumentProcessingResultOutDTO>(
+                    System.Net.HttpStatusCode.TemporaryRedirect, headers, null));
+            var client = ClientWith();
+            client.Documents = new DocumentApi(
+                new Mock<ISynchronousClient>(MockBehavior.Strict).Object, asyncClient.Object, client.Configuration);
+
+            var error = await Assert.ThrowsAsync<ApiException>(
+                () => client.SubmitDocumentAsync(GeminaDocumentSource.FromUrl("https://example.com/invoice.pdf"), InvoiceHeaders));
+
+            Assert.Equal(307, error.ErrorCode);
+            Assert.Null(error.ErrorContent);
+            Assert.Equal(new[] { "30" }, error.Headers["Retry-After"]);
+        }
+
+        [Fact]
+        public async Task ProcessDocumentAsync_Guard_SlowSubmitTimesOutAgainstTheDeadlineThatStartedBeforeIt()
+        {
+            // The deadline starts before the submit, so a submit slower than the
+            // whole timeout leaves no time to poll: the timeout carries the
+            // accepted result, and neither a wait nor a poll happens.
+            var correlationId = Guid.NewGuid();
+            var accepted = Result(ResponseStatus.InProcess, correlationId);
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport
+                .Setup(t => t.SubmitMultipartAsync(
+                    It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<List<UploadExtractionTypeEnum>>(), It.IsAny<ProcessDocumentOptions>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns(async () =>
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
+                    return accepted;
+                });
+            var delays = new List<TimeSpan>();
+            var options = FakeDelayOptions(delays);
+            options.TimeoutSeconds = 0.2;
+
+            var client = ClientWith(transport.Object);
+            using (var stream = new MemoryStream(new byte[] { 1 }))
+            {
+                var ex = await Assert.ThrowsAsync<GeminaTimeoutException>(
+                    () => client.ProcessDocumentAsync(stream, InvoiceHeaders, options));
+
+                Assert.Equal(correlationId, ex.CorrelationId);
+                Assert.Same(accepted, ex.LastResult);
+            }
+
+            Assert.Empty(delays);
+            transport.Verify(t => t.GetResultAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
     }
 }

@@ -1,5 +1,6 @@
 // Live smoke test for the BUILT package (run `npm run build` first):
 //   GEMINA_BASE_URL=https://api.staging.gemina.co GEMINA_API_KEY=... node smoke/smoke.mjs
+// hebrew-filename needs Node 20 or later: it uploads a named File.
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { GeminaClient, VERSION } from '../dist/index.js';
@@ -13,6 +14,11 @@ const SAMPLE_FILE = new URL('../../../testdata/sample-invoice-1.png', import.met
 const SAMPLE_SHA256 = 'bc4e5b26c350c31d2c1891964205b820e2131a9ed5ad44f28b2ef936953e1dc9';
 const SAMPLE_URL = 'https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png';
 const SAMPLE_CONTENT_TYPE = 'image/png';
+// The sample under a non-ASCII name: the stored filename must be this exactly.
+const HEBREW_FILENAME = 'חשבונית.png';
+const NON_TERMINAL_STATUSES = ['pending', 'in_process'];
+const RESULT_READ_INTERVAL_MS = 3000;
+const RESULT_READ_DEADLINE_MS = 300_000;
 
 if (!apiKey) {
   console.error('GEMINA_API_KEY environment variable is required');
@@ -27,11 +33,19 @@ function check(condition, message) {
   }
 }
 
-async function loadSample() {
+// The sample as a Blob, or as a File under `name`, so the upload carries that
+// name (a Blob has none). Node 18 has no global File.
+async function loadSample(name) {
   const bytes = await readFile(SAMPLE_FILE);
   const digest = createHash('sha256').update(bytes).digest('hex');
   check(digest === SAMPLE_SHA256, `${SAMPLE_FILE.pathname} sha256 is ${digest}, expected ${SAMPLE_SHA256}`);
-  return new Blob([bytes], { type: SAMPLE_CONTENT_TYPE });
+  return name === undefined
+    ? new Blob([bytes], { type: SAMPLE_CONTENT_TYPE })
+    : new File([bytes], name, { type: SAMPLE_CONTENT_TYPE });
+}
+
+function checkFilename(where, filename) {
+  check(filename === HEBREW_FILENAME, `${where} filename is ${JSON.stringify(filename)}, expected ${JSON.stringify(HEBREW_FILENAME)}`);
 }
 
 function checkContentType(result) {
@@ -85,6 +99,57 @@ async function urlUploadScenario(client) {
   checkExtractionTypes(result, ['invoice_headers']);
 }
 
+// The stored filename is the caller's, byte for byte: through processDocument
+// (read off the terminal result), then FileTag (whose response has no original
+// name, so the document is read back).
+async function hebrewFilenameScenario(client) {
+  console.log(`hebrew-filename: processDocument(${HEBREW_FILENAME}, [invoice_headers]) ...`);
+  const result = await client.processDocument(await loadSample(HEBREW_FILENAME), ['invoice_headers']);
+  console.log(`hebrew-filename: documentId=${result.meta?.documentId} status=${result.status}`);
+  checkContentType(result);
+  checkFilename('processDocument result meta', result.meta?.filename);
+
+  console.log(`hebrew-filename: fileTag.tagDocument(${HEBREW_FILENAME}) ...`);
+  const tagged = await client.fileTag.tagDocument({ file: await loadSample(HEBREW_FILENAME) });
+  console.log(`hebrew-filename: tagged documentId=${tagged.documentId}`);
+  const document = await client.documents.getDocument({ documentId: tagged.documentId });
+  checkFilename('tagged document meta', document.meta.filename);
+}
+
+// submitDocument returns the accepted result at once; the generated result
+// call then reads it to completion.
+async function submitOnlyScenario(client) {
+  console.log('submit-only: submitDocument(sample, [invoice_headers]) ...');
+  const accepted = await client.submitDocument(await loadSample(), ['invoice_headers']);
+  const correlationId = accepted.meta?.correlationId;
+  console.log(`submit-only: accepted status=${accepted.status} correlationId=${correlationId}`);
+  check(correlationId, 'submitDocument returned no meta.correlationId');
+
+  const deadline = Date.now() + RESULT_READ_DEADLINE_MS;
+  let result = await client.documents.getDocumentProcessingResultByCorrelationId({ correlationId });
+  while (NON_TERMINAL_STATUSES.includes(result.status)) {
+    check(Date.now() < deadline, `result still ${result.status} after ${RESULT_READ_DEADLINE_MS / 1000} s`);
+    await new Promise((resolve) => setTimeout(resolve, RESULT_READ_INTERVAL_MS));
+    result = await client.documents.getDocumentProcessingResultByCorrelationId({ correlationId });
+  }
+  console.log(`submit-only: documentId=${result.meta?.documentId} status=${result.status}`);
+  check(result.meta?.correlationId === correlationId, 'result is for a different correlation id');
+  checkContentType(result);
+  checkExtractionTypes(result, ['invoice_headers']);
+}
+
+// Resume with no file returns the seeded attempt's own correlation id.
+async function resumeNoFileScenario(client) {
+  const attemptId = process.env.GEMINA_SMOKE_RESUME_ATTEMPT;
+  const expected = process.env.GEMINA_SMOKE_RESUME_CORRELATION;
+  check(attemptId && expected, 'resume-no-file needs GEMINA_SMOKE_RESUME_ATTEMPT and GEMINA_SMOKE_RESUME_CORRELATION');
+  console.log(`resume-no-file: resumeTutorialRequest(${attemptId}) with no file ...`);
+  const result = await client.documents.resumeTutorialRequest({ attemptId });
+  const correlationId = result.meta?.correlationId;
+  console.log(`resume-no-file: status=${result.status} correlationId=${correlationId}`);
+  check(correlationId === expected, `resume returned correlation ${correlationId}, expected ${expected}`);
+}
+
 // Opt-in, paid scenarios: each UPLOADS a document and spends credits, so it
 // must never run against production by accident. Enable them explicitly
 // against a staging key that has credits (set a flag to 1; tools/smoke.py lists them).
@@ -92,6 +157,9 @@ const SCENARIOS = [
   ['GEMINA_SMOKE_ADD_ON', 'add-on', addOnScenario],
   ['GEMINA_SMOKE_TWO_TYPES', 'two-types', twoTypesScenario],
   ['GEMINA_SMOKE_URL_UPLOAD', 'url-upload', urlUploadScenario],
+  ['GEMINA_SMOKE_HEBREW_FILENAME', 'hebrew-filename', hebrewFilenameScenario],
+  ['GEMINA_SMOKE_SUBMIT_ONLY', 'submit-only', submitOnlyScenario],
+  ['GEMINA_SMOKE_RESUME_NO_FILE', 'resume-no-file', resumeNoFileScenario],
 ];
 
 console.log(`@gemina/sdk ${VERSION} smoke test against ${baseUrl}`);

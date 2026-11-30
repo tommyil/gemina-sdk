@@ -1,5 +1,9 @@
 {
   "composerPackageName": "gemina/sdk",
   "invokerPackage": "Gemina\\Sdk",
-  "enumUnknownDefaultCase": true
+  "enumUnknownDefaultCase": true,
+  "operationIdNameMappings": {
+    "generate_template_async": "generateTemplateQueued",
+    "generate_template_from_url_async": "generateTemplateFromUrlQueued"
+  }
 }

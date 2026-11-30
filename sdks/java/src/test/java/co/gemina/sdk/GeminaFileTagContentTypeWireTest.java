@@ -20,9 +20,14 @@ import co.gemina.sdk.generated.ApiException;
  * Wire-level proof that the documented facade path — {@code new
  * GeminaClient(apiKey, baseUrl)} then {@code client.fileTag().tagDocument()}
  * or {@code client.templates().generateTemplate()} — routes through
- * {@link GeminaApiClient} and labels HEIC/HEIF/AVIF file parts with their
- * image type. The unit test on {@code buildRequestBodyMultipart} alone can't
- * prove the facade wires the custom client.
+ * {@link GeminaApiClient}: file parts carry the caller's filename, Hebrew
+ * included, and their image type (HEIC/HEIF/AVIF too). The unit tests on
+ * {@code buildRequestBodyMultipart} alone can't prove the facade wires the
+ * custom client.
+ *
+ * <p>{@code regression_} tests failed before their fix (the generated part
+ * writer threw on a non-ASCII filename); {@code guard_} tests pass before and
+ * after.</p>
  */
 class GeminaFileTagContentTypeWireTest {
 
@@ -45,12 +50,12 @@ class GeminaFileTagContentTypeWireTest {
         return CaptureServer.start(request -> new CaptureServer.Response(415, "{\"detail\":\"unsupported\"}"));
     }
 
-    /** The request's only part is the file, with this name and media type. */
+    /** The request's only part is the file, with this name (read as UTF-8) and media type. */
     private static void assertSingleFilePart(CaptureServer.Request request, File file, String mediaType) {
         MultipartForm form = MultipartForm.parse(request);
         assertEquals(1, form.parts().size(), "the upload sends only the file");
         MultipartForm.Part part = form.single("file");
-        assertEquals(file.getName(), part.filename);
+        assertEquals(file.getName(), part.utf8Filename());
         assertEquals(mediaType, part.mediaType(), "media type of " + file.getName());
         assertArrayEquals(HEIC_BYTES, part.body);
     }
@@ -105,6 +110,39 @@ class GeminaFileTagContentTypeWireTest {
             List<CaptureServer.Request> requests = server.requests();
             assertEquals(1, requests.size());
             assertSingleFilePart(requests.get(0), heic, "image/heic");
+        }
+    }
+
+    @Test
+    void regression_facadeFileTagAndTemplateUploadSendAHebrewFilename() throws Exception {
+        try (CaptureServer server = unsupportedMediaType()) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            File hebrew = image("חשבונית.png");
+
+            assertThrows(ApiException.class, () -> client.fileTag().tagDocument(hebrew));
+            assertThrows(ApiException.class, () -> client.templates().generateTemplate(hebrew));
+
+            List<CaptureServer.Request> requests = server.requests();
+            assertEquals(2, requests.size());
+            for (CaptureServer.Request request : requests) {
+                assertSingleFilePart(request, hebrew, "image/png");
+            }
+        }
+    }
+
+    @Test
+    void guard_facadeFileTagSendsAnAsciiFilenameByteForByte() throws Exception {
+        try (CaptureServer server = unsupportedMediaType()) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+            // The filename promise's punctuation, all ASCII.
+            File ascii = image("Invoice (copy) 2026-11_a, b's & c+d #3 [x];.png");
+
+            assertThrows(ApiException.class, () -> client.fileTag().tagDocument(ascii));
+
+            MultipartForm form = MultipartForm.parse(server.requests().get(0));
+            assertEquals(1, form.parts().size(), "the upload sends only the file");
+            // Headers are decoded one char per byte, so this is a byte comparison.
+            assertEquals(ascii.getName(), form.single("file").filename);
         }
     }
 }

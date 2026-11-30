@@ -48,6 +48,15 @@ class BuildStepCommandTest(unittest.TestCase):
         for flag in smoke.SCENARIO_FLAGS:
             self.assertIn(flag, smoke.FORWARDED_ENV)
 
+    def test_resume_inputs_are_forwarded_by_name_only(self) -> None:
+        env = {"GEMINA_SMOKE_RESUME_ATTEMPT": "attempt-value", "GEMINA_SMOKE_RESUME_CORRELATION": "correlation-value"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            cmd, _ = smoke.build_step_command(self.step, self.cwd)
+        pairs = list(zip(cmd, cmd[1:]))
+        for var, value in env.items():
+            self.assertIn(("-e", var), pairs)
+            self.assertFalse([arg for arg in cmd if value in arg], cmd)
+
 
 class _FailingDocker:
     """Stands in for the Docker client: records the argv it was given, prints
@@ -121,6 +130,21 @@ class ScenarioTest(unittest.TestCase):
         cfg = smoke.load_config()
         self.assertTrue(all("scenarios" in entry for entry in cfg.values()))
 
+    def test_every_language_declares_the_0_18_0_scenarios(self) -> None:
+        """A requested scenario passes the offered check if any selected language
+        lists it, so each of the five must list these for the OK-line check to
+        prove each one ran."""
+        cfg = smoke.load_config()
+        self.assertEqual(sorted(cfg), ["csharp", "java", "php", "python", "typescript"])
+        for lang, entry in cfg.items():
+            for name in ("hebrew-filename", "submit-only", "resume-no-file"):
+                self.assertIn(name, entry["scenarios"], lang)
+
+    def test_resume_inputs_are_needed_only_for_resume(self) -> None:
+        with mock.patch.dict(os.environ, {"GEMINA_SMOKE_RESUME_ATTEMPT": "a"}, clear=True):
+            self.assertEqual(smoke.missing_resume_inputs(["submit-only"]), [])
+            self.assertEqual(smoke.missing_resume_inputs(["resume-no-file"]), ["GEMINA_SMOKE_RESUME_CORRELATION"])
+
 
 class MainScenarioSelectionTest(unittest.TestCase):
     """main() with run_step stubbed: no Docker, no network."""
@@ -173,6 +197,28 @@ class MainScenarioSelectionTest(unittest.TestCase):
         self.assertEqual(ran, [])
         self.assertIn("GEMINA_SMOKE_ADD_ON", str(code))
         self.assertNotIn(FAKE_KEY, str(code))
+
+    def test_resume_without_both_inputs_fails_before_any_step(self) -> None:
+        """resume-no-file asserts the seeded correlation: without both inputs it
+        could only fail after the other languages' paid steps had run."""
+        base = {**self.ENV, "GEMINA_SMOKE_MODEL_TYPE": "", "GEMINA_SMOKE_RESUME_NO_FILE": "1"}
+        for given in ({}, {"GEMINA_SMOKE_RESUME_ATTEMPT": "attempt-value"},
+                      {"GEMINA_SMOKE_RESUME_CORRELATION": "correlation-value"}):
+            with self.subTest(given=sorted(given)):
+                code, ran = self.run_main([], env={**base, **given})
+                self.assertEqual(ran, [])
+                self.assertNotIn(code, (0, None))
+                for var in smoke.RESUME_INPUTS:
+                    self.assertEqual(var in str(code), var not in given, var)
+                for value in given.values():
+                    self.assertNotIn(value, str(code))
+
+    def test_resume_with_both_inputs_runs(self) -> None:
+        env = {**self.ENV, "GEMINA_SMOKE_MODEL_TYPE": "", "GEMINA_SMOKE_RESUME_NO_FILE": "1",
+               "GEMINA_SMOKE_RESUME_ATTEMPT": "a", "GEMINA_SMOKE_RESUME_CORRELATION": "c"}
+        code, ran = self.run_main([], step_output="scenario resume-no-file: OK\n", env=env)
+        self.assertEqual(code, 0)
+        self.assertEqual(ran, list(smoke.load_config()))
 
     def test_flags_set_to_0_or_false_run_no_paid_scenario(self) -> None:
         """Regression: 0 and false are rejected like any value other than 1, before any upload."""

@@ -1,9 +1,5 @@
 using System;
-using System.IO;
-using System.Net;
-using System.Text;
 using System.Threading.Tasks;
-using Gemina.Sdk.Client;
 using Gemina.Sdk.Model;
 using Xunit;
 
@@ -15,32 +11,8 @@ namespace Gemina.Sdk.Tests
     /// </summary>
     public class UnknownEnumValuesTests
     {
-        private static async Task<T> Serve<T>(string body, Func<GeminaClient, Task<T>> call)
-        {
-            var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            var prefix = $"http://127.0.0.1:{port}/";
-            using (var http = new HttpListener())
-            {
-                http.Prefixes.Add(prefix);
-                http.Start();
-                var server = Task.Run(async () =>
-                {
-                    var context = await http.GetContextAsync().ConfigureAwait(false);
-                    context.Response.StatusCode = 200;
-                    context.Response.ContentType = "application/json";
-                    var payload = Encoding.UTF8.GetBytes(body);
-                    await context.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
-                    context.Response.Close();
-                });
-                var client = GeminaClient.WithSessionToken("account-login-jwt", prefix.TrimEnd('/'));
-                var result = await call(client).ConfigureAwait(false);
-                await server.ConfigureAwait(false);
-                return result;
-            }
-        }
+        private static Task<T> Serve<T>(string body, Func<GeminaClient, Task<T>> call) =>
+            JsonResponseServer.ServeAsync(body, baseUrl => call(GeminaClient.WithSessionToken("account-login-jwt", baseUrl)));
 
         [Fact]
         public async Task AWebhookEventListWithValuesAddedLaterParsesThroughTheWebhooksGroup()
@@ -87,8 +59,7 @@ namespace Gemina.Sdk.Tests
         [Fact]
         public async Task AResultWithValuesAddedLaterParsesThroughTheDocumentsGroup()
         {
-            // purgeReason is not null here: the generated group still drops a whole result for a null
-            // there (the known C# nullable-enum defect, contained in DocumentTransport).
+            // purgeReason is a value the API added later here; a null one is ExtractionPurgeReasonTests.
             const string body = "{\"status\":\"queued\",\"meta\":{\"correlationId\":\"3f2b6c1e-0d4a-4a57-9a43-1f0e5a7b9c10\"}," +
                 "\"data\":{\"extractions\":[{\"status\":\"success\",\"meta\":{\"extractionType\":\"invoice_headers\"," +
                 "\"modelType\":\"nova\",\"thinking\":false,\"correction\":false,\"evaluation\":false,\"includeCoordinates\":false,\"processorClass\":\"InvoiceHeaderAnalysisProcessor\"," +
