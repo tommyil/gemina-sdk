@@ -1,6 +1,7 @@
 // Prints the public API of a .NET assembly, one line per type or member, sorted (ordinal). Each
 // line is "<key>\t<signature>": the key names the type or member (overloads share it), the
-// signature is everything a caller compiles against.
+// signature is everything a caller compiles against, including each generic parameter's variance
+// and constraints (a trailing " where T : ..." per constrained parameter).
 //
 // Usage: ApiDump <assembly.dll> <dependency-dir>
 //
@@ -91,7 +92,8 @@ internal static class Program
         }
 
         bases.AddRange(type.GetInterfaces().Select(Name).OrderBy(name => name, StringComparer.Ordinal));
-        return $"{Name(type)}\t{Name(type)} {kind}" + (bases.Count > 0 ? " : " + string.Join(", ", bases) : "");
+        var constraints = type.IsGenericTypeDefinition ? Constraints(type.GetGenericArguments()) : "";
+        return $"{Name(type)}\t{Name(type)} {kind}" + (bases.Count > 0 ? " : " + string.Join(", ", bases) : "") + constraints;
     }
 
     private static IEnumerable<string> MemberLines(Type type)
@@ -104,11 +106,16 @@ internal static class Program
 
         foreach (var method in type.GetMethods(Declared).Where(IsVisible))
         {
-            var generic = method.IsGenericMethodDefinition
-                ? "<" + string.Join(", ", method.GetGenericArguments().Select(Name)) + ">"
-                : "";
+            var generic = "";
+            var constraints = "";
+            if (method.IsGenericMethodDefinition)
+            {
+                generic = "<" + string.Join(", ", method.GetGenericArguments().Select(Name)) + ">";
+                constraints = Constraints(method.GetGenericArguments());
+            }
+
             var modifiers = method.IsAbstract ? " abstract" : method.IsVirtual && !method.IsFinal ? " virtual" : "";
-            yield return $"{owner}::{method.Name}\t{owner}::{method.Name}{generic}({Parameters(method)}) : {Name(method.ReturnType)} {Access(method)}{modifiers}";
+            yield return $"{owner}::{method.Name}\t{owner}::{method.Name}{generic}({Parameters(method)}) : {Name(method.ReturnType)} {Access(method)}{modifiers}{constraints}";
         }
 
         foreach (var field in type.GetFields(Declared).Where(IsVisible))
@@ -122,6 +129,50 @@ internal static class Program
         {
             yield return $"{owner}::{evt.Name}\t{owner}::{evt.Name} : event {Name(evt.EventHandlerType)}";
         }
+    }
+
+    /// <summary>
+    /// " where T : ..." for each of <paramref name="parameters"/> that has a variance or a constraint, in
+    /// declaration order. Each lists its variance (in, out), class or struct, its type constraints
+    /// (sorted), then new(); struct's implied System.ValueType and new() are left out.
+    /// </summary>
+    private static string Constraints(IEnumerable<Type> parameters) => string.Concat(parameters.Select(Constraint));
+
+    private static string Constraint(Type parameter)
+    {
+        var attributes = parameter.GenericParameterAttributes;
+        var terms = new List<string>();
+        switch (attributes & GenericParameterAttributes.VarianceMask)
+        {
+            case GenericParameterAttributes.Covariant:
+                terms.Add("out");
+                break;
+            case GenericParameterAttributes.Contravariant:
+                terms.Add("in");
+                break;
+        }
+
+        var isStruct = attributes.HasFlag(GenericParameterAttributes.NotNullableValueTypeConstraint);
+        if (isStruct)
+        {
+            terms.Add("struct");
+        }
+
+        if (attributes.HasFlag(GenericParameterAttributes.ReferenceTypeConstraint))
+        {
+            terms.Add("class");
+        }
+
+        terms.AddRange(parameter.GetGenericParameterConstraints()
+            .Where(constraint => !(isStruct && constraint.FullName == "System.ValueType"))
+            .Select(Name)
+            .OrderBy(name => name, StringComparer.Ordinal));
+        if (attributes.HasFlag(GenericParameterAttributes.DefaultConstructorConstraint) && !isStruct)
+        {
+            terms.Add("new()");
+        }
+
+        return terms.Count == 0 ? "" : $" where {parameter.Name} : {string.Join(", ", terms)}";
     }
 
     private static string Access(MethodBase method) =>
