@@ -872,10 +872,14 @@ async function readBodyOnce(
     });
     return { ok: false, failure, response: keepOrigin(new Response(failing, init), response) };
   }
-  // An empty body is null: a null-body status (204, 304) refuses any other.
-  const copy = keepOrigin(new Response(bytes.byteLength === 0 ? null : bytes, init), response);
+  // A null-body status refuses any body, even an empty one; any other status
+  // keeps an empty body readable, as the original was.
+  const copy = keepOrigin(new Response(NULL_BODY_STATUSES.has(response.status) ? null : bytes, init), response);
   return { ok: true, text: new TextDecoder().decode(bytes), response: copy };
 }
+
+/** The statuses whose response must have a null body (Fetch standard). */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
 
 /** `copy` with `original`'s final `url`, `redirected` and `type`, which `new Response` sets to defaults. */
 function keepOrigin(copy: Response, original: Response): Response {

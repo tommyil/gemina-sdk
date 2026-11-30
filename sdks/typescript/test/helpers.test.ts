@@ -1480,6 +1480,11 @@ describe('GeminaClient.submitDocument', () => {
   it('guard: a 307 without Location keeps the native ResponseError', async () => {
     const error = nativeError((await submitAgainst([{ status: 307, body: '' }])).outcome);
     expect(error.response.status).toBe(307);
+    // Regression: the buffered copy turned the empty body into null, so
+    // error.response.body.getReader() threw.
+    expect(error.response.body).not.toBeNull();
+    expect(await error.response.text()).toBe('');
+    expect(error.response.bodyUsed).toBe(true);
   });
 
   it('new: a failure without a description exposes its status and exact raw body', async () => {
