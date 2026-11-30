@@ -1341,6 +1341,7 @@ describe('GeminaClient.submitDocument', () => {
     expect(valuesOf(parts, 'evaluation')).toEqual(['false']);
     expect(valuesOf(parts, 'correction')).toEqual(['true']);
     expect(valuesOf(parts, 'include_coordinates')).toEqual(['false']);
+    expect(valuesOf(parts, 'file')).toEqual(['fake-image-bytes']);
   });
 
   it('new: a URL source goes to /requests/web once and returns the accepted body', async () => {

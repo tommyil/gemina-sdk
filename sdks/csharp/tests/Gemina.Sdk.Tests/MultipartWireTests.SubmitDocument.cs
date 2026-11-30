@@ -126,7 +126,9 @@ namespace Gemina.Sdk.Tests
                     IncludeCoordinates = false,
                 });
 
-            var parts = WithFilePart(Assert.Single(requests)).Parts;
+            var request = WithFilePart(Assert.Single(requests));
+            Assert.Equal(PngBytes, request.FileBytes);
+            var parts = request.Parts;
             Assert.Equal(new[] { "custom_template", "invoice_headers" }, ValuesOf(parts, "extraction_types"));
             Assert.Equal(SubmitAttemptId, SingleValue(parts, "external_id"));
             Assert.Equal("end-user-7", SingleValue(parts, "end_user_id"));

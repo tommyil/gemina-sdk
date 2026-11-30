@@ -1714,6 +1714,10 @@ async def test_guard_submit_fastapi_422_detail_keeps_the_generated_exception(cli
 
     assert isinstance(outcome, UnprocessableEntityException)
     assert (outcome.status, outcome.body) == (422, body)
+    # The generated 422 mapping's typed validation error, not just the raw body.
+    assert isinstance(outcome.data, HTTPValidationError)
+    assert outcome.data.detail[0].loc[1].actual_instance == "extraction_types"
+    assert outcome.data.detail[0].msg == "bad"
 
 
 @pytest.mark.parametrize(
