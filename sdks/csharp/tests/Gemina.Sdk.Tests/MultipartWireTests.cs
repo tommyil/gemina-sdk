@@ -200,10 +200,17 @@ namespace Gemina.Sdk.Tests
             return Assert.Single(captured);
         }
 
+        /// <summary>The answer to a request beyond the scripted replies: recorded, and refused.</summary>
+        private static readonly Reply UnexpectedRequestReply = new Reply(500, "{\"detail\":\"unexpected request\"}");
+
         /// <summary>
         /// Runs <paramref name="call"/> against a loopback server (its base URL, no trailing
-        /// slash) that answers exactly <c>replies.Length</c> requests, in order, and captures
-        /// each one. The call's exceptions propagate.
+        /// slash) and captures every request that arrives until the call finishes. The
+        /// requests are answered with <paramref name="replies"/> in order; any request beyond
+        /// them is still recorded and answered with a 500, so the call never waits on an
+        /// unanswered request and the count check below sees it. The call's exceptions
+        /// propagate, and the capture fails unless exactly <c>replies.Length</c> requests
+        /// arrived.
         /// </summary>
         private static async Task<List<Captured>> CaptureRequestsAsync(Func<string, Task> call, params Reply[] replies)
         {
@@ -215,49 +222,70 @@ namespace Gemina.Sdk.Tests
                 listener.Start();
 
                 var captures = new List<Captured>();
-                var serverTask = Task.Run(async () =>
+                // On the thread pool, so a call that blocks on a synchronous API still gets its answer.
+                var invocation = Task.Run(() => call(prefix.TrimEnd('/')));
+                var nextRequest = listener.GetContextAsync();
+                while (true)
                 {
-                    foreach (var reply in replies)
+                    await Task.WhenAny(nextRequest, invocation).ConfigureAwait(false);
+                    if (!nextRequest.IsCompleted)
                     {
-                        var ctx = await listener.GetContextAsync().ConfigureAwait(false);
-                        var captured = new Captured
-                        {
-                            Method = ctx.Request.HttpMethod,
-                            Path = ctx.Request.Url.AbsolutePath,
-                            ExternalId = ctx.Request.QueryString["external_id"],
-                            RequestHeaders = ctx.Request.Headers,
-                        };
-                        using (var buffer = new MemoryStream())
-                        {
-                            await ctx.Request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
-                            captured.BodyBytes = buffer.ToArray();
-                        }
-                        captured.Body = Encoding.UTF8.GetString(captured.BodyBytes);
-                        captures.Add(captured);
-
-                        ctx.Response.StatusCode = reply.Status;
-                        ctx.Response.ContentType = "application/json";
-                        if (reply.Headers != null)
-                        {
-                            foreach (var header in reply.Headers)
-                            {
-                                ctx.Response.AddHeader(header.Key, header.Value);
-                            }
-                        }
-                        var payload = Encoding.UTF8.GetBytes(reply.Body);
-                        await ctx.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
-                        ctx.Response.Close();
+                        break; // the call has finished, and no request is waiting
                     }
-                });
 
-                await call(prefix.TrimEnd('/')).ConfigureAwait(false);
+                    var ctx = await nextRequest.ConfigureAwait(false);
+                    var reply = captures.Count < replies.Length ? replies[captures.Count] : UnexpectedRequestReply;
+                    captures.Add(await CaptureAsync(ctx).ConfigureAwait(false));
+                    await AnswerAsync(ctx, reply).ConfigureAwait(false);
+                    nextRequest = listener.GetContextAsync();
+                }
 
-                var served = await Task.WhenAny(serverTask, Task.Delay(TimeSpan.FromSeconds(30))).ConfigureAwait(false);
-                Assert.True(served == serverTask, $"expected {replies.Length} request(s), received {captures.Count}");
-                await serverTask.ConfigureAwait(false);
                 listener.Stop();
+                // Stopping the listener faults the pending accept; observe it, it is expected.
+                _ = nextRequest.ContinueWith(
+                    accept => accept.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+                await invocation.ConfigureAwait(false);
+                Assert.True(
+                    captures.Count == replies.Length,
+                    $"expected {replies.Length} request(s), received {captures.Count}: "
+                    + string.Join(", ", captures.Select(c => c.Method + " " + c.Path)));
                 return captures;
             }
+        }
+
+        private static async Task<Captured> CaptureAsync(HttpListenerContext ctx)
+        {
+            var captured = new Captured
+            {
+                Method = ctx.Request.HttpMethod,
+                Path = ctx.Request.Url.AbsolutePath,
+                ExternalId = ctx.Request.QueryString["external_id"],
+                RequestHeaders = ctx.Request.Headers,
+            };
+            using (var buffer = new MemoryStream())
+            {
+                await ctx.Request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
+                captured.BodyBytes = buffer.ToArray();
+            }
+            captured.Body = Encoding.UTF8.GetString(captured.BodyBytes);
+            return captured;
+        }
+
+        private static async Task AnswerAsync(HttpListenerContext ctx, Reply reply)
+        {
+            ctx.Response.StatusCode = reply.Status;
+            ctx.Response.ContentType = "application/json";
+            if (reply.Headers != null)
+            {
+                foreach (var header in reply.Headers)
+                {
+                    ctx.Response.AddHeader(header.Key, header.Value);
+                }
+            }
+            var payload = Encoding.UTF8.GetBytes(reply.Body);
+            await ctx.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
+            ctx.Response.Close();
         }
 
         /// <summary>

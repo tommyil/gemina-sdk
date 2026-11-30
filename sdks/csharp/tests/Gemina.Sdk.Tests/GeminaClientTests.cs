@@ -655,6 +655,32 @@ namespace Gemina.Sdk.Tests
         }
 
         [Fact]
+        public async Task SubmitDocumentAsync_New_AnEmptyOrMissingTypeListThrowsBeforeAnySend()
+        {
+            // Counted at the transport boundary: both seams are strict mocks with
+            // no setups, so a send started before the check, even one never
+            // awaited, is recorded and fails the test.
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            var documents = new Mock<IDocumentApi>(MockBehavior.Strict);
+            var client = ClientWith(transport.Object, documents.Object);
+            var sources = new[]
+            {
+                GeminaDocumentSource.FromStream(new MemoryStream(new byte[] { 1 })),
+                GeminaDocumentSource.FromUrl("https://files.example.test/invoice.pdf"),
+            };
+
+            foreach (var source in sources)
+            {
+                await Assert.ThrowsAsync<ArgumentException>(
+                    () => client.SubmitDocumentAsync(source, new List<UploadExtractionTypeEnum>()));
+                await Assert.ThrowsAsync<ArgumentException>(() => client.SubmitDocumentAsync(source, null));
+            }
+
+            transport.VerifyNoOtherCalls();
+            documents.VerifyNoOtherCalls();
+        }
+
+        [Fact]
         public async Task SubmitDocumentAsync_New_OverlappingSubmitsEachKeepTheirOwnStatusAndBody()
         {
             // The first submit's response is in hand (status and raw content, as
