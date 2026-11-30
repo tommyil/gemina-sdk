@@ -1518,7 +1518,8 @@ describe('GeminaClient.submitDocument', () => {
       const error = nativeError(await client.submitDocument(source, EXTRACTION_TYPES).catch((e: unknown) => e));
       expect(error.response.status).toBe(202);
       expect(error.response.headers.get('Location')).toBe(location);
-      expect((error as ResponseError & { cause?: unknown }).cause).toBe(failure);
+      // The clone's read failure; Node 18's clone rejects with a copy of it.
+      expect((error as ResponseError & { cause?: unknown }).cause).toEqual(failure);
       // submitDocument rethrew this ResponseError itself: its body read
       // failed the same way, and that failure stays observable.
       await expect(error.response.text()).rejects.toBe(failure);
