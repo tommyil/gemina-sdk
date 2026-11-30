@@ -15,11 +15,11 @@ removed one. Lines starting with ``#`` are comments.
 
 The builds never touch this checkout: the sources are copied into a new
 temporary directory outside it (the working tree's ``sdks/csharp`` and
-``tools/csharp_api_dump`` without ``bin/``, ``obj/`` or ``--workdir``;
-``sdks/csharp`` at ``--base`` from ``git archive``), and only that directory
-is mounted. The container runs as root, because the .NET CLI's first-run
-NuGet migration fails without it on some hosts, and hands that directory back
-to the invoking user; it is removed when the run ends. ``--workdir`` receives
+``tools/csharp_api_dump`` without ``bin/``, ``obj/`` or the two API dumps in
+``--workdir``; ``sdks/csharp`` at ``--base`` from ``git archive``), and only
+that directory is mounted. The container runs as root, because the .NET CLI's
+first-run NuGet migration fails without it on some hosts, and hands that
+directory back to the invoking user; it is removed when the run ends. ``--workdir`` receives
 only the two API dumps, ``base.api`` and ``current.api``, replacing an earlier
 run's.
 
@@ -45,6 +45,8 @@ LIBRARY = "sdks/csharp/src/Gemina.Sdk/Gemina.Sdk.csproj"
 DUMPER = "tools/csharp_api_dump/ApiDump.csproj"
 # What the builds read from the working tree.
 SOURCES = ("sdks/csharp", "tools/csharp_api_dump")
+# The API dumps a run writes to --workdir.
+DUMPS = ("base.api", "current.api")
 
 # Runs inside the container: /work is the staging directory, holding the
 # working tree's sources in current/ and --base's in base/. Each tree's library
@@ -71,17 +73,16 @@ def stage_sources(repo: Path, base: str, build: Path, workdir: Path) -> None:
     ``SOURCES`` (without ``bin/`` and ``obj/``) into ``current/``, and
     ``sdks/csharp`` at ``base`` into ``base/``.
 
-    ``workdir`` may lie inside a source (``--workdir sdks/csharp/.api-diff``),
-    so the copy skips it: nothing a run leaves there reaches a build.
+    ``workdir`` may lie inside a source (``--workdir sdks/csharp/.api-diff``,
+    or a source directory itself), so the copy skips an earlier run's
+    ``DUMPS`` there and nothing else: whatever else ``workdir`` holds is
+    staged like any other source.
     """
     workdir = workdir.resolve()
 
     def skipped(directory: str, names: list[str]) -> set[str]:
-        return {
-            name
-            for name in names
-            if name in ("bin", "obj") or Path(directory, name).resolve() == workdir
-        }
+        in_workdir = Path(directory).resolve() == workdir
+        return {name for name in names if name in ("bin", "obj") or (in_workdir and name in DUMPS)}
 
     for source in SOURCES:
         shutil.copytree(repo / source, build / "current" / source, ignore=skipped)
@@ -108,7 +109,7 @@ def build_and_dump(base: str, workdir: Path) -> tuple[Path, Path]:
             "-v", f"{build}:/work",
             DOTNET_IMAGE, "sh", "-c", CONTAINER_SCRIPT,
         ])
-        for dump in ("base.api", "current.api"):
+        for dump in DUMPS:
             shutil.copyfile(build / dump, workdir / dump)
     finally:
         shutil.rmtree(build)

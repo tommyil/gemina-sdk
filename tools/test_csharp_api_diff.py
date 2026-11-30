@@ -176,7 +176,7 @@ class BuildIsolationTest(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in workdir.iterdir()), ["base.api", "current.api"])
         first, second = docker.staged
         self.assertEqual(first, second)
-        self.assertFalse([path for path in first if "api-diff" in path])
+        self.assertFalse([path for path in first if path.endswith(csharp_api_diff.DUMPS)])
 
     def test_staging_copies_the_working_tree_without_build_output_and_the_base_from_git(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -197,22 +197,43 @@ class BuildIsolationTest(unittest.TestCase):
             self.assertEqual((build / "base" / "sdks" / "csharp" / "src" / "A.cs").read_text(), "released")
             self.assertFalse((build / "base" / "tools").exists())
 
-    def test_staging_skips_a_workdir_inside_the_sources(self) -> None:
+    def test_staging_skips_the_dumps_in_a_workdir_inside_the_sources(self) -> None:
         # With --workdir inside sdks/csharp, an earlier run's dumps there stay
         # out of the build (the copy once walked into the build directory it
         # was filling there, and failed).
         with tempfile.TemporaryDirectory() as directory:
             repo, build = Path(directory, "repo"), Path(directory, "build")
-            library = git_repo(repo)
+            git_repo(repo)
             workdir = repo / "sdks" / "csharp" / ".api-diff"
             workdir.mkdir()
-            (workdir / "base.api").write_text("an earlier run's dump")
+            for dump in csharp_api_diff.DUMPS:
+                (workdir / dump).write_text("an earlier run's dump")
 
             csharp_api_diff.stage_sources(repo, "base", build, workdir)
 
             current = build / "current" / "sdks" / "csharp"
             self.assertEqual((current / "src" / "A.cs").read_text(), "released")
-            self.assertFalse((current / ".api-diff").exists())
+            self.assertEqual(list((current / ".api-diff").iterdir()), [])
+
+    def test_a_workdir_that_is_a_source_directory_is_staged_without_its_dumps(self) -> None:
+        # Regression: the whole --workdir was left out of the build, so
+        # --workdir sdks/csharp/src/Gemina.Sdk/Helpers dropped the helper
+        # sources the generated client needs.
+        with tempfile.TemporaryDirectory() as directory:
+            repo, build = Path(directory, "repo"), Path(directory, "build")
+            library = git_repo(repo)
+            workdir = library / "Helpers"
+            workdir.mkdir()
+            (workdir / "MediaTypeResolver.cs").write_text("internal static class MediaTypeResolver { }")
+            (workdir / "base.api").write_text("an earlier run's dump")
+
+            csharp_api_diff.stage_sources(repo, "base", build, workdir)
+
+            staged = build / "current" / "sdks" / "csharp" / "src" / "Helpers"
+            self.assertEqual(sorted(path.name for path in staged.iterdir()), ["MediaTypeResolver.cs"])
+            self.assertEqual(
+                (staged / "MediaTypeResolver.cs").read_text(), "internal static class MediaTypeResolver { }"
+            )
 
 
 if __name__ == "__main__":
