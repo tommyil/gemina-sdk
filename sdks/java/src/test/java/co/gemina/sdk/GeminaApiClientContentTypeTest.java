@@ -65,19 +65,24 @@ class GeminaApiClientContentTypeTest {
         assertEquals(MediaType.parse("image/heic"), contentType);
     }
 
-    /** Guard: every extension the API accepts gets the API's type, in any case. */
+    /**
+     * Guard: every extension the API accepts gets the API's type, in any case.
+     * Each name puts a {@code .txt} before a {@code #}: the JDK reads the rest
+     * as a URL fragment and answers text/plain, so a mapping missing from the
+     * SDK's table fails here instead of passing on the JDK's own answer.
+     */
     @ParameterizedTest(name = "{0}")
     @CsvSource({
-            "scan.pdf, application/pdf",
-            "scan.png, image/png",
-            "scan.jpg, image/jpeg",
-            "scan.JPEG, image/jpeg",
-            "scan.gif, image/gif",
-            "scan.webp, image/webp",
-            "scan.heic, image/heic",
-            "scan.hif, image/heic",
-            "scan.heif, image/heif",
-            "scan.avif, image/avif",
+            "scan.txt #2.pdf, application/pdf",
+            "scan.txt #2.png, image/png",
+            "scan.txt #2.jpg, image/jpeg",
+            "scan.txt #2.JPEG, image/jpeg",
+            "scan.txt #2.gif, image/gif",
+            "scan.txt #2.webp, image/webp",
+            "scan.txt #2.heic, image/heic",
+            "scan.txt #2.hif, image/heic",
+            "scan.txt #2.heif, image/heif",
+            "scan.txt #2.avif, image/avif",
     })
     void guard_everyApiFormatGetsTheApiType(String fileName, String expected) throws IOException {
         assertEquals(MediaType.parse(expected), buildAndGetFilePartContentType(fileName, PNG_BYTES));
