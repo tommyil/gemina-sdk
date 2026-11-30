@@ -197,7 +197,11 @@ override keeps working:
 - **TypeScript:** a per-call subclass of the SDK's own `DocumentApi` calls
   the generated `…Raw` submit and reads a 2xx body from a clone, after the
   status is known; any other status is read from the generated
-  `ResponseError`. An injected `apis.documents` is called as it is.
+  `ResponseError`. A 2xx body that can't be read (cut off, aborted, or
+  failed by a custom `fetchApi`'s stream) raises the generated
+  `ResponseError` for that response, with the read failure as its `cause`,
+  so its status and headers (the 202's `Location`) stay readable. An
+  injected `apis.documents` is called as it is.
 - **Python:** a per-call view of the API client, which also reads any 2xx
   body on both routes (the deserializer's `2XX` fallback; the generated map
   has only 202 and 422). An instance or subclass override of the generated

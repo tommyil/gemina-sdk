@@ -534,6 +534,10 @@ export class GeminaClient {
    *   objects), whatever the HTTP status → throws
    *   {@link GeminaProcessingError} carrying the result.
    * - Any other non-2xx response → the generated `ResponseError`, unchanged.
+   * - A 2xx whose body can't be read (cut off, aborted, or failed by a
+   *   custom `fetchApi`'s stream) → the generated `ResponseError` for that
+   *   response, so its status and headers (`Location`) stay readable, with
+   *   the read failure as its `cause`.
    * - A 2xx body that is not a JSON object, or says `failed` without an
    *   `errors` list of objects → throws {@link GeminaError} (malformed).
    *
@@ -845,7 +849,10 @@ async function readErrorBody(error: ResponseError): Promise<string | undefined> 
  * generated client raises its `ResponseError` with the body untouched, and
  * `submitDocument` reads it. A 2xx body is read from a clone, so the
  * generated reader still parses the original; one that is not a JSON object
- * is refused before that reader runs, since there is no result in it.
+ * is refused before that reader runs, since there is no result in it. A 2xx
+ * body that can't be read raises the generated `ResponseError` for the
+ * response, its `cause` the read failure, so the status and headers stay
+ * with the caller.
  */
 class SubmitResponseCapture extends DocumentApi {
   response: GeminaErrorResponse | undefined;
@@ -867,7 +874,19 @@ class SubmitResponseCapture extends DocumentApi {
   private async accept(
     response: ApiResponse<DocumentProcessingResultOutDTO>,
   ): Promise<DocumentProcessingResultOutDTO> {
-    const captured = { status: response.raw.status, body: await response.raw.clone().text() };
+    let body: string;
+    try {
+      body = await response.raw.clone().text();
+    } catch (readFailure) {
+      // The body broke off mid-read (or was aborted, or a custom fetchApi's
+      // stream failed): keep the accepted status and headers, Location among
+      // them, on the generated error, with the read failure as its cause.
+      throw Object.assign(
+        new ResponseError(response.raw, 'The accepted submit response body could not be read'),
+        { cause: readFailure },
+      );
+    }
+    const captured = { status: response.raw.status, body };
     this.response = captured;
     if (parseJsonObject(captured.body) === undefined) {
       throw new GeminaError(

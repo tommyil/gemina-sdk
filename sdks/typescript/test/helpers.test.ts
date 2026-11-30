@@ -1496,6 +1496,35 @@ describe('GeminaClient.submitDocument', () => {
     }
   });
 
+  it('new: an accepted 202 whose body breaks mid-read raises the native ResponseError with its Location', async () => {
+    // Regression: the response capture awaited the 2xx body before recording
+    // anything, so a body cut off mid-read escaped as a bare TypeError and
+    // the 202's status and Location (the accepted document) were lost.
+    const failure = new TypeError('terminated');
+    const location = 'https://api.example.test/api/v1/documents/results/correlation/' + ACCEPTED_CORRELATION_ID;
+    const fetchApi = async (): Promise<Response> =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"status":"in_pro'));
+            controller.error(failure);
+          },
+        }),
+        { status: 202, headers: { 'Content-Type': 'application/json', Location: location } },
+      );
+    const client = new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+
+    for (const source of [BLOB_SOURCE, { url: 'https://files.example.test/invoice.pdf' }]) {
+      const error = nativeError(await client.submitDocument(source, EXTRACTION_TYPES).catch((e: unknown) => e));
+      expect(error.response.status).toBe(202);
+      expect(error.response.headers.get('Location')).toBe(location);
+      expect((error as ResponseError & { cause?: unknown }).cause).toBe(failure);
+      // submitDocument rethrew this ResponseError itself: its body read
+      // failed the same way, and that failure stays observable.
+      await expect(error.response.text()).rejects.toBe(failure);
+    }
+  });
+
   it('new: an HTTP error whose body a custom fetchApi already read keeps the native ResponseError', async () => {
     // Regression: the capture was a middleware, and the generated client
     // clones the response for every middleware before anyone checks its
