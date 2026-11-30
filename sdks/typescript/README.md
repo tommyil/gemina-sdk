@@ -422,7 +422,7 @@ const correlationId = accepted.meta.correlationId!; // save it
 const result = await client.documents.getDocumentProcessingResultByCorrelationId({ correlationId });
 ```
 
-The API's failure envelope throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. That differs from `processDocument`, which maps any failed HTTP response body: a 500 `{"status":"failed","errors":["upstream unavailable"]}` (no list of error objects) is a `ResponseError` here and a `GeminaProcessingError` there. The SDK's own errors from a submit also carry `httpStatus` and `responseBody`, the response exactly as received.
+The API's failure envelope throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. That differs from `processDocument`, which maps any failed HTTP response body: a 500 `{"status":"failed","errors":["upstream unavailable"]}` (no list of error objects) is a `ResponseError` here and a `GeminaProcessingError` there. The SDK's own errors from a submit also carry `httpStatus` and `responseBody`, the response exactly as received. An accepted (2xx) response whose body breaks off mid-read also throws `ResponseError`, so its status and `Location` header stay readable; the read failure is its `cause`.
 
 **Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume polling yourself:
 
