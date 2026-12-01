@@ -2594,3 +2594,27 @@ async def test_r4_process_document_unknown_status_without_correlation_id_is_malf
     assert isinstance(outcome, GeminaError)
     assert str(outcome).startswith("Malformed server response")
     assert fake.polled == []
+
+
+_UNREADABLE_2XX_SUBMITS = [
+    "<html>gateway</html>",
+    '{"status":"in_process","errors":[],"meta":{"correlationId":"%s"},'
+    '"data":{"extractions":1}}' % CORRELATION_ID,
+]
+
+
+@pytest.mark.parametrize("body", _UNREADABLE_2XX_SUBMITS)
+@pytest.mark.parametrize("source", [PNG_BYTES, UrlSource("https://example.com/a.pdf")])
+async def test_process_document_2xx_submit_body_it_cannot_read_is_malformed(client, source, body):
+    """``process_document`` reads its accepted submit as ``submit_document``
+    does: a 2xx body that isn't a JSON object, or that the result model
+    can't read, is the malformed-response error with the response, as in the
+    other four SDKs (a ``JSONDecodeError`` or ``TypeError`` leaked)."""
+    fake = FakeGeminaApi(submit=Reply(202, body), polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    with pytest.raises(GeminaError) as excinfo:
+        await client.process_document(source, TYPES, _sleep=Recorder().sleep, _random=lambda: 0.5)
+
+    assert_malformed(excinfo.value, 202, body)
+    assert [request.method for request in fake.requests] == ["POST"]

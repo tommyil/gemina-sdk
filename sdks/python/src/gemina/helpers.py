@@ -197,9 +197,10 @@ class _SubmitResponseView:
 
     - The response is kept, as ``response``, for the helper's error rule. The
       view belongs to one call, so overlapping submits never share it.
-    - Any 2xx body is read as the result. The generated submit maps list only
-      202 and 422, so a 200 or 201 result would come back as ``None``; the
-      deserializer's ``2XX`` fallback reads it.
+    - Any 2xx body is read as the result, in one validation pass
+      (``_read_result``). The generated submit maps list only 202 and 422,
+      so its deserializer would return ``None`` for a 200 or 201, and its
+      ``from_dict`` can raise ``TypeError`` for a body of the wrong shape.
     - A body that says ``failed`` is left unread for the helper: the result
       model requires a ``meta`` object, which the API's failed envelope may
       send as null.
@@ -237,22 +238,20 @@ class _SubmitResponseView:
         envelope = _json_object(body)
         if envelope is None:
             raise _malformed("the submit response body is not a JSON object", self.response)
-        if envelope.get("status") == ResponseStatus.FAILED.value:
-            return ApiResponse(
-                status_code=response_data.status,
-                data=None,
-                headers=response_data.headers,
-                raw_data=response_data.data,
-            )
-        try:
-            return self._api_client.response_deserialize(
-                response_data,
-                {**response_types_map, "2XX": "DocumentProcessingResultOutDTO"},
-            )
-        except pydantic.ValidationError as exc:
-            raise _malformed(
-                "the result model can't read the submit response", self.response
-            ) from exc
+        result: Optional[DocumentProcessingResultOutDTO] = None
+        if envelope.get("status") != ResponseStatus.FAILED.value:
+            try:
+                result = _read_result(envelope)
+            except pydantic.ValidationError as exc:
+                raise _malformed(
+                    "the result model can't read the submit response", self.response
+                ) from exc
+        return ApiResponse(
+            status_code=response_data.status,
+            data=result,
+            headers=response_data.headers,
+            raw_data=response_data.data,
+        )
 
 
 def _form_text(value: Any) -> Any:
@@ -593,8 +592,10 @@ class GeminaClient:
                 the generated ``ApiException`` as ``__cause__``.
             GeminaTimeoutError: ``timeout_seconds`` exceeded
                 (``.correlation_id`` + ``.last_result``).
-            GeminaError: Malformed server response (non-terminal submit
-                response without a correlation ID).
+            GeminaError: Malformed server response, read as
+                ``submit_document`` reads it: a submit body it can't read (with
+                ``http_status`` and ``response_body``), or a non-terminal
+                submit response without a correlation ID.
 
         Transient poll failures (connection errors, 5xx responses that do
         not carry a terminal ``failed`` result) are retried on the same
@@ -602,36 +603,27 @@ class GeminaClient:
         the last error is rethrown unchanged. Submit errors are never
         retried.
         """
-        try:
-            result = await self._post_document(
-                source,
-                extraction_types,
-                external_id,
-                dict(
-                    template_id=template_id,
-                    model_type=model_type,
-                    thinking=thinking,
-                    evaluation=evaluation,
-                    correction=correction,
-                    include_coordinates=include_coordinates,
-                    end_user_id=end_user_id,
-                ),
-            )
-        except ApiException as exc:
-            # The same rule as submit_document's: the API's failed envelope,
-            # with any status and meta or not, is the processing error.
-            _raise_if_failed_envelope(exc.status, exc.body, native=exc)
-            raise
-
+        # The submit is submit_document's, rules and all: a failed
+        # envelope (any status) is the processing error, a body it can't
+        # read is malformed, and a non-final result has a correlation id.
+        result = await self.submit_document(
+            source,
+            extraction_types,
+            external_id=external_id,
+            template_id=template_id,
+            model_type=model_type,
+            thinking=thinking,
+            evaluation=evaluation,
+            correction=correction,
+            include_coordinates=include_coordinates,
+            end_user_id=end_user_id,
+        )
         if result.status in _TERMINAL_STATUSES:
-            return _finish(result)
-
+            return result
         correlation_id = result.meta.correlation_id if result.meta else None
         if correlation_id is None:
-            raise GeminaError(
-                "Malformed server response: non-terminal submit response "
-                "without a correlationId"
-            )
+            # submit_document guarantees one; a subclass's override may not.
+            raise _malformed("a non-final submit response has no meta.correlationId", None)
 
         return await self._poll_until_terminal(
             correlation_id,
