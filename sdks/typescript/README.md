@@ -399,34 +399,6 @@ The step that works through the inbox reads a stored event and records `data.sta
 - **The result may be left out.** When `resultIncluded` is false, the body has no `result` and no `error`. There are two reasons. A result over 1 MB can still be fetched from `resultPath`. A result whose content was already deleted cannot be fetched any more: the event's `status` is all there is. **Which credential fetches it.** `resultPath` answers only the API key that made the upload the correlation id belongs to, also when that key was used through an assistant. Extractions added to that document later keep the upload's correlation id, so the same key fetches them, wherever the addition was made, the console included. The event does not say which key that was, so if you use more than one, save which key it was next to each correlation id when you make the request: its id, or where you keep its secret, never its name, which can repeat and can change. Fetch with that key: a 404 under another key says nothing about the result. Two kinds of upload were not made with one of your API keys, so no API key can fetch them from `resultPath`. An upload made by an assistant that is signed in to your account with no API key: its result is read in that assistant (its `get_extraction_result` tool, with the event's `correlationId`), not by this code. An upload made in the console: read its result in the console. (The REST guide describes fetching with your account login.) For these two, this code records the event's `status` and stops: an error from `resultPath` says nothing about the result, so do not record it as unavailable. **The outcome is the event's `status`. Never take it from the fetch.** The fetch only adds the detail, and what it returns is the document as it is now: if more was extracted from the document after this event, the answer holds that too, and another event may come for it. Read the answer in this order. First, a 202: the document is being processed again, so keep the event and fetch again after the `Retry-After` time. Check the status code before the body, because a 202 has a result-shaped body. Second, a body that is a result document (its `meta` has a `documentId`): with a 200 it is the result, and with a 4xx or 5xx it is the detail of a `partial` or `failed` request, which is served with an error code. Look at each extraction in it before you record what you got: one whose `meta.purgedAt` is set has no values any more, because its content was deleted, and that is true with a 200 as well. Record such an extraction as not available. The same goes for a result that arrived inside the event: one extraction of a document can be deleted while the others stay, and the event then has `resultIncluded: true` with that extraction's `meta.purgedAt` set and no values. Because the answer is the document as it is now, it can hold extractions that a later event may bring again (a later event is not certain): do the work for each `extractionId` once. Third, a connection failure, or a 5xx with no result document in it: try again later, a limited number of times. Anything else (a 401, 403 or 404, or any other error body) is about the fetch, not about your request: this credential cannot fetch it, or the content is gone. Such a body also says `failed`; do not store it as the request's error. Keep the event's `status`, record that the detail is not available, and stop.
 - **Managing endpoints from code** uses the `webhooks` group with your account-login token (the one the console signs in with), passed to `GeminaClient.withSessionToken`. An API key does not work, and neither does a retrieval session token from `sessions`.
 
-## Waiting on a saved request and on search readiness
-
-**Wait on a saved request.** `waitForProcessingResult` waits on a correlation ID you saved (from `submitDocument`, or a `GeminaTimeoutError`) and returns the final result, exactly as `processDocument` would: it polls with the same backoff, throws `GeminaProcessingError` on `failed` and `GeminaTimeoutError` on its deadline. It takes the polling knobs (`timeoutSeconds`, `initialIntervalSeconds`, `maxIntervalSeconds`):
-
-```ts
-const result = await client.waitForProcessingResult(correlationId, { timeoutSeconds: 120 });
-console.log(result.status);
-```
-
-**Wait until a document is searchable.** Search and chat see a document once it is indexed. `waitForIndexingReady` polls a structured query for one exact scope, the document's `externalId` and the `endUserId` it was submitted with, and returns the query's `meta` once `indexingState` is `ready`:
-
-```ts
-import { GeminaIndexingError } from "@gemina/sdk";
-
-try {
-  await client.waitForIndexingReady("invoice-2026-001", { endUserId: "customer-42" });
-  // now search or chat over it
-} catch (err) {
-  if (err instanceof GeminaIndexingError) {
-    console.error(err.reason, err.message); // "unavailable", "no_state", "unknown_state" or "timeout"
-  } else {
-    throw err;
-  }
-}
-```
-
-Readiness is reported only for a document submitted with an `endUserId`; leave `endUserId` out only on a client built with a session token pinned to an end user. `unavailable` (the extraction failed, nothing indexable, or indexing skipped) and `no_state` (no end user in the query) throw at once. A scope that matches no document stays `preparing` until the timeout. Each poll is one retrieval query, which counts against your fair-use rate limit.
-
 ## Going deeper
 
 **Full API surface.** The convenience layer sits on top of a complete generated client. Every API group is available on the client as a lazy accessor: `documents`, `retrieval`, `chat`, `templates`, `files`, `fileTag`, `sessions`, `subscriptions`, `billing`. For example, list your stored documents:
@@ -452,7 +424,32 @@ const result = await client.documents.getDocumentProcessingResultByCorrelationId
 
 The API's failure envelope (`status: "failed"` with a list of error objects, any HTTP status, with or without `meta`) throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. `processDocument` reads a failed submit the same way; only its polling keeps its own reading. The SDK's own errors from a submit, in both, also carry `httpStatus` and `responseBody`, the response exactly as received. An accepted (2xx) response whose body breaks off mid-read also throws `ResponseError`, so its status and `Location` header stay readable; the read failure is its `cause`.
 
-**Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume polling yourself:
+**Waiting on a saved request and on search readiness.** `waitForProcessingResult` waits on a correlation ID you saved (from `submitDocument`, or a `GeminaTimeoutError`) and returns the final result. It polls as `processDocument` does, with the same knobs and errors, on a deadline that starts at the call, and submits nothing:
+
+```ts
+const result = await client.waitForProcessingResult(correlationId, { timeoutSeconds: 120 });
+```
+
+`waitForIndexingReady` waits until search and chat find the documents uploaded with one `externalId` for one end user, and returns the query's `meta`. Upload them with `endUserId`: readiness is reported only for documents uploaded with one. Leave `endUserId` out of the wait only on a client whose session token is pinned to that end user. Each attempt is one retrieval query, which counts against the retrieval rate limit, and a pair that matches no document keeps waiting until the timeout.
+
+```ts
+import { GeminaIndexingError } from "@gemina/sdk";
+
+try {
+  await client.waitForIndexingReady("invoice-2026-001", { endUserId: "customer-42" });
+  // now search or chat over it
+} catch (err) {
+  if (err instanceof GeminaIndexingError) {
+    console.error(err.reason, err.message); // "unavailable", "no_state", "unknown_state" or "timeout"
+  } else {
+    throw err;
+  }
+}
+```
+
+`reason` is `unavailable` when readiness failed for that scope (a failed extraction, nothing to index, or indexing skipped: it will not become ready, though a search over results already indexed may still work), `no_state` when the query had no end user, `unknown_state` for a state this SDK doesn't know, and `timeout` at the deadline.
+
+**Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume with `waitForProcessingResult`:
 
 ```ts
 import { GeminaTimeoutError } from "@gemina/sdk";
@@ -461,10 +458,8 @@ try {
   await client.processDocument(file, ["invoice_headers"], { timeoutSeconds: 60 });
 } catch (err) {
   if (err instanceof GeminaTimeoutError) {
-    // Still processing — poll later with the correlation ID:
-    const result = await client.documents.getDocumentProcessingResultByCorrelationId({
-      correlationId: err.correlationId,
-    });
+    // Still processing: wait again on the correlation ID.
+    const result = await client.waitForProcessingResult(err.correlationId);
   }
 }
 ```

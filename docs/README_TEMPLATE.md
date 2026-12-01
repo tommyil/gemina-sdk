@@ -110,9 +110,23 @@ never the API key. Mention `@gemina/elements` for a drop-in chat UI (npm).
 
 - Full generated API surface via the group accessors (`client.documents`,
   `client.templates`, …) — one sample (e.g. list documents).
+- Submit without waiting: `submitDocument`, save `meta.correlationId`, read
+  the result later; one sample.
+- **Waiting on a saved request and on search readiness**, one item in the
+  README's own Going-deeper style (a bold lead, or a `###` where every item
+  is one), right after "Submit without waiting", in this order:
+  `waitForProcessingResult` (one sentence: polls as `processDocument` does,
+  deadline from the call, submits nothing; one-line sample);
+  `waitForIndexingReady` (one paragraph: what it waits for, upload with
+  `endUserId` and leave it out of the wait only under a session token pinned
+  to that end user, one rate-limited retrieval query per attempt, a pair
+  matching nothing waits until the timeout; a try/catch sample on the
+  indexing error); one sentence on each `reason` (`unavailable` is readiness
+  failing for that scope, while a search over results already indexed may
+  still work).
 - Polling knobs: `timeoutSeconds`, `initialIntervalSeconds`,
   `maxIntervalSeconds`; `GeminaTimeoutError` carries `correlationId` so you
-  can resume.
+  can resume with `waitForProcessingResult`.
 - Error handling: `GeminaProcessingError` (terminal `failed` with `errors`),
   transport errors pass through; show one try/catch sample.
 - Custom base URL (self-hosted / staging).

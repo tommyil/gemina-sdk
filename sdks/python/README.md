@@ -539,13 +539,46 @@ null`) is a `GeminaProcessingError` from both. The SDK's own errors from a
 submit also carry `http_status` and `response_body`, the response exactly as
 received.
 
+**Waiting on a saved request and on search readiness.**
+`wait_for_processing_result` waits on a correlation id you saved (from
+`submit_document`, or a `GeminaTimeoutError`) and returns the final result. It
+polls as `process_document` does, with the same knobs and errors, on a
+deadline that starts at the call, and submits nothing:
+
+```python
+result = await client.wait_for_processing_result(correlation_id, timeout_seconds=120)
+```
+
+`wait_for_indexing_ready` waits until search and chat find the documents
+uploaded with one `external_id` for one end user, and returns the query's
+meta. Upload them with `end_user_id`: readiness is reported only for documents
+uploaded with one. Leave `end_user_id` out of the wait only on a client whose
+session token is pinned to that end user. Each attempt is one retrieval query,
+which counts against the retrieval rate limit, and a pair that matches no
+document keeps waiting until the timeout.
+
+```python
+from gemina import GeminaIndexingError
+
+try:
+    await client.wait_for_indexing_ready("inv-42", "customer-7", timeout_seconds=120)
+except GeminaIndexingError as exc:
+    print(exc.reason)  # unavailable | no_state | unknown_state | timeout
+```
+
+`reason` is `unavailable` when readiness failed for that scope (a failed
+extraction, nothing to index, or indexing skipped: it will not become ready,
+though a search over results already indexed may still work), `no_state` when
+the query had no end user, `unknown_state` for a state this SDK doesn't know,
+and `timeout` at the deadline.
+
 **Polling knobs.** `process_document` accepts `timeout_seconds` (default 300),
 `initial_interval_seconds` (default 2.0) and `max_interval_seconds` (default
 15.0). The wait grows 1.5x per poll, capped at the max, with +/-20% jitter.
 Transient poll failures (connection blips, 5xx) are retried automatically on
 the same schedule; after 3 consecutive failures the error is raised. On
 timeout, `GeminaTimeoutError` carries `.correlation_id` and `.last_result`
-so you can resume polling yourself:
+so you can resume with `wait_for_processing_result`:
 
 ```python
 from gemina import GeminaError, GeminaProcessingError, GeminaTimeoutError
@@ -561,41 +594,9 @@ async def robust():
         except GeminaProcessingError as exc:
             print("processing failed:", exc.result.errors)
         except GeminaTimeoutError as exc:
-            print("still running, poll later:", exc.correlation_id)
-            result = await client.documents.\
-                get_document_processing_result_by_correlation_id(exc.correlation_id)
+            print("still running, waiting again:", exc.correlation_id)
+            result = await client.wait_for_processing_result(exc.correlation_id)
 ```
-
-**Waiting on a saved request.** `wait_for_processing_result` polls a
-correlation id you saved (from `submit_document`, or a `GeminaTimeoutError`)
-until it finishes, on the same schedule and knobs as `process_document`, and
-submits nothing:
-
-```python
-result = await client.wait_for_processing_result(correlation_id, timeout_seconds=120)
-```
-
-**Waiting until a document is searchable.** Processing finishing is not the
-same as search finding the document. `wait_for_indexing_ready` waits until
-every document uploaded with one `external_id` for one `end_user_id` is
-searchable, then a query or chat question sees it. It only works for
-documents uploaded with an `end_user_id` (leave the argument out only when
-the client's session token is pinned to that end user), and a pair that
-matches no document keeps waiting until the timeout. Each attempt is one
-retrieval query, which counts against the retrieval rate limit.
-
-```python
-from gemina import GeminaIndexingError
-
-try:
-    await client.wait_for_indexing_ready("inv-42", "customer-7", timeout_seconds=120)
-except GeminaIndexingError as exc:
-    print(exc.reason)  # unavailable | no_state | unknown_state | timeout
-```
-
-`reason` is `unavailable` when the API says the documents will never be
-searchable (a failed extraction, or nothing indexable), and `no_state` when
-the query carried no end user.
 
 **Error handling.** Terminal `failed` results raise `GeminaProcessingError`
 (`.result.errors` has the details). Transport and HTTP errors from the

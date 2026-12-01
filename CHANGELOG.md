@@ -11,11 +11,12 @@ Pre-1.0: minor versions carry features and may change behaviour.
 
 ## v0.19.0 — unreleased
 
-Wait on a request you saved, wait until a document is searchable, and
-errors that no longer hide: C#'s generated calls never return `null` for a
-result, PHP's enum getters are documented as the strings they return, and
-`processDocument` reads a refused submit the way `submitDocument` does.
-Spec snapshot unchanged (`gemina-1.12.0.json`).
+Wait on a request you saved, wait until a document is searchable, waits
+that keep their deadline, and errors that no longer hide: C#'s generated
+calls never return `null` for a result, PHP's enum getters are documented as
+the strings they return, `processDocument` reads a refused submit the way
+`submitDocument` does, and a body the models can't read is the
+malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 
 ### Breaking (C#)
 
@@ -27,17 +28,30 @@ Spec snapshot unchanged (`gemina-1.12.0.json`).
     returning `null`, and so does its `…WithHttpInfo` twin, which returned a
     status-0 `ApiResponse`. A cancelled token throws
     `OperationCanceledException`, and so does an HttpClient timeout.
-  - **A 2xx body the model can't read** (an HTML page, an empty body): the
+  - **A 2xx body the model can't read** (an HTML page, an empty body, a
+    union result such as `ChangePlan`'s that none of its schemas reads): the
     call throws `ApiException` with the real status, the body as received
     and the headers. `…WithHttpInfo` still returns that response, with a
-    null `Data`, for code that reads the raw body.
+    null `Data` and the decode error in `ErrorText`, for code that reads the
+    raw body. (A union-typed call threw `InvalidDataException`, from
+    `…WithHttpInfo` too, and lost the response.)
+  - **A 3xx** (a redirect without `Location`, which is not followed) throws
+    `ApiException` with its status, body and headers, as an error status
+    does; it returned the body read as a result.
   - **Migrating:** remove `null` checks on generated results and catch the
     exceptions instead; code that read `StatusCode == 0` from
     `…WithHttpInfo` catches the transport exception.
-- **`ProcessDocumentAsync`'s refused submit** is a `GeminaProcessingException`
-  for the API's failure envelope (below), where a `meta: null` envelope (a
-  409, or a 401/402/403/429) was an `ApiException`. The `ApiException`, with
-  the response's headers (`Retry-After`), is its `InnerException`.
+
+### Breaking (Python, C#, Java)
+
+- **`processDocument`'s refused submit is the processing error.** The API's
+  failure envelope with `meta: null` (its 409 for a guided upload with the
+  wrong types, or a 401, 402, 403 or 429 envelope on the submit) raised the
+  generated HTTP error (`ApiException`). It now raises the processing error
+  (`GeminaProcessingError`, `GeminaProcessingException` in C# and Java),
+  as `submitDocument` does; read its `httpStatus` to tell them apart. The
+  HTTP error is chained: Python `__cause__`, C# `InnerException` (with the
+  response's headers, `Retry-After`), Java `getCause()`.
 
 ### Every language
 
@@ -45,48 +59,145 @@ Spec snapshot unchanged (`gemina-1.12.0.json`).
   `WaitForProcessingResultAsync` in C#) waits on a correlation id you saved,
   from `submitDocument` or a timeout error, and returns the final result. It
   polls exactly as `processDocument` does after its submit, with a new
-  deadline and the same options, and submits nothing.
+  deadline and the same options, and submits nothing. The id is checked
+  first: Python raises `ValueError` for one that isn't a UUID (the timeout
+  error then always carries a `UUID`), TypeScript and PHP reject an empty
+  one; C# and Java take a typed id.
 - **`waitForIndexingReady`** (`wait_for_indexing_ready` in Python,
   `WaitForIndexingReadyAsync` in C#) waits until the documents uploaded with
-  one `externalId` for one `endUserId` are searchable, and returns the
-  query's `QueryMetaDTO`. It only works for documents uploaded with an
-  `endUserId` (or by a session token pinned to one), and an id pair that
-  matches nothing waits until the timeout. Each attempt is one retrieval
-  query and counts against its rate limit. It raises the new
-  `GeminaIndexingError` (`GeminaIndexingException` in C#, Java and PHP),
-  whose `reason` is `unavailable` (the API says the documents won't become
-  searchable), `no_state` (no end user given or pinned), `unknown_state` or
-  `timeout`, and which carries the scope and the last meta.
-- Both run on the poll schedule `processDocument` uses: one loop now serves
-  every helper that waits.
+  one `externalId` for one end user are searchable, and returns the query's
+  `QueryMetaDTO`. Upload them with `endUserId`: the document submits store
+  the end user from the upload request. Leave `endUserId` out of the wait
+  only on a client whose session token is pinned to that end user (Java has
+  a one-argument overload for it). An id pair that matches nothing waits
+  until the timeout. Each attempt is one retrieval query and counts against
+  its rate limit. It raises the new `GeminaIndexingError`
+  (`GeminaIndexingException` in C#, Java and PHP), whose `reason` is
+  `unavailable` (readiness failed for that scope and it won't become ready;
+  a search over results already indexed may still work), `no_state` (no end
+  user given or pinned), `unknown_state` or `timeout`, and which carries the
+  scope and the last meta. A query response without `meta` is the
+  malformed-response error.
+- **One wait schedule, and it keeps its deadline.** Every helper that waits
+  (`processDocument`, `addExtractionsAndWait` and the two above) runs one
+  loop. Its deadline now counts real time, time spent in requests included:
+  each wait is cut to the time left, no request starts after the deadline,
+  and a request that fails once the deadline has passed ends the wait as the
+  timeout error, not as the request's error. Each request is bounded by the
+  time left: Python `_request_timeout`, TypeScript an `AbortSignal`, C# a
+  cancellation token linked to yours, Java OkHttp's call timeout, PHP
+  Guzzle's `timeout` on the requests the facade sends (an API group you
+  inject is called as it is, unbounded). Until now the five differed: Python,
+  Java and PHP could poll once after the deadline and return success,
+  PHP's deadline counted only its sleeps, TypeScript gave up before a wait
+  that would cross the deadline, and C# and Java let the first wait run past
+  `maxIntervalSeconds` (C# now caps it; Java's options already refuse an
+  initial interval above the cap).
+- **The poll reads a failed response one way.** While polling, a failed body
+  is the processing error only when it has a `meta` object, as Python, C#
+  and Java already read it: the API's envelope with `meta: null` (a 401 or
+  429 while polling) is retried as a transient failure in TypeScript and
+  PHP too, where it ended the wait as the processing error. A `failed` body
+  the result model can't read keeps the HTTP error (retried) in every
+  language.
+- **An unknown processing status keeps the wait going.** The terminal
+  statuses are `success`, `partial`, `empty` and `failed`; any other,
+  including one this SDK version doesn't know, is polled until the deadline.
+  C# and PHP returned it as final. On `processDocument`'s submit such a
+  status with a correlation id is polled, and without one is the
+  malformed-response error, as in Python, Java and TypeScript.
 - **`processDocument` reads a refused submit as `submitDocument` does.** The
   API's failure envelope, with any HTTP status and `meta` or not, raises the
   processing error, which now carries `httpStatus` and `responseBody` and
-  (Python, C#, Java, PHP) the generated HTTP error as its cause.
-  - **Python, C#, Java:** the API's 409 with `meta: null` (a guided upload
-    with the wrong types) raised the generated HTTP error, and so did a 401,
-    402, 403 or 429 envelope on the submit. They now raise the processing
-    error; read its `httpStatus` to tell them apart.
-  - **TypeScript, PHP:** a `failed` error body whose `errors` is not a list
-    of objects now keeps the native HTTP error.
-  - Polling is unchanged: an auth or rate-limit envelope while polling is
-    still retried as a transient failure.
-  - Rules: `docs/HELPER_CONTRACT.md` §2 and §2b; tests: §4 #10 to #12.
+  (Python, C#, Java, PHP) the generated HTTP error as its cause. Python, C#
+  and Java: see Breaking above. TypeScript and PHP: a `failed` error body
+  whose `errors` is not a list of objects now keeps the native HTTP error.
+- **A body the result model can't read is the malformed-response error**
+  (`GeminaError` / `GeminaException`, with the status, the body as received
+  and the model's error as its cause), on both submits: a failed envelope
+  whose `data` or `meta` the model refuses leaked the decoder's error
+  (Python and TypeScript `TypeError`, Java `ClassCastException`, PHP
+  DateTime's exception for an unreadable `servedAt`).
+- **Timeout errors name `waitForProcessingResult`** as the way to resume.
+- Rules: `docs/HELPER_CONTRACT.md` §2 and §2b; tests: §4 #10 to #12.
+
+### Python
+
+- Each poll passes `_request_timeout`; a replaced `client.documents` or
+  `client.retrieval` must accept it, as the generated methods (and mocks
+  autospecced from them) do.
 
 ### TypeScript
 
 - The polling options are one exported `PollingOptions`, which
   `ProcessDocumentOptions` and `AddExtractionsOptions` extend; their fields
   are unchanged.
+- `processDocument` reads its own 2xx submit response through
+  `submitDocument`'s capture: a body that isn't a JSON object, or that the
+  result model can't read, is the malformed-response `GeminaError` with the
+  status and body (a `SyntaxError` or `TypeError` leaked). An injected
+  `DocumentApi` is called as before.
+- The published type declarations compile in a Node project without the DOM
+  lib (`lib: ["es2022"]` with `@types/node`, `skipLibCheck: false`); 0.18.0
+  failed there with TS2304 on `RequestCredentials` and
+  `WindowOrWorkerGlobalScope`. `FetchAPI` and the `credentials` option keep
+  their shapes (the DOM's fetch signature, `RequestInit['credentials']`), so
+  browser projects see no change. CI type-checks the built `.d.ts` and
+  `.d.cts` as a Node consumer (on that Node's `@types/node`) and as a browser
+  consumer.
+
+### C#
+
+- `ProcessDocumentAsync`: a 3xx submit on either route is the `ApiException`
+  (a result-shaped 307 body was accepted as the result), and a 2xx URL
+  submit the model can't read stays the malformed-response
+  `GeminaException`, now with `HttpStatus` and `ResponseBody` (the
+  `ApiException` is its `InnerException`).
+- `WaitForIndexingReadyAsync` faults its task for an empty `externalId`
+  instead of throwing at the call.
 
 ### PHP
 
 - Getters of enum-typed fields (`DocumentProcessingResultOutDTO::getStatus()`,
   say) were documented as returning the enum's constants class, but return
-  its string. They are now documented `string|null`, their setters `string`
-  (arrays `string[]`), so PHPStan accepts `(string) $result->getStatus()`
-  and `=== ResponseStatus::FAILED`. Documentation only: the values and their
-  validation are unchanged.
+  its string. They are now documented `string` (`string|null` when the
+  field is optional or nullable; arrays `string[]|null`), their setters
+  `string` (arrays `string[]`), so PHPStan accepts `(string)
+  $result->getStatus()` and `=== ResponseStatus::FAILED`. Documentation
+  only: the values and their validation are unchanged.
+- Every generated call reports a date-time the model can't read as
+  `InvalidArgumentException` (chaining DateTime's own exception, which
+  differs between PHP 8.1 and 8.3), like every other value a model rejects.
+- The readiness query is sent by the facade with `http_errors` off and its
+  status checked first, so an injected Guzzle client with `http_errors`
+  disabled still gets the native `ApiException` for a 429 (retried) instead
+  of an unexpected-type `GeminaException`. The result poll and
+  `processDocument`'s two submits are sent the same way (an API group
+  injected through `options['apis']` is called as it is), so a 404 while
+  polling is retried and a 422 on the URL submit is the native
+  `ApiException` with the typed validation error. On the URL submit, a 2xx
+  body that isn't JSON is now the malformed-response `GeminaException`, as on
+  the file route (it was `ApiException`); an error status on the file submit
+  now carries the generated call's message and, for a 422, the typed
+  validation error (status, headers and body unchanged).
+
+### Not changed, known
+
+- What counts as a transient poll failure stays each SDK's own (contract §2,
+  "One wait schedule"): a 2xx poll body the result model can't read ends the
+  wait at once with the decoder's error in Python, Java and PHP, and is
+  retried in C# and TypeScript (the third rethrown). Tests pin it in each.
+- The timeout error that ends a failed request carries that failure in
+  Python (`__cause__`) and Java (`getCause()`); C#, TypeScript and PHP's
+  timeout errors have no slot for it.
+- C#: an HttpClient timeout surfaces as `OperationCanceledException` and is
+  not retried; the poll's own reader (`GetProcessingResultAsync`'s) still
+  reads a result-shaped 3xx body as a result; `unknown_state`'s message
+  names `UnknownDefaultOpenApi`, because the tolerant enum reader keeps no
+  raw value.
+- PHP: the readiness query also sends the model's defaults (`skip: 0`,
+  `sortMethod: "desc"`, `topK: 10`), the API's own defaults; the generated
+  model can't leave them out.
 
 ## v0.18.0 — 2026-11-30
 

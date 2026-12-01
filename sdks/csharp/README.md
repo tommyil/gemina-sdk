@@ -506,27 +506,40 @@ with the response's headers. The SDK's own exceptions from a submit also carry
 `HttpStatus` and `ResponseBody`, the response exactly as received.
 
 **Waiting on a saved request and on search readiness.**
-`WaitForProcessingResultAsync` waits on a correlation id you saved, with
-`ProcessDocumentAsync`'s polling knobs and errors, and submits nothing:
+`WaitForProcessingResultAsync` waits on a correlation id you saved (from
+`SubmitDocumentAsync`, or a `GeminaTimeoutException`) and returns the final
+result. It polls as `ProcessDocumentAsync` does, with the same knobs and
+exceptions, on a deadline that starts at the call, and submits nothing:
 
 ```csharp
 var result = await client.WaitForProcessingResultAsync(correlationId);
 ```
 
-`WaitForIndexingReadyAsync` waits until a document can be searched and asked
-about. Readiness is per exact scope, the external id and end-user id the
-document was submitted with (leave the end-user id out on a session token
-pinned to one), and each attempt is one rate-limited retrieval query. A
-document that will not become searchable throws `GeminaIndexingException`
-at once; its `Reason` is one of the `GeminaIndexingReason` constants
-(`unavailable`, `no_state`, `unknown_state`, or `timeout` after the deadline).
-A pair that matches no document reads as preparing until the deadline.
+`WaitForIndexingReadyAsync` waits until search and chat find the documents
+uploaded with one external id for one end user, and returns the query's
+`QueryMetaDTO`. Upload them with `EndUserId`: readiness is reported only for
+documents uploaded with one. Leave `endUserId` out of the wait only on a
+client whose session token is pinned to that end user. Each attempt is one
+retrieval query, which counts against the retrieval rate limit, and a pair
+that matches no document keeps waiting until the timeout.
 
 ```csharp
-var meta = await client.WaitForIndexingReadyAsync("invoice-2026-042", "customer-17");
-var found = await client.Retrieval.RetrievalQueryAsync(new RetrievalQueryInDTO(
-    filters: new RetrievalFiltersDTO(endUserId: "customer-17", externalId: "invoice-2026-042")));
+try
+{
+    var meta = await client.WaitForIndexingReadyAsync("invoice-2026-042", "customer-17");
+    // now search or chat over it
+}
+catch (GeminaIndexingException ex)
+{
+    Console.WriteLine($"{ex.Reason}: {ex.Message}"); // a GeminaIndexingReason constant
+}
 ```
+
+`Reason` is `unavailable` when readiness failed for that scope (a failed
+extraction, nothing to index, or indexing skipped: it will not become ready,
+though a search over results already indexed may still work), `no_state` when
+the query had no end user, `unknown_state` for a state this SDK doesn't know,
+and `timeout` at the deadline.
 
 **Polling knobs.** The submit-and-poll flow is tunable per call:
 
@@ -544,8 +557,8 @@ var result = await client.ProcessDocumentAsync(source, extractionTypes, options)
 **Error handling.** A terminal `failed` result throws
 `GeminaProcessingException` (its `Result.Errors` has the details); exceeding
 the deadline throws `GeminaTimeoutException`, which carries the
-`CorrelationId` so you can keep polling yourself; HTTP errors from the API
-surface as `ApiException`:
+`CorrelationId` so you can wait again with `WaitForProcessingResultAsync`;
+HTTP errors from the API surface as `ApiException`:
 
 ```csharp
 using Gemina.Sdk.Client;
@@ -560,8 +573,8 @@ catch (GeminaProcessingException ex)
 }
 catch (GeminaTimeoutException ex)
 {
-    // Resume polling on your own schedule:
-    var result = await client.GetProcessingResultAsync(ex.CorrelationId);
+    // Still processing: wait again on the correlation id.
+    var result = await client.WaitForProcessingResultAsync(ex.CorrelationId);
 }
 catch (ApiException ex)
 {
@@ -591,7 +604,11 @@ response throws its exception (an `HttpRequestException`, say, or
 `OperationCanceledException`), from the `…WithHttpInfo` calls too, and a 2xx
 body the model can't read throws `ApiException` with the status, the body
 and the headers; `…WithHttpInfo` still returns that response for you to
-read. `ProcessDocumentAsync` throws `GeminaProcessingException` for the API's
+read. The same goes for a union result (`ChangePlan`) that none of its
+schemas reads, which threw `InvalidDataException`, and a 3xx is never read
+as a result. A processing status this version doesn't know now keeps the
+wait going until the deadline, where it was returned as final.
+`ProcessDocumentAsync` throws `GeminaProcessingException` for the API's
 failure envelope on its submit, where a `meta: null` envelope (a 409, or a
 401/429) was an `ApiException`; read its `HttpStatus`.
 

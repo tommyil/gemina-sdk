@@ -542,34 +542,38 @@ also carry `getHttpStatus()` and `getResponseBody()`, the response exactly as
 received.
 
 **Waiting on a saved request and on search readiness.**
-`waitForProcessingResult` waits on a request you submitted earlier, by its
-saved correlation id: it polls exactly as `processDocument` does, from now,
-and returns the final result (or throws `GeminaProcessingException` /
-`GeminaTimeoutException`).
+`waitForProcessingResult` waits on a correlation id you saved (from
+`submitDocument`, or a `GeminaTimeoutException`) and returns the final
+result. It polls as `processDocument` does, with the same knobs and
+exceptions, on a deadline that starts at the call, and submits nothing:
 
 ```java
 DocumentProcessingResultOutDTO result = client.waitForProcessingResult(correlationId);
 ```
 
-`waitForIndexingReady` waits until one document can be searched and asked
-about: until every document with that exact `externalId` and `endUserId` has
-finished processing and indexing. Upload the document with an `endUserId`
-(pass `null` only on a client whose session token is pinned to an end user).
-Each check is one retrieval query, which counts against the retrieval rate
-limit, and an `externalId`/`endUserId` pair that matches no document keeps
-waiting until the timeout. A document that will never be searchable (its
-extraction failed, or it has nothing to index) throws
-`GeminaIndexingException` at once, its `getReason()` `unavailable`; the
-deadline throws it with `timeout`.
+`waitForIndexingReady` waits until search and chat find the documents
+uploaded with one `externalId` for one end user, and returns the query's
+`QueryMetaDTO`. Upload them with `endUserId`: readiness is reported only for
+documents uploaded with one. Leave `endUserId` out of the wait (the
+one-argument overload) only on a client whose session token is pinned to that
+end user. Each attempt is one retrieval query, which counts against the
+retrieval rate limit, and a pair that matches no document keeps waiting until
+the timeout.
 
 ```java
 try {
     QueryMetaDTO ready = client.waitForIndexingReady("invoice-2026-001", "customer-42");
-    // Search it, or ask about it, now.
+    // now search or chat over it
 } catch (GeminaIndexingException e) {
-    System.err.println(e.getReason() + ": " + e.getMessage());
+    System.err.println(e.getReason() + ": " + e.getMessage()); // a GeminaIndexingReason constant
 }
 ```
+
+`getReason()` is `unavailable` when readiness failed for that scope (a failed
+extraction, nothing to index, or indexing skipped: it will not become ready,
+though a search over results already indexed may still work), `no_state` when
+the query had no end user, `unknown_state` for a state this SDK doesn't know,
+and `timeout` at the deadline.
 
 **Polling knobs.** `processDocument` accepts options — including
 `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2.0, grows
@@ -591,8 +595,8 @@ DocumentProcessingResultOutDTO result = client.processDocument(source, types, op
 **Error handling.** A terminal `failed` throws `GeminaProcessingException`
 (the full result with its `errors` list is attached). Exceeding the deadline
 throws `GeminaTimeoutException`, which carries the `correlationId` so you can
-resume polling yourself. Transport/HTTP errors from the generated client pass
-through unwrapped as `ApiException`.
+wait again with `waitForProcessingResult`. Transport/HTTP errors from the
+generated client pass through unwrapped as `ApiException`.
 
 ```java
 try {
@@ -600,9 +604,8 @@ try {
 } catch (GeminaProcessingException e) {
     System.err.println("processing failed: " + e.getResult().getErrors());
 } catch (GeminaTimeoutException e) {
-    UUID correlationId = e.getCorrelationId(); // resume polling with this
-    DocumentProcessingResultOutDTO last = client.documents()
-            .getDocumentProcessingResultByCorrelationId(correlationId);
+    // Still processing: wait again on the correlation id.
+    DocumentProcessingResultOutDTO result = client.waitForProcessingResult(e.getCorrelationId());
 } catch (ApiException e) {
     System.err.println("HTTP " + e.getCode() + ": " + e.getResponseBody());
 }

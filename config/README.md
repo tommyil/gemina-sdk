@@ -124,7 +124,17 @@ fix these by editing generated code):
     `GeneratedResponses.RequireData`, which throws `ApiException` with the
     status, the raw body, the headers and RestSharp's `ErrorText`.
     `WithHttpInfo` is unchanged and still returns such a response as read,
-    which `SubmitDocumentAsync` relies on.
+    which `SubmitDocumentAsync` relies on. A 3xx is never a result either:
+    `RequireData` throws the `ApiException` the exception factory, which
+    acts only from 400 up, would have built (HttpClient follows a 3xx with a
+    `Location`, so only one without gets there).
+  - **Union results** (`ApiClient.mustache`; `ResponseChangePlan` and the
+    other `AbstractOpenAPISchema` types): the stock client rethrew the
+    union's `FromJson` `InvalidDataException` before it built the
+    `ApiResponse`, so `WithHttpInfo` lost the status, headers and body. The
+    override catches that one exception, leaves `Data` null and puts its
+    message in `ErrorText`, so a union-typed call behaves like every other
+    typed call.
 - **Java generated multipart: file parts and fileless requests.**
   `GeminaApiClient` (so the default client only; a plain injected `ApiClient`
   keeps the generated behaviour) fixes three more things for every generated
@@ -167,12 +177,26 @@ fix these by editing generated code):
   constants class (`@return \Gemina\Sdk\Model\ResponseStatus`), but the
   serializer passes the getter the matched string, or the unknown sentinel,
   so PHPStan refused ordinary caller code (`(string) $result->getStatus()`,
-  `=== ResponseStatus::FAILED`). The override documents `string|null` on the
-  getter, `string` on the setter (`string|null` when the property is optional
-  or nullable) and `string[]` for an array of them. `openAPITypes` keeps the
+  `=== ResponseStatus::FAILED`). The override documents the getter as
+  `string`, with `|null` only when the property is optional or nullable, and
+  the setter as `string` (`string|null` when optional or nullable). An array
+  of them is `string[]|null` on the getter, always: a required array is still
+  null on a fresh model (`AddExtractionsInDTO::getExtractionTypes()`), and
+  `string[]` on the setter. `openAPITypes` keeps the
   enum class, so values are still checked and an unknown one still reads as
   the sentinel. A caller-code probe (`sdks/php/tests/phpstan`) is analysed at
   level 9 in CI (`phpstan.neon.dist`).
+- **typescript-fetch DOM-only types** (`config/templates/typescript/runtime.mustache`,
+  the v7.23.0 original with only these type edits; re-copy and re-apply it
+  when the generator is bumped). The stock runtime types `credentials` as
+  `RequestCredentials` and `FetchAPI` as `WindowOrWorkerGlobalScope['fetch']`,
+  which only the DOM lib declares, so the published `.d.ts` failed (TS2304)
+  in a Node project without it. The override spells both with types Node's
+  globals also declare: `RequestInit['credentials']`, and the DOM's fetch as
+  a method signature (`typeof fetch` would be an overload set compared
+  strictly, which the runtime's own middleware fetch fails). CI type-checks
+  the built declarations as a Node and as a browser consumer
+  (`sdks/typescript/test/types-consumer`).
 - **PHP method names** (`operationIdNameMappings` in `config/php.json`): the
   PHP generator adds an `…Async` promise method for every operation, so
   `generate_template` and the API's `generate_template_async` both became
@@ -227,7 +251,10 @@ fix these by editing generated code):
   `_missing_`, `model_generic.mustache` maps inline enums instead of raising),
   `config/templates/php/ObjectSerializer.mustache` (maps a string instead of
   throwing, and checks an inline enum's raw value before the string coercion
-  would turn 42 into "42"), `config/templates/java/libraries/okhttp-gson`
+  would turn 42 into "42"; it also turns a date-time `DateTime` can't read
+  into an `InvalidArgumentException` chaining DateTime's own error, which is
+  `DateMalformedStringException` on PHP 8.3 and a bare `Exception` on 8.1, so
+  the helpers catch one type for every body the models reject), `config/templates/java/libraries/okhttp-gson`
   (both enum templates refuse a value that is not a JSON string, and map an
   unknown string even for a nullable enum, where the stock template returned
   null), and the C# helper's
