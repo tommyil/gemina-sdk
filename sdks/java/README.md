@@ -37,63 +37,59 @@ exponential backoff until processing finishes, and returns the final typed
 result — one call, no manual polling.
 
 ```java
+// Process a document with Gemina and print the result.
+import co.gemina.sdk.*;
+import co.gemina.sdk.generated.ApiException;
+import co.gemina.sdk.generated.model.*;
+import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import java.io.File;
-import java.util.Arrays;
-import java.util.Map;
-
-import co.gemina.sdk.GeminaClient;
-import co.gemina.sdk.GeminaDocumentSource;
-import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
-import co.gemina.sdk.generated.model.ExtractionProcessingResultOutDTO;
-import co.gemina.sdk.generated.model.ExtractionTypeModel;
-import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
+import java.util.*;
+import java.util.stream.Collectors;
 
 public class Quickstart {
-    public static void main(String[] args) throws Exception {
-        GeminaClient client = new GeminaClient(System.getenv("GEMINA_API_KEY"));
-
-        DocumentProcessingResultOutDTO result = client.processDocument(
-                GeminaDocumentSource.fromFile(new File("invoice.pdf")),
-                Arrays.asList(UploadExtractionTypeEnum.INVOICE_HEADERS,
-                        UploadExtractionTypeEnum.INVOICE_LINE_ITEMS));
-
-        printInvoice(result);
+    public static void main(String[] args) {
+        String apiKey = System.getenv("GEMINA_API_KEY");
+        if (apiKey == null || apiKey.isEmpty()) fail("Set GEMINA_API_KEY to your Gemina API key.");
+        GeminaClient client = new GeminaClient(apiKey);
+        try {
+            DocumentProcessingResultOutDTO result = client.processDocument(
+                    GeminaDocumentSource.fromFile(new File("invoice.pdf")),
+                    Arrays.asList(UploadExtractionTypeEnum.INVOICE_HEADERS,
+                            UploadExtractionTypeEnum.INVOICE_LINE_ITEMS));
+            System.out.println(result.toJson());
+        } catch (ApiException error) { // Gemina refused the request, or it couldn't be sent: print why
+            // Code 0: no response, such as a missing file or a refused connection; its cause says why.
+            String reason = error.getCode() == 0 ? String.valueOf(error.getCause()) : "HTTP " + error.getCode();
+            fail(descriptions(error.getResponseBody()).orElse(reason));
+        } catch (GeminaProcessingException error) { // Gemina couldn't read the document
+            fail(descriptions(error.getResult().toJson()).orElse(error.getMessage()));
+        } catch (GeminaTimeoutException error) { // no result within the SDK's wait
+            fail(error.getMessage());
+        }
     }
 
-    static void printInvoice(DocumentProcessingResultOutDTO result) {
-        System.out.println("status: " + result.getStatus());
-
-        Map<String, Object> header = values(result, ExtractionTypeModel.INVOICE_HEADERS);
-        if (header == null) {
-            System.out.println("no invoice header in this result");
-            return;
-        }
-        System.out.println("vendor: " + field(header, "vendorName"));
-        System.out.println("total:  " + field(header, "totalAmount") + " " + field(header, "currency"));
-        System.out.println("date:   " + field(header, "invoiceDate"));
+    /** Prints why the run stopped and exits with 1. */
+    static void fail(String message) {
+        System.err.println(message);
+        System.exit(1);
     }
 
-    // Extractions don't come back in request order: pick one by its type.
-    // A partial result can carry an extraction whose values are null.
-    static Map<String, Object> values(DocumentProcessingResultOutDTO result, ExtractionTypeModel type) {
-        if (result.getData() == null || result.getData().getExtractions() == null) {
-            return null;
-        }
-        for (ExtractionProcessingResultOutDTO extraction : result.getData().getExtractions()) {
-            if (extraction.getMeta() != null && extraction.getMeta().getExtractionType() == type) {
-                return extraction.getValues();
-            }
-        }
-        return null;
+    /** The API's error body: what went wrong, each with a description. */
+    static class ErrorBody {
+        List<Map<String, Object>> errors;
     }
 
-    // Each field is a map: {"value": ..., "confidence": ..., "coordinates": ...}.
-    // A field, or its value, can be null.
-    @SuppressWarnings("unchecked")
-    static Object field(Map<String, Object> values, String name) {
-        Map<String, Object> f = (Map<String, Object>) values.get(name);
-        Object value = f == null ? null : f.get("value");
-        return value == null ? "-" : value;
+    /** The descriptions in a JSON body's errors, one per line; empty when it has none. */
+    static Optional<String> descriptions(String json) {
+        try {
+            ErrorBody body = new Gson().fromJson(json, ErrorBody.class);
+            String lines = body == null || body.errors == null ? "" : body.errors.stream()
+                    .map(item -> item.get("description")).filter(Objects::nonNull).map(String::valueOf).collect(Collectors.joining("\n"));
+            return lines.isEmpty() ? Optional.empty() : Optional.of(lines);
+        } catch (JsonParseException notJson) { // such as a proxy's error page
+            return Optional.empty();
+        }
     }
 }
 ```
@@ -139,6 +135,52 @@ only to other extensions.
   `value` can be `null`.
 - `getMeta()` — `getDocumentId()`, `getCorrelationId()`, filename, page count,
   storage region, and more.
+
+To print a few fields instead of the whole result, call
+`printInvoice(result)` in place of `System.out.println(result.toJson())` and add
+these methods to the `Quickstart` class (its imports already cover them):
+
+```java
+public class Quickstart {
+    // main, fail and descriptions as above
+
+    static void printInvoice(DocumentProcessingResultOutDTO result) {
+        System.out.println("status: " + result.getStatus());
+
+        Map<String, Object> header = values(result, ExtractionTypeModel.INVOICE_HEADERS);
+        if (header == null) {
+            System.out.println("no invoice header in this result");
+            return;
+        }
+        System.out.println("vendor: " + field(header, "vendorName"));
+        System.out.println("total:  " + field(header, "totalAmount") + " " + field(header, "currency"));
+        System.out.println("date:   " + field(header, "invoiceDate"));
+    }
+
+    // Extractions don't come back in request order: pick one by its type.
+    // A partial result can carry an extraction whose values are null.
+    static Map<String, Object> values(DocumentProcessingResultOutDTO result, ExtractionTypeModel type) {
+        if (result.getData() == null || result.getData().getExtractions() == null) {
+            return null;
+        }
+        for (ExtractionProcessingResultOutDTO extraction : result.getData().getExtractions()) {
+            if (extraction.getMeta() != null && extraction.getMeta().getExtractionType() == type) {
+                return extraction.getValues();
+            }
+        }
+        return null;
+    }
+
+    // Each field is a map: {"value": ..., "confidence": ..., "coordinates": ...}.
+    // A field, or its value, can be null.
+    @SuppressWarnings("unchecked")
+    static Object field(Map<String, Object> values, String name) {
+        Map<String, Object> f = (Map<String, Object>) values.get(name);
+        Object value = f == null ? null : f.get("value");
+        return value == null ? "-" : value;
+    }
+}
+```
 
 Available extraction types:
 
