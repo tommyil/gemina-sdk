@@ -27,33 +27,46 @@ Never ship the API key in browser or mobile code. For browser embedding, mint sh
 `processDocument` submits the document through the async endpoint, polls with exponential backoff until processing completes, and returns the final typed result — one call, no manual polling:
 
 ```ts
+// Process a document with Gemina and print the result.
 import { readFile } from "node:fs/promises";
-import { GeminaClient } from "@gemina/sdk";
+import { GeminaClient, GeminaProcessingError, GeminaTimeoutError, ResponseError } from "@gemina/sdk";
 
-const client = new GeminaClient(process.env.GEMINA_API_KEY!);
+async function main(): Promise<void> {
+  const apiKey = process.env.GEMINA_API_KEY;
+  if (!apiKey) return fail("Set GEMINA_API_KEY to your Gemina API key.");
+  const client = new GeminaClient(apiKey);
+  // Node: wrap a Buffer in a Blob. In the browser, pass a File from an
+  // <input type="file"> directly.
+  const file = new Blob([await readFile("invoice.pdf")], { type: "application/pdf" });
+  const result = await client.processDocument(file, ["invoice_headers", "invoice_line_items"]);
+  console.log(JSON.stringify(result, null, 2));
+}
 
-// Node: wrap a Buffer in a Blob. In the browser, pass a File from an
-// <input type="file"> directly.
-const buf = await readFile("./invoice.png");
-const result = await client.processDocument(
-  new Blob([buf], { type: "image/png" }),
-  ["invoice_headers", "invoice_line_items"],
-);
+// Prints why the run stopped; the run then exits with 1.
+function fail(message: string): void {
+  console.error(message);
+  process.exitCode = 1;
+}
 
-// One entry per requested type, in no fixed order: pick each by its type.
-const extractions = result.data?.extractions ?? [];
-const header = extractions.find((e) => e.meta.extractionType === "invoice_headers");
-const lineItems = extractions.find((e) => e.meta.extractionType === "invoice_line_items");
+// The descriptions in the API's errors, one per line.
+function descriptions(errors?: { description?: string }[]): string {
+  return (errors ?? []).map((item) => item.description).filter(Boolean).join("\n");
+}
 
-// `result.status` is the document's outcome. Any extraction's `values` can be
-// null when that type found nothing, and any single field can be null, so
-// guard each one.
-const fields = header?.values;
-console.log("supplier:", fields?.vendorName?.value ?? "not found");
-console.log("total:", fields?.totalAmount?.value ?? "not found", fields?.currency?.value ?? "");
-console.log("date:", fields?.invoiceDate?.value ?? "not found");
-// The line-item list is under `line_items` (snake_case, unlike the header fields).
-console.log("line items:", lineItems?.values?.line_items?.length ?? "unavailable");
+try {
+  await main();
+} catch (error) {
+  if (error instanceof ResponseError) { // Gemina refused the request: print why
+    const body = error.response.headers.get("content-type")?.includes("json") ? await error.response.json() : {};
+    fail(descriptions(body.errors) || `HTTP ${error.response.status}`);
+  } else if (error instanceof GeminaProcessingError) { // Gemina couldn't read the document
+    fail(descriptions(error.result.errors) || error.message);
+  } else if (error instanceof GeminaTimeoutError) { // no result within the SDK's wait
+    fail(error.message);
+  } else {
+    throw error;
+  }
+}
 ```
 
 The document is stored under the name of the `File` you pass. A bare `Blob` has none: on runtimes with a global `File` (browsers, Node 20 and later), the SDK names it `document.<ext>` when it recognises the format from its bytes; otherwise it is sent unnamed. Ordinary names arrive exactly as given: any letters and digits (Hebrew, Arabic, CJK, accents), spaces and `. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is sent as `FormData` encodes it, and may not arrive unchanged.
@@ -79,6 +92,30 @@ console.log("status:", result.status); // read result.data.extractions as above
 - `data.extractions` — one entry per requested extraction type, in no fixed order (find the one you want by `meta.extractionType`). Each entry has `meta.extractionType`, its own `status`, and `values` — the extracted payload. For `invoice_headers`, `values` fields (e.g. `vendorName`, `invoiceNumber`, `invoiceDate`, `totalAmount`, `currency`) are each `{ value, coordinates, confidence }` or `null` when not found.
 - `meta.documentId` — the stored document's ID (use it with `client.documents`).
 - `meta.correlationId` — the async processing correlation ID.
+
+To print a few fields instead of the whole result, call `printInvoice(result)` in place of the `console.log`:
+
+```ts
+import type { DocumentProcessingResultOutDTO } from "@gemina/sdk";
+
+function printInvoice(result: DocumentProcessingResultOutDTO): void {
+  // One entry per requested type, in no fixed order: pick each by its type.
+  const extractions = result.data?.extractions ?? [];
+  const header = extractions.find((e) => e.meta.extractionType === "invoice_headers");
+  const lineItems = extractions.find((e) => e.meta.extractionType === "invoice_line_items");
+
+  // `result.status` is the document's outcome. Any extraction's `values` can be
+  // null when that type found nothing, and any single field can be null, so
+  // guard each one.
+  const fields = header?.values;
+  console.log("status:", result.status);
+  console.log("supplier:", fields?.vendorName?.value ?? "not found");
+  console.log("total:", fields?.totalAmount?.value ?? "not found", fields?.currency?.value ?? "");
+  console.log("date:", fields?.invoiceDate?.value ?? "not found");
+  // The line-item list is under `line_items` (snake_case, unlike the header fields).
+  console.log("line items:", lineItems?.values?.line_items?.length ?? "unavailable");
+}
+```
 
 Extraction types (`UploadExtractionTypeEnum`) — note `filetag` is not one of
 them: FileTag has its own endpoints (`client.fileTag`), and the upload endpoints

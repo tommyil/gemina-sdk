@@ -20,9 +20,10 @@ client sends it as the `X-API-Key` header on every request — you never handle
 the header yourself:
 
 ```python
+import os
 from gemina import GeminaClient
 
-client = GeminaClient("YOUR_API_KEY")
+client = GeminaClient(os.environ["GEMINA_API_KEY"])
 ```
 
 Never ship the API key in browser or mobile code. For browser embedding, mint
@@ -38,50 +39,39 @@ with exponential backoff until processing finishes, and returns the final
 typed result — one call, no polling loop to write:
 
 ```python
+# Process a document with Gemina and print the result: python quickstart.py
 import asyncio
-from typing import Any
-from gemina import ExtractionTypeModel, GeminaClient, UploadExtractionTypeEnum
+import json
+import os
+import sys
 
-def field(values: dict[str, Any], name: str) -> Any:
-    """A field's value, or "n/a" when the field or its value is missing."""
-    entry = values.get(name)
-    value = entry.get("value") if entry else None
-    return "n/a" if value is None else value
+from gemina import GeminaClient, GeminaProcessingError, GeminaTimeoutError, UploadExtractionTypeEnum
+from gemina.generated import ApiException
 
-async def main() -> None:
-    async with GeminaClient("YOUR_API_KEY") as client:
+async def main(api_key: str) -> None:
+    async with GeminaClient(api_key) as client:
         result = await client.process_document(
-            "invoice.png",  # path, bytes, or a binary file object
-            [
-                UploadExtractionTypeEnum.INVOICE_HEADERS,
-                UploadExtractionTypeEnum.INVOICE_LINE_ITEMS,
-            ],
+            "invoice.pdf",  # path, bytes, or a binary file object
+            [UploadExtractionTypeEnum.INVOICE_HEADERS, UploadExtractionTypeEnum.INVOICE_LINE_ITEMS],
         )
-        print("Status:  ", result.status.value)
-        extractions = result.data.extractions if result.data else None
-        headers = next(
-            (
-                extraction
-                for extraction in extractions or []
-                if extraction.meta.extraction_type == ExtractionTypeModel.INVOICE_HEADERS
-            ),
-            None,
-        )
-        values = headers.values if headers else None
-        if not values:
-            print("No invoice headers in this result")
-            return
-        print("Supplier:", field(values, "vendorName"))
-        print("Total:   ", field(values, "totalAmount"), field(values, "currency"))
-        print("Date:    ", field(values, "invoiceDate"))
+        print(result.to_json())
 
-asyncio.run(main())
+api_key = os.environ.get("GEMINA_API_KEY")
+if not api_key:
+    sys.exit("Set GEMINA_API_KEY to your Gemina API key.")
+try:
+    asyncio.run(main(api_key))
+except GeminaProcessingError as error:  # Gemina couldn't read the document
+    sys.exit("\n".join(item["description"] for item in error.result.errors or [] if item.get("description")) or str(error))
+except GeminaTimeoutError as error:  # no result within the SDK's wait
+    sys.exit(str(error))
+except ApiException as error:  # Gemina refused the request: print why
+    try:
+        errors = json.loads(error.body or "").get("errors") or []
+    except ValueError:  # not JSON, such as a proxy's error page
+        errors = []
+    sys.exit("\n".join(item["description"] for item in errors if item.get("description")) or f"HTTP {error.status}")
 ```
-
-Extractions come back in no fixed order, so pick each one by
-`meta.extraction_type`, never by position. A `partial` result can hold a
-successful extraction next to one whose `values` is `None`, and any single
-field can be `None` too, which is why the example checks both.
 
 A path keeps its filename, and so does a binary stream whose `.name` is a
 non-empty string, such as `open("invoice.png", "rb")`; the SDK sends the last
@@ -100,6 +90,7 @@ To process a document that lives at a URL, wrap it in `UrlSource`:
 
 ```python
 import asyncio
+import os
 from gemina import GeminaClient, UploadExtractionTypeEnum, UrlSource
 
 SAMPLE_INVOICE = (
@@ -107,10 +98,10 @@ SAMPLE_INVOICE = (
 )
 
 async def from_url() -> None:
-    async with GeminaClient("YOUR_API_KEY") as client:
+    async with GeminaClient(os.environ["GEMINA_API_KEY"]) as client:
         result = await client.process_document(
             UrlSource(SAMPLE_INVOICE),
-            [UploadExtractionTypeEnum.INVOICE_HEADERS],
+            [UploadExtractionTypeEnum.INVOICE_HEADERS, UploadExtractionTypeEnum.INVOICE_LINE_ITEMS],
         )
         print(result.status.value)
 
@@ -129,6 +120,44 @@ asyncio.run(from_url())
   (`None` when that extraction produced nothing).
 - `result.meta.document_id` / `result.meta.correlation_id` — the stored
   document's ID and the async request's correlation ID.
+
+To print a few fields instead of the whole result, call
+`print_invoice(result)` in place of `print(result.to_json())`:
+
+```python
+from typing import Any
+from gemina import DocumentProcessingResultOutDTO, ExtractionTypeModel
+
+def field(values: dict[str, Any], name: str) -> Any:
+    """A field's value, or "n/a" when the field or its value is missing."""
+    entry = values.get(name)
+    value = entry.get("value") if entry else None
+    return "n/a" if value is None else value
+
+def print_invoice(result: DocumentProcessingResultOutDTO) -> None:
+    print("Status:  ", result.status.value)
+    extractions = result.data.extractions if result.data else None
+    headers = next(
+        (
+            extraction
+            for extraction in extractions or []
+            if extraction.meta.extraction_type == ExtractionTypeModel.INVOICE_HEADERS
+        ),
+        None,
+    )
+    values = headers.values if headers else None
+    if not values:
+        print("No invoice headers in this result")
+        return
+    print("Supplier:", field(values, "vendorName"))
+    print("Total:   ", field(values, "totalAmount"), field(values, "currency"))
+    print("Date:    ", field(values, "invoiceDate"))
+```
+
+Extractions come back in no fixed order, so pick each one by
+`meta.extraction_type`, never by position. A `partial` result can hold a
+successful extraction next to one whose `values` is `None`, and any single
+field can be `None` too, which is why the example checks both.
 
 `extraction.values` is a dict keyed by field name (camelCase). Each field is
 either `None` (not found) or an object with `value`, `coordinates` (present

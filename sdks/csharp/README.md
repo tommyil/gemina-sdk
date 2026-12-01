@@ -20,9 +20,10 @@ client sends it as the `X-API-Key` header on every request — you never touch
 the header yourself:
 
 ```csharp
+using System;
 using Gemina.Sdk;
 
-var client = new GeminaClient("YOUR_API_KEY");
+var client = new GeminaClient(Environment.GetEnvironmentVariable("GEMINA_API_KEY"));
 ```
 
 Never ship the API key in browser or mobile code. For browser embedding, mint
@@ -38,40 +39,66 @@ exponential backoff until processing finishes, and returns the final typed
 result — one call, no plumbing:
 
 ```csharp
+// Process a document with Gemina and print the result: dotnet run
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using Gemina.Sdk;
+using Gemina.Sdk.Client;
 using Gemina.Sdk.Model;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-var client = new GeminaClient("YOUR_API_KEY");
+var apiKey = Environment.GetEnvironmentVariable("GEMINA_API_KEY");
+if (string.IsNullOrEmpty(apiKey)) return Fail("Set GEMINA_API_KEY to your Gemina API key.");
+var client = new GeminaClient(apiKey);
+try
+{
+    var result = await client.ProcessDocumentAsync(
+        GeminaDocumentSource.FromFile("invoice.pdf"),
+        new List<UploadExtractionTypeEnum>
+        {
+            UploadExtractionTypeEnum.InvoiceHeaders,
+            UploadExtractionTypeEnum.InvoiceLineItems,
+        });
+    Console.WriteLine(result.ToJson());
+}
+catch (ApiException error) // Gemina refused the request, or it couldn't be sent: print why
+{
+    // Code 0: no response, such as a refused connection; its message says why.
+    return Fail(Descriptions(error.ErrorContent as string) ?? (error.ErrorCode == 0 ? error.Message : $"HTTP {error.ErrorCode}"));
+}
+catch (GeminaProcessingException error) // Gemina couldn't read the document
+{
+    return Fail(Descriptions(error.Result.ToJson()) ?? error.Message);
+}
+catch (GeminaTimeoutException error) // no result within the SDK's wait
+{
+    return Fail(error.Message);
+}
+return 0;
 
-var result = await client.ProcessDocumentAsync(
-    GeminaDocumentSource.FromFile("invoice.png"),
-    new List<UploadExtractionTypeEnum>
+// Prints why the run stopped; the run then exits with 1.
+static int Fail(string message)
+{
+    Console.Error.WriteLine(message);
+    return 1;
+}
+
+// The descriptions in a JSON body's errors, one per line; null when it has none.
+static string? Descriptions(string? json)
+{
+    try
     {
-        UploadExtractionTypeEnum.InvoiceHeaders,
-        UploadExtractionTypeEnum.InvoiceLineItems,
-    });
-
-Console.WriteLine($"Status:   {result.Status}");
-
-// One extraction per requested type, in no fixed order: pick it by type.
-// Its Values are null when that type failed (a Partial result), and a
-// field is null when the invoice doesn't show it.
-var headers = result.Data?.Extractions?
-    .FirstOrDefault(e => e.Meta.ExtractionType == ExtractionTypeModel.InvoiceHeaders)?
-    .Values;
-
-string Field(string name) =>
-    headers != null && headers.TryGetValue(name, out var field) && field is JObject f
-        ? f.Value<string>("value") ?? "n/a"
-        : "n/a";
-
-Console.WriteLine($"Supplier: {Field("vendorName")}");
-Console.WriteLine($"Total:    {Field("totalAmount")}");
-Console.WriteLine($"Date:     {Field("invoiceDate")}");
+        var lines = (JObject.Parse(json ?? "")["errors"] as JArray)?
+            .Select(item => (string?)item["description"]).OfType<string>().ToList();
+        return lines?.Count > 0 ? string.Join("\n", lines) : null;
+    }
+    catch (JsonReaderException) // not JSON, such as a proxy's error page
+    {
+        return null;
+    }
+}
 ```
 
 Documents that live at a URL are submitted the same way — Gemina fetches them
@@ -81,7 +108,11 @@ server-side:
 var result = await client.ProcessDocumentAsync(
     GeminaDocumentSource.FromUrl(
         "https://api.gemina.co/api/v1/users/tutorial-samples/invoice/2/sample-invoice-1.png"),
-    new List<UploadExtractionTypeEnum> { UploadExtractionTypeEnum.InvoiceHeaders });
+    new List<UploadExtractionTypeEnum>
+    {
+        UploadExtractionTypeEnum.InvoiceHeaders,
+        UploadExtractionTypeEnum.InvoiceLineItems,
+    });
 ```
 
 Streams work too: `client.ProcessDocumentAsync(stream, extractionTypes)` or
@@ -108,6 +139,33 @@ unchanged.
   `currency`, `taxes`).
 - `Meta.DocumentId` — the stored document's id; `Meta.CorrelationId` — the
   processing request's id (useful for resuming polls).
+
+To print a few fields instead of the whole result, call
+`PrintInvoice(result)` in place of `Console.WriteLine(result.ToJson())` and add
+this local function to the end of the program:
+
+```csharp
+static void PrintInvoice(DocumentProcessingResultOutDTO result)
+{
+    Console.WriteLine($"Status:   {result.Status}");
+
+    // One extraction per requested type, in no fixed order: pick it by type.
+    // Its Values are null when that type failed (a Partial result), and a
+    // field is null when the invoice doesn't show it.
+    var headers = result.Data?.Extractions?
+        .FirstOrDefault(e => e.Meta.ExtractionType == ExtractionTypeModel.InvoiceHeaders)?
+        .Values;
+
+    string Field(string name) =>
+        headers != null && headers.TryGetValue(name, out var field) && field is JObject f
+            ? f.Value<string>("value") ?? "n/a"
+            : "n/a";
+
+    Console.WriteLine($"Supplier: {Field("vendorName")}");
+    Console.WriteLine($"Total:    {Field("totalAmount")}");
+    Console.WriteLine($"Date:     {Field("invoiceDate")}");
+}
+```
 
 Available extraction types. `filetag` is deliberately absent: FileTag has its
 own endpoints (`client.FileTag`), and the upload endpoints reject it.
