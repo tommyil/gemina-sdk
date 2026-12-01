@@ -195,8 +195,9 @@ fix these by editing generated code):
   globals also declare: `RequestInit['credentials']`, and the DOM's fetch as
   a method signature (`typeof fetch` would be an overload set compared
   strictly, which the runtime's own middleware fetch fails). CI type-checks
-  the built declarations as a Node and as a browser consumer
-  (`sdks/typescript/test/types-consumer`).
+  the npm-packed package, imported as `@gemina/sdk`, as a Node consumer (ESM
+  and CommonJS, `NodeNext` and `Node16`) and as a browser consumer
+  (`sdks/typescript/test/types-consumer/check.mjs`).
 - **PHP method names** (`operationIdNameMappings` in `config/php.json`): the
   PHP generator adds an `…Async` promise method for every operation, so
   `generate_template` and the API's `generate_template_async` both became

@@ -103,7 +103,18 @@ processDocument(source, extractionTypes, options?) -> DocumentProcessingResultOu
    same overall deadline). After **3 consecutive** such failures,
    rethrow the last error unchanged. Any successful poll resets the
    counter. Submit errors are NOT retried (nothing was accepted yet) —
-   they pass through unwrapped.
+   they pass through unwrapped. **One poll error is final, not
+   transient:** the API's lookup 404, HTTP 404 with the failed envelope
+   whose `errors` hold `error_code` `CORRELATION_NOT_FOUND_ERROR` (a
+   correlation that is missing or not the caller's: a wrong id or API
+   key, which no retry fixes). It leaves the wait at once as the native
+   HTTP error, unchanged, before the deadline check. The envelope's
+   `meta` carries the id, so it is recognised before step 4a. Other 404s
+   keep their reading: a replayed processing failure the API maps to 404
+   is the processing error (4a), a 404 without the envelope is transient.
+   The shared loop takes this as a "final failure" predicate; only the
+   result poll passes one. C#'s one-shot `GetProcessingResultAsync` shares
+   the reader and throws the same `ApiException`.
 4. Terminal handling:
    - `success`, `partial`, `empty` → **return** the result (callers check
      `status`; `partial`/`empty` still carry usable data/meta).
@@ -184,17 +195,21 @@ part of a requested wait the injected sleep didn't spend (zero in
 production, where a sleep is never shorter than asked; exact with a fake
 sleep). So time spent in requests counts, and a timeout shorter than the
 first wait sends nothing. Each attempt is bounded by the time left: Python
-passes it as the generated call's `_request_timeout` (httpx applies it per
-phase, connect, read, write, pool, so a body trickling in can overrun it a
-little; the next check stops the loop); TypeScript aborts the request with
+passes it as the generated call's `_request_timeout` and bounds the whole
+await with `asyncio.wait_for` for the same time (httpx applies its timeout
+per phase and restarts the read timeout with each chunk, so a body
+trickling in would otherwise outlive the deadline; the expiry is the
+timeout error); TypeScript aborts the request with
 `AbortSignal.timeout`; C# cancels a token linked to the caller's (the
 caller's own cancellation stays an `OperationCanceledException`); Java sets
-OkHttp's whole-call timeout on the generated call; PHP sends the result
-poll and the readiness query on the facade's Guzzle client with `http_errors`
+OkHttp's whole-call timeout on the generated call (or keeps the client's
+own `callTimeout` when that is shorter; 0, none, takes the time left); PHP
+sends the result poll and the readiness query on the facade's Guzzle client with `http_errors`
 off and Guzzle's `timeout` set to the time left (never longer than a
 `timeout` set on the injected client, never under 1 ms, which curl reads as
 none). An API group the caller injected (PHP `options['apis']`, a replaced
-TypeScript or Python group) is called as it is, and PHP doesn't bound it.
+TypeScript or Python group) is called as it is; PHP doesn't bound it, and
+Python bounds it only by `asyncio.wait_for`.
 The timeout error that ends a failed attempt carries that failure where it
 has a slot for one: Python `__cause__`, Java `getCause()`; C#, TypeScript
 and PHP's timeout errors have none. What counts as a poll failure is each
@@ -381,7 +396,8 @@ with the language's argument error.
   reason `unknown_state`; the message names the value (C# can only name
   `UnknownDefaultOpenApi`: its tolerant enum reader keeps no raw value).
 
-A response with no `meta` at all (missing or null) is the malformed-response
+A response with no `meta` at all (missing or null), or a body of JSON
+`null`, is the malformed-response
 error (`GeminaError` / `GeminaException`, "the retrieval query response has
 no meta"), raised at once and not retried, in every language: it is not
 `no_state`, and no decoder error leaves the helper. Where the generated
@@ -526,7 +542,10 @@ cover at minimum:
     factor 1.0); a `failed` result served as a 500 raises
     `GeminaProcessingError`; the timeout carries the id and the last polled
     result, and null when the deadline passes before any poll, and its
-    message names `waitForProcessingResult`; a blip is retried; an id the
+    message names `waitForProcessingResult`; a blip is retried; the API's
+    lookup 404 (`CORRELATION_NOT_FOUND_ERROR`, `meta.correlationId` set) is
+    the native HTTP error after one GET, also through `processDocument`'s
+    poll; an id the
     language can't take (empty, or not a UUID in Python) is rejected before
     any request; a status the SDK doesn't know keeps the wait going; a 2xx
     body the model can't read follows the language's side of §2 (pinned).
@@ -543,7 +562,8 @@ cover at minimum:
     twice then `ready` returns the meta after waits 2.0, 3.0, 4.5;
     `unavailable`, a null state and an unknown state each raise after one
     request with their reason, the scope and the meta; a response without
-    `meta` is the malformed-response error after one request; the timeout
+    `meta`, and a 200 body of `null`, is the malformed-response error after
+    one request; the timeout
     raises reason `timeout` with the last meta; a blip is retried, and three
     in a row rethrow the last; an empty external id sends nothing.
 12. **`processDocument`'s submit**: the API's 409 with `data: null` and

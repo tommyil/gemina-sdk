@@ -659,6 +659,21 @@ try {
 GeminaClient client = new GeminaClient(apiKey, "https://api.staging.gemina.co");
 ```
 
+**Upgrading to 0.19.0.** The helpers now send the generated `…Call`
+builders rather than calling the typed `DocumentApi` methods.
+`processDocument` submits through `createDocumentProcessingRequestCall` or
+`createWebDocumentProcessingRequestCall`, as `submitDocument` does;
+`addExtractionsAndWait` through `addDocumentExtractionsCall`; and every wait
+polls `getDocumentProcessingResultByCorrelationIdCall` (the readiness wait
+`retrievalQueryCall`) through the group's `ApiClient.execute`. A subclass or
+mock that overrides the typed methods (`createDocumentProcessingRequest`,
+`addDocumentExtractions`, `getDocumentProcessingResultByCorrelationId`) is no
+longer reached by the helpers: override or stub those `…Call` builders, or
+`ApiClient.execute` for the polls. `processDocument` throws
+`GeminaProcessingException` for the API's failure envelope on its submit,
+where a `meta: null` envelope (a 409, or a 401/429) was an `ApiException`;
+read its `getHttpStatus()`.
+
 ## Requirements & support
 
 - Java 8+

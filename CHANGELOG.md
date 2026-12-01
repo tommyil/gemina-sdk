@@ -27,7 +27,10 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
     the underlying exception (an `HttpRequestException`, say) instead of
     returning `null`, and so does its `…WithHttpInfo` twin, which returned a
     status-0 `ApiResponse`. A cancelled token throws
-    `OperationCanceledException`, and so does an HttpClient timeout.
+    `OperationCanceledException`, and so does an HttpClient timeout. A
+    Polly retry policy that runs out on a response it handles (a 503, say)
+    keeps that response: the `ApiException` with its status, body and
+    headers, from both calls.
   - **A 2xx body the model can't read** (an HTML page, an empty body, a
     union result such as `ChangePlan`'s that none of its schemas reads): the
     call throws `ApiException` with the real status, the body as received
@@ -74,6 +77,18 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   `InvalidArgumentException`** (chaining DateTime's own exception, which
   differs between PHP 8.1 and 8.3), like every other value a model rejects.
 
+### Breaking (every language): a request the poll can't find
+
+- **The API's lookup 404 while polling is the HTTP error, at once.** The
+  poll answers a correlation id that doesn't exist or isn't the API key's
+  with a 404 failure envelope (`CORRELATION_NOT_FOUND_ERROR`) whose `meta`
+  carries the id, so every SDK read it as a failed document and raised the
+  processing error. `processDocument`, `addExtractionsAndWait` and
+  `waitForProcessingResult` now rethrow the generated HTTP error (`ApiException`,
+  TypeScript `ResponseError`) with its 404 and body after that one request:
+  a wrong id or key isn't retried. C#'s `GetProcessingResultAsync` throws
+  the same `ApiException`. Any other 404 keeps its reading.
+
 ### Every language
 
 - **`waitForProcessingResult`** (`wait_for_processing_result` in Python,
@@ -97,16 +112,18 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   `unavailable` (readiness failed for that scope and it won't become ready;
   a search over results already indexed may still work), `no_state` (no end
   user given or pinned), `unknown_state` or `timeout`, and which carries the
-  scope and the last meta. A query response without `meta` is the
-  malformed-response error.
+  scope and the last meta. A query response without `meta`, or a body of
+  JSON `null`, is the malformed-response error.
 - **One wait schedule, and it keeps its deadline.** Every helper that waits
   (`processDocument`, `addExtractionsAndWait` and the two above) runs one
   loop. Its deadline now counts real time, time spent in requests included:
   each wait is cut to the time left, no request starts after the deadline,
   and a request that fails once the deadline has passed ends the wait as the
   timeout error, not as the request's error. Each request is bounded by the
-  time left: Python `_request_timeout`, TypeScript an `AbortSignal`, C# a
-  cancellation token linked to yours, Java OkHttp's call timeout, PHP
+  time left: Python `_request_timeout` and `asyncio.wait_for` (so a body
+  trickling in can't keep it past the deadline), TypeScript an
+  `AbortSignal`, C# a cancellation token linked to yours, Java OkHttp's call
+  timeout (a shorter `callTimeout` on your client is kept), PHP
   Guzzle's `timeout` on the requests the facade sends (an API group you
   inject is called as it is, unbounded). Until now the five differed: Python,
   Java and PHP could poll once after the deadline and return success,
@@ -156,12 +173,32 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   browser projects see no change. CI type-checks the built `.d.ts` and
   `.d.cts` as a Node consumer (on that Node's `@types/node`) and as a browser
   consumer.
+- The package's `import` and `require` export conditions carry their own
+  types (`index.d.ts`, `index.d.cts`): `require('@gemina/sdk')` type-checked
+  against the ESM declaration and failed under `module: "Node16"` (TS1471).
+  CI now installs the packed tarball and compiles ESM and CommonJS consumers
+  that import `@gemina/sdk` by name, under `NodeNext` and `Node16`.
 
 ### Java
 
-- `addExtractionsAndWait` raises the malformed-response `GeminaException` at
-  once for an add-on response without `pollCorrelationId`; the generated
-  client rejected the missing id three times with `ApiException` before.
+- **Migrating a `DocumentApi` subclass or mock:** the helpers now send the
+  generated `…Call` builders instead of calling the typed methods.
+  `processDocument` submits through `createDocumentProcessingRequestCall` /
+  `createWebDocumentProcessingRequestCall` (as `submitDocument` already
+  did), `addExtractionsAndWait` through `addDocumentExtractionsCall`, and
+  every wait polls `getDocumentProcessingResultByCorrelationIdCall` (and
+  `retrievalQueryCall`) through the group's `ApiClient.execute`. Code that
+  overrides or stubs the 0.18 typed methods (`createDocumentProcessingRequest`,
+  `addDocumentExtractions`, `getDocumentProcessingResultByCorrelationId`) is
+  no longer reached by the helpers: override the `…Call` builders, or for
+  the polls `ApiClient.execute`, instead.
+- `addExtractionsAndWait`: a 2xx add-on response the model can't read, or
+  without `pollCorrelationId`, is the malformed-response `GeminaException`
+  with the status, body and the model's error as cause (the generated
+  validator's `IllegalArgumentException` leaked before). A rejected request
+  is still the generated `ApiException`.
+- Each wait's request is bounded by the smaller of the time left and the
+  OkHttp client's own `callTimeout` (0, none, takes the time left).
 - `waitForIndexingReady(externalId)`, an overload without `endUserId`, for a
   client whose session token is pinned to the end user.
 
@@ -182,11 +219,14 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 
 - Getters of enum-typed fields (`DocumentProcessingResultOutDTO::getStatus()`,
   say) were documented as returning the enum's constants class, but return
-  its string. They are now documented `string` (`string|null` when the
-  field is optional or nullable; arrays `string[]|null`), their setters
-  `string` (arrays `string[]`), so PHPStan accepts `(string)
-  $result->getStatus()` and `=== ResponseStatus::FAILED`. Documentation
-  only: the values and their validation are unchanged.
+  its string. They are now documented `string|null` (a model built with
+  the public constructor holds null until the field is set; `string` only
+  for a required field with a default, none today; arrays `string[]|null`),
+  their setters `string` (`string|null` when optional or nullable; arrays
+  `string[]`), so PHPStan accepts `(string) $result->getStatus()` and
+  `=== ResponseStatus::FAILED`, and asks for a null check before
+  `strtolower($result->getStatus())`. Documentation only: the values and
+  their validation are unchanged.
 - The readiness query is sent by the facade with `http_errors` off and its
   status checked first, so an injected Guzzle client with `http_errors`
   disabled still gets the native `ApiException` for a 429 (retried) instead
@@ -217,6 +257,22 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 - PHP: the readiness query also sends the model's defaults (`skip: 0`,
   `sortMethod: "desc"`, `topK: 10`), the API's own defaults; the generated
   model can't leave them out.
+- A terminal `partial` result served with HTTP 500 (one extraction failed,
+  another's result purged) is a poll failure in every language, retried and
+  the third rethrown as the HTTP error: the poll recovers only `failed` bodies.
+- Java: the deadline reached while Gson reads a 2xx poll or query body
+  surfaces as Gson's `JsonSyntaxException` (result poll) or the
+  malformed-response `GeminaException` (readiness query), not the timeout.
+- PHP: an error response whose body the typed error model rejects (a 429 with
+  `"errors":{}`) throws the model's `InvalidArgumentException` in place of
+  the `ApiException`, so its status and `Retry-After` are lost.
+- PHP: a date-time sent as a non-string (`"createdAt": {}`) throws PHP's
+  `TypeError` from the generated decoder, not the malformed-response error.
+- C#: a failure envelope followed by more data (`{…}garbage`) is read as the
+  envelope; the trailing data is ignored.
+- TypeScript: a result poll answered 200 with a body of JSON `null` throws a
+  `TypeError`, as in 0.18.0 (the readiness query's is the malformed-response
+  error).
 
 ## v0.18.0 — 2026-11-30
 
