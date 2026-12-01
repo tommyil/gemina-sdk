@@ -889,14 +889,9 @@ namespace Gemina.Sdk.Tests
         [Collection(RetryConfigurationCollection.Name)]
         public class UnderRetryPolicy
         {
-            [Theory]
-            [InlineData(true)]
-            [InlineData(false)]
-            public async Task GeneratedResume_NoFile_KeepsTheRetryPolicyThroughTheHook(bool sync)
+            /// <summary>Sets a policy that retries a 503 once, for the sync or the async client.</summary>
+            private static void RetryA503Once(bool sync)
             {
-                // Defect (bug 3) under a configured policy: the 503 is
-                // retried on the same request, and both attempts go out
-                // bodyless with their auth header.
                 if (sync)
                 {
                     RetryConfiguration.RetryPolicy = Policy
@@ -909,6 +904,17 @@ namespace Gemina.Sdk.Tests
                         .HandleResult<RestResponse>(r => r.StatusCode == HttpStatusCode.ServiceUnavailable)
                         .RetryAsync(1);
                 }
+            }
+
+            [Theory]
+            [InlineData(true)]
+            [InlineData(false)]
+            public async Task GeneratedResume_NoFile_KeepsTheRetryPolicyThroughTheHook(bool sync)
+            {
+                // Defect (bug 3) under a configured policy: the 503 is
+                // retried on the same request, and both attempts go out
+                // bodyless with their auth header.
+                RetryA503Once(sync);
 
                 try
                 {
@@ -925,6 +931,50 @@ namespace Gemina.Sdk.Tests
                         Assert.Equal("probe-key", attempt.RequestHeaders["X-API-Key"]);
                     });
                     Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                }
+                finally
+                {
+                    RetryConfiguration.RetryPolicy = null;
+                    RetryConfiguration.AsyncRetryPolicy = null;
+                }
+            }
+
+            [Theory]
+            [InlineData(true, false)]
+            [InlineData(false, false)]
+            [InlineData(true, true)]
+            [InlineData(false, true)]
+            public async Task GeneratedResume_New_ARetryPolicyExhaustedOnA503KeepsTheLast503(bool sync, bool withHttpInfo)
+            {
+                // Review round 2 (#4): the policy's last handled response was
+                // dropped, and both calls threw "No response was received" with
+                // status 0. Now the last 503 is read as one without a policy:
+                // the exception factory throws its ApiException for both calls.
+                RetryA503Once(sync);
+                var body = "{\"detail\":\"overloaded\"}";
+                var headers = new Dictionary<string, string> { ["Retry-After"] = "30" };
+
+                try
+                {
+                    ApiException error = null;
+                    var captured = await CaptureRequestsAsync(
+                        async baseUrl =>
+                        {
+                            var documents = new GeminaClient("probe-key", baseUrl).Documents;
+                            error = await Assert.ThrowsAsync<ApiException>(() => withHttpInfo
+                                ? ResumeAsync(documents, null, sync)
+                                : sync
+                                    ? Task.Run(() => documents.ResumeTutorialRequest(AttemptId))
+                                    : documents.ResumeTutorialRequestAsync(AttemptId));
+                        },
+                        new Reply(503, body, headers),
+                        new Reply(503, body, headers));
+
+                    Assert.Equal(2, captured.Count);
+                    Assert.Equal(503, error.ErrorCode);
+                    Assert.Equal(body, error.ErrorContent);
+                    Assert.Equal(new[] { "30" }, error.Headers["Retry-After"]);
+                    Assert.Equal("Error calling ResumeTutorialRequest: " + body, error.Message);
                 }
                 finally
                 {

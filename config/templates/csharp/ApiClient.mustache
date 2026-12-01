@@ -585,9 +585,18 @@ namespace {{packageName}}.Client
 
         private async Task<RestResponse<T>> DeserializeRestResponseFromPolicyAsync<T>(RestClient client, RestRequest request, PolicyResult<RestResponse> policyResult, CancellationToken cancellationToken = default)
         {
-            if (policyResult.Outcome == OutcomeType.Successful) 
+            if (policyResult.Outcome == OutcomeType.Successful)
             {
                 return await client.Deserialize<T>(policyResult.Result, cancellationToken).ConfigureAwait(false);
+            }
+            else if (policyResult.FaultType == FaultType.ResultHandledByThisPolicy)
+            {
+                // Gemina override (config/templates/csharp): the policy gave up on a response
+                // it handles (a 503 still a 503 after the last retry, say). That response is
+                // read as it would be without a policy, so the exception factory sees its
+                // status, body and headers; only a policy left without a response falls
+                // through to the transport failure below.
+                return await client.Deserialize<T>(policyResult.FinalHandledResult, cancellationToken).ConfigureAwait(false);
             }
             else
             {
