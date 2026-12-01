@@ -96,6 +96,9 @@ jobs:
         run: |
           php -r 'require "vendor/autoload.php"; $v = Composer\InstalledVersions::getVersion("guzzlehttp/psr7"); echo "guzzlehttp/psr7 $v\n"; exit(str_starts_with($v, "2.") ? 0 : 1);'
       - run: vendor/bin/phpunit tests
+      # The generated models' PHPDoc, read by PHPStan through a probe of
+      # ordinary caller code (phpstan.neon.dist): an enum reference is a string.
+      - run: vendor/bin/phpstan analyse --no-progress
 
   # composer.json still allows guzzlehttp/psr7 1.x, whose multipart writer and
   # MimeType table differ. Composer blocks every 1.x release for advisories,
