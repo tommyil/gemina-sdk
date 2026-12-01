@@ -23,6 +23,8 @@ import okhttp3.ResponseBody;
 /**
  * {@link GeminaClient#submitDocument}'s rule for a submit response (contract
  * §2), read from the body as received, before the result model reads it.
+ * {@link GeminaClient#processDocument}'s submit reads a non-2xx response with
+ * the same failed-envelope rule.
  */
 final class SubmitResponses {
 
@@ -122,7 +124,20 @@ final class SubmitResponses {
      * other body.
      */
     private static GeminaException failedEnvelopeError(SubmitResponse response) {
-        JsonObject envelope = parseObject(response.body);
+        return failedEnvelopeError(response.status, response.body, null);
+    }
+
+    /**
+     * {@link #failedEnvelopeError(SubmitResponse)} for a response the generated
+     * client already raised: {@link GeminaClient#processDocument}'s submit,
+     * whose {@link ApiException} becomes the processing error's {@code cause}.
+     *
+     * @param status the response's HTTP status
+     * @param body   the response's body, exactly as received, or {@code null}
+     * @param cause  the generated client's error for the response, or {@code null}
+     */
+    static GeminaException failedEnvelopeError(int status, String body, Throwable cause) {
+        JsonObject envelope = parseObject(body);
         if (envelope == null || !isFailed(envelope) || !isListOfObjects(envelope.get("errors"))) {
             return null;
         }
@@ -139,9 +154,9 @@ final class SubmitResponses {
         try {
             result = JSON.getGson().fromJson(readable, DocumentProcessingResultOutDTO.class);
         } catch (JsonParseException | IllegalArgumentException | DateTimeException modelRejected) {
-            return malformed("the result model can't read the failed submit response", response, modelRejected);
+            return malformed("the result model can't read the failed submit response", status, body, modelRejected);
         }
-        return new GeminaProcessingException(result, response.status, response.body, null);
+        return new GeminaProcessingException(result, status, body, cause);
     }
 
     private static boolean isFailed(JsonObject body) {
@@ -177,6 +192,10 @@ final class SubmitResponses {
     }
 
     private static GeminaException malformed(String reason, SubmitResponse response, Throwable cause) {
-        return new GeminaException("Malformed server response: " + reason, response.status, response.body, cause);
+        return malformed(reason, response.status, response.body, cause);
+    }
+
+    private static GeminaException malformed(String reason, int status, String body, Throwable cause) {
+        return new GeminaException("Malformed server response: " + reason, status, body, cause);
     }
 }

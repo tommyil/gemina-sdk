@@ -429,6 +429,13 @@ public class GeminaClient {
      *       the full result.</li>
      *   <li>Deadline exceeded — throws {@link GeminaTimeoutException} carrying
      *       the {@code correlationId} and the last seen result.</li>
+     *   <li>The submit answered with the API's failed envelope
+     *       ({@code status: "failed"} with an {@code errors} list of objects),
+     *       whatever the HTTP status (a 409 conflict, a 401, a 429) — throws
+     *       {@link GeminaProcessingException}, as {@link #submitDocument} does,
+     *       with the response's {@link GeminaException#getHttpStatus()} and
+     *       {@link GeminaException#getResponseBody()} and the generated
+     *       {@link ApiException} as its cause.</li>
      * </ul>
      *
      * @param source          the document (file or URL)
@@ -448,7 +455,12 @@ public class GeminaClient {
         try {
             result = submit(source, extractionTypes, opts);
         } catch (ApiException e) {
-            throwIfFailedResult(e);
+            // The API's failed envelope, read as submitDocument reads it (any
+            // status, meta null or not); any other error passes through.
+            GeminaException failure = SubmitResponses.failedEnvelopeError(e.getCode(), e.getResponseBody(), e);
+            if (failure != null) {
+                throw failure;
+            }
             throw e;
         }
 
@@ -663,10 +675,12 @@ public class GeminaClient {
     }
 
     /**
-     * The API serves a terminally-failed processing result as an HTTP 500
-     * whose body IS a {@code DocumentProcessingResultOutDTO} with
-     * {@code status=failed} — the generated client surfaces that as an
-     * {@link ApiException} before our terminal handling. If the error body
+     * The poll's mapping. The API serves a terminally-failed processing
+     * result as an HTTP 500 whose body IS a {@code DocumentProcessingResultOutDTO}
+     * with {@code status=failed} — the generated client surfaces that as an
+     * {@link ApiException} before our terminal handling. The model requires
+     * {@code meta}, so the API's generic error envelope (a 401 or 429 with
+     * {@code meta: null}) stays a transient poll failure. If the error body
      * parses as such a failed result, surface it as
      * {@link GeminaProcessingException}; anything else simply returns so the
      * caller can rethrow the original {@link ApiException} unchanged.

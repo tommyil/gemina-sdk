@@ -1,0 +1,130 @@
+package co.gemina.sdk;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import co.gemina.sdk.generated.ApiException;
+import co.gemina.sdk.generated.model.ResponseStatus;
+import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
+
+/**
+ * {@link GeminaClient#processDocument}'s submit reads a failed response with
+ * {@link GeminaClient#submitDocument}'s classifier (contract §2 rule 1), on
+ * the wire; the poll keeps its own mapping.
+ */
+class GeminaProcessDocumentFailedSubmitTest {
+
+    private static final List<UploadExtractionTypeEnum> TYPES =
+            Collections.singletonList(UploadExtractionTypeEnum.INVOICE_HEADERS);
+    private static final byte[] PNG_BYTES = {
+            (byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, (byte) 0xff
+    };
+
+    @TempDir
+    Path tempDir;
+
+    private static String failedEnvelope(String errorCode, String description) {
+        return "{\"status\":\"failed\",\"data\":null,\"meta\":null,\"errors\":[{\"error_code\":\""
+                + errorCode + "\",\"description\":\"" + description + "\"}]}";
+    }
+
+    private GeminaDocumentSource source(boolean url) throws IOException {
+        if (url) {
+            return GeminaDocumentSource.fromUrl("https://files.example.test/invoice.png");
+        }
+        File file = tempDir.resolve("invoice.png").toFile();
+        Files.write(file.toPath(), PNG_BYTES);
+        return GeminaDocumentSource.fromFile(file);
+    }
+
+    private static ProcessDocumentOptions noWaiting() {
+        return ProcessDocumentOptions.builder().sleeper(millis -> { }).build();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void new_409WithMetaNullRaisesTheProcessingErrorWithTheResponse(boolean url) throws Exception {
+        // Regression: the submit's failed body was read with the result model,
+        // which rejects meta: null, so the 409 stayed a plain ApiException.
+        String body = failedEnvelope("CONFLICT_ERROR", "extraction types do not match the guide");
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(409, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            GeminaProcessingException error = assertThrows(GeminaProcessingException.class,
+                    () -> client.processDocument(source(url), TYPES, noWaiting()));
+
+            assertEquals(Integer.valueOf(409), error.getHttpStatus());
+            assertEquals(body, error.getResponseBody());
+            assertEquals(ResponseStatus.FAILED, error.getResult().getStatus());
+            assertNull(error.getResult().getMeta().getCorrelationId());
+            assertEquals("CONFLICT_ERROR", error.getResult().getErrors().get(0).get("error_code"));
+            ApiException cause = assertInstanceOf(ApiException.class, error.getCause());
+            assertEquals(409, cause.getCode());
+            assertEquals(body, cause.getResponseBody());
+            assertEquals(1, server.requests().size(), "nothing is polled");
+        }
+    }
+
+    @Test
+    void new_401EnvelopeOnTheSubmitRaisesTheProcessingErrorAsSubmitDocumentDoes() throws Exception {
+        String body = failedEnvelope("AUTHENTICATION_ERROR", "Invalid API key");
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(401, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            GeminaProcessingException error = assertThrows(GeminaProcessingException.class,
+                    () -> client.processDocument(source(false), TYPES, noWaiting()));
+
+            assertEquals(Integer.valueOf(401), error.getHttpStatus());
+            assertEquals("AUTHENTICATION_ERROR", error.getResult().getErrors().get(0).get("error_code"));
+        }
+    }
+
+    @Test
+    void guard_aSubmitBodyThatIsNotTheEnvelopeKeepsTheApiException() throws Exception {
+        String body = "{\"detail\":[{\"loc\":[\"body\",\"external_id\"],\"msg\":\"field required\"}]}";
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(422, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            ApiException error = assertThrows(ApiException.class,
+                    () -> client.processDocument(source(true), TYPES, noWaiting()));
+
+            assertEquals(422, error.getCode());
+            assertEquals(body, error.getResponseBody());
+        }
+    }
+
+    @Test
+    void guard_anAuthEnvelopeWhilePollingStaysATransientFailure() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String pending = "{\"status\":\"pending\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        String body = failedEnvelope("AUTHENTICATION_ERROR", "Invalid API key");
+        try (CaptureServer server = CaptureServer.start(request -> "POST".equals(request.method)
+                ? new CaptureServer.Response(202, pending)
+                : new CaptureServer.Response(401, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            ApiException error = assertThrows(ApiException.class,
+                    () -> client.processDocument(source(false), TYPES, noWaiting()));
+
+            assertEquals(401, error.getCode());
+            assertEquals(4, server.requests().size(), "one submit, then three polls before giving up");
+            assertSame(ApiException.class, error.getClass());
+        }
+    }
+}
