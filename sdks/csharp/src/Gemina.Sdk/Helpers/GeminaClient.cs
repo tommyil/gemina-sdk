@@ -507,15 +507,48 @@ namespace Gemina.Sdk
         }
 
         /// <summary>
-        /// Polls <c>GET /v1/documents/results/{correlationId}</c> with jittered
-        /// exponential backoff until a terminal status. Shared by
-        /// <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>
-        /// and <see cref="AddExtractionsAndWaitAsync"/>. <paramref name="initialResult"/>
+        /// Waits for the result of a request submitted earlier, by its
+        /// correlation id (from <see cref="SubmitDocumentAsync"/>'s
+        /// <c>Meta.CorrelationId</c>, or a <see cref="GeminaTimeoutException"/>),
+        /// and returns the typed result. Nothing is submitted.
+        /// </summary>
+        /// <remarks>
+        /// The same wait as <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>'s,
+        /// from a deadline that starts at this call: a first wait, then
+        /// <c>GET /v1/documents/results/{correlationId}</c> with exponential
+        /// backoff and jitter. <c>success</c>, <c>partial</c> and <c>empty</c> are
+        /// returned; <c>failed</c> (also when served as an HTTP 500) throws
+        /// <see cref="GeminaProcessingException"/>; the deadline throws
+        /// <see cref="GeminaTimeoutException"/> carrying the id and the last
+        /// result polled (null when no poll succeeded). Transient failures are
+        /// retried; after 3 in a row the last is rethrown unchanged.
+        /// Reuses <see cref="ProcessDocumentOptions"/>: only its polling knobs
+        /// (<c>TimeoutSeconds</c>, the intervals, <c>Delay</c>, <c>Random</c>)
+        /// apply.
+        /// </remarks>
+        /// <param name="correlationId">The processing request's correlation id.</param>
+        /// <param name="options">Polling options; the form fields are ignored.</param>
+        /// <param name="cancellationToken">Cancels both the HTTP calls and the waits.</param>
+        public Task<DocumentProcessingResultOutDTO> WaitForProcessingResultAsync(
+            Guid correlationId,
+            ProcessDocumentOptions options = null,
+            CancellationToken cancellationToken = default)
+        {
+            return PollUntilTerminalAsync(
+                correlationId, null, options ?? new ProcessDocumentOptions(), Stopwatch.StartNew(), cancellationToken);
+        }
+
+        /// <summary>
+        /// Polls <c>GET /v1/documents/results/{correlationId}</c> until a
+        /// terminal status, on <see cref="PollAsync{T}"/>'s schedule. Shared by
+        /// <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>,
+        /// <see cref="AddExtractionsAndWaitAsync"/> and
+        /// <see cref="WaitForProcessingResultAsync"/>. <paramref name="initialResult"/>
         /// seeds the value carried by <see cref="GeminaTimeoutException"/> if the
         /// deadline passes before the first successful poll (the submit result
-        /// for uploads; <c>null</c> for the add-on path). <paramref name="stopwatch"/>
-        /// starts the timeout clock at the caller's submit, so the deadline
-        /// covers submit + poll.
+        /// for uploads; <c>null</c> otherwise). <paramref name="stopwatch"/>
+        /// starts the timeout clock at the caller's start, so for an upload the
+        /// deadline covers submit + poll.
         /// </summary>
         private async Task<DocumentProcessingResultOutDTO> PollUntilTerminalAsync(
             Guid correlationId,
@@ -524,8 +557,41 @@ namespace Gemina.Sdk
             Stopwatch stopwatch,
             CancellationToken cancellationToken)
         {
+            var result = await PollAsync(
+                token => Transport.GetResultAsync(correlationId, token),
+                polled => IsTerminal(polled.Status),
+                last => new GeminaTimeoutException(correlationId, last, options.TimeoutSeconds),
+                initialResult,
+                options,
+                stopwatch,
+                cancellationToken).ConfigureAwait(false);
+            return HandleTerminal(result);
+        }
+
+        /// <summary>
+        /// The wait schedule every waiting helper shares (contract §2 steps 2
+        /// and 3): wait <c>InitialIntervalSeconds</c>, growing ×1.5 per attempt
+        /// up to <c>MaxIntervalSeconds</c>, each wait jittered by [0.8, 1.2];
+        /// then <paramref name="poll"/>, until <paramref name="isDone"/> says
+        /// so. <paramref name="isDone"/> runs outside the retry, so a verdict
+        /// it throws propagates at once. Past the deadline, throws
+        /// <paramref name="timeoutError"/> for the last value polled
+        /// (<paramref name="initial"/> before any). A failed poll is retried on
+        /// the same schedule; after 3 in a row its error is rethrown unchanged.
+        /// A <see cref="GeminaProcessingException"/> (a terminal failed result)
+        /// and cancellation are never retried.
+        /// </summary>
+        private static async Task<T> PollAsync<T>(
+            Func<CancellationToken, Task<T>> poll,
+            Func<T, bool> isDone,
+            Func<T, Exception> timeoutError,
+            T initial,
+            ProcessDocumentOptions options,
+            Stopwatch stopwatch,
+            CancellationToken cancellationToken)
+        {
             var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
-            var result = initialResult;
+            var last = initial;
             var delay = options.Delay ?? DefaultDelayAsync;
             var random = options.Random ?? NextSharedRandom;
             var nominalIntervalSeconds = options.InitialIntervalSeconds;
@@ -535,7 +601,7 @@ namespace Gemina.Sdk
             {
                 if (stopwatch.Elapsed >= timeout)
                 {
-                    throw new GeminaTimeoutException(correlationId, result, options.TimeoutSeconds);
+                    throw timeoutError(last);
                 }
 
                 var jitter = 0.8 + (random() * 0.4);
@@ -546,14 +612,12 @@ namespace Gemina.Sdk
 
                 if (stopwatch.Elapsed >= timeout)
                 {
-                    throw new GeminaTimeoutException(correlationId, result, options.TimeoutSeconds);
+                    throw timeoutError(last);
                 }
 
                 try
                 {
-                    result = await Transport
-                        .GetResultAsync(correlationId, cancellationToken)
-                        .ConfigureAwait(false);
+                    last = await poll(cancellationToken).ConfigureAwait(false);
                     consecutivePollFailures = 0;
                 }
                 catch (GeminaProcessingException)
@@ -569,10 +633,11 @@ namespace Gemina.Sdk
                 }
                 catch (Exception)
                 {
-                    // Transient poll failure (contract §2 step 3): the document
-                    // is already submitted, so a blip must not orphan it. Keep
-                    // polling on the same backoff schedule and deadline; after
-                    // 3 consecutive failures rethrow the last error unchanged.
+                    // Transient poll failure (contract §2 step 3): the work is
+                    // already accepted, so a blip must not abandon the wait.
+                    // Keep polling on the same backoff schedule and deadline;
+                    // after 3 consecutive failures rethrow the last error
+                    // unchanged.
                     consecutivePollFailures++;
                     if (consecutivePollFailures >= 3)
                     {
@@ -582,9 +647,9 @@ namespace Gemina.Sdk
                     continue;
                 }
 
-                if (IsTerminal(result.Status))
+                if (isDone(last))
                 {
-                    return HandleTerminal(result);
+                    return last;
                 }
             }
         }
