@@ -136,6 +136,33 @@ class GeminaProcessDocumentFailedSubmitTest {
         }
     }
 
+    /** 2xx submit bodies that are not a result: not JSON, or a result the model can't read. */
+    static Stream<Arguments> unreadableAcceptedBodies() {
+        String html = "<html>gateway</html>";
+        String badData = "{\"status\":\"in_process\",\"errors\":[],\"meta\":{\"correlationId\":\""
+                + UUID.randomUUID() + "\"},\"data\":{\"extractions\":1}}";
+        return Stream.of(Arguments.of(html, false), Arguments.of(html, true),
+                Arguments.of(badData, false), Arguments.of(badData, true));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unreadableAcceptedBodies")
+    void new_aSubmitBodyThatIsNotAResultIsMalformedAsSubmitDocumentReadsIt(String body, boolean url)
+            throws Exception {
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(202, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            GeminaException error = assertThrows(GeminaException.class,
+                    () -> client.processDocument(source(url), TYPES, noWaiting()));
+
+            assertSame(GeminaException.class, error.getClass());
+            assertTrue(error.getMessage().startsWith("Malformed server response:"), error.getMessage());
+            assertEquals(Integer.valueOf(202), error.getHttpStatus());
+            assertEquals(body, error.getResponseBody());
+            assertEquals(1, server.requests().size(), "nothing is polled");
+        }
+    }
+
     @Test
     void guard_aSubmitBodyThatIsNotTheEnvelopeKeepsTheApiException() throws Exception {
         String body = "{\"detail\":[{\"loc\":[\"body\",\"external_id\"],\"msg\":\"field required\"}]}";

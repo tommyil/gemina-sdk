@@ -23,9 +23,8 @@ import okhttp3.ResponseBody;
 /**
  * {@link GeminaClient#submitDocument}'s rule for a submit response (contract
  * §2), read from the body as received, before the result model reads it.
- * {@link GeminaClient#processDocument}'s submit reads a non-2xx response with
- * the same failed-envelope rule, and its poll reads an error body with
- * {@link #failedPollResult}.
+ * {@link GeminaClient#processDocument} submits through it too, and its poll
+ * reads an error body with {@link #failedPollResult}.
  */
 final class SubmitResponses {
 
@@ -71,21 +70,25 @@ final class SubmitResponses {
 
     /**
      * The accepted result of {@code response}, or the error it stands for. The
-     * API's failed envelope raises {@link GeminaProcessingException}; any other
-     * status outside 200–299 raises {@link ApiException}, as the generated
-     * client builds it; a 2xx body that is not a JSON object, says
+     * API's failed envelope raises {@link GeminaProcessingException} (outside
+     * 200–299, its cause is the {@link ApiException} the generated client
+     * builds for the response); any other status outside 200–299 raises that
+     * {@link ApiException}; a 2xx body that is not a JSON object, says
      * {@code failed}, or can't be read as a result raises the
      * malformed-response {@link GeminaException}. Then the submit rule: the
      * three successful terminal statuses return, and every other status needs
      * {@code meta.correlationId}.
      */
     static DocumentProcessingResultOutDTO accept(SubmitResponse response) throws ApiException {
-        GeminaException failure = failedEnvelopeError(response);
+        ApiException httpError = response.status < 200 || response.status > 299
+                ? new ApiException(response.message, response.status, response.headers, response.body)
+                : null;
+        GeminaException failure = failedEnvelopeError(response.status, response.body, httpError);
         if (failure != null) {
             throw failure;
         }
-        if (response.status < 200 || response.status > 299) {
-            throw new ApiException(response.message, response.status, response.headers, response.body);
+        if (httpError != null) {
+            throw httpError;
         }
 
         JsonObject body = parseObject(response.body);
@@ -123,21 +126,13 @@ final class SubmitResponses {
      * the body as received. A copy the result model still rejects gives the
      * malformed-response {@link GeminaException} instead. {@code null} for any
      * other body.
-     */
-    private static GeminaException failedEnvelopeError(SubmitResponse response) {
-        return failedEnvelopeError(response.status, response.body, null);
-    }
-
-    /**
-     * {@link #failedEnvelopeError(SubmitResponse)} for a response the generated
-     * client already raised: {@link GeminaClient#processDocument}'s submit,
-     * whose {@link ApiException} becomes the processing error's {@code cause}.
      *
      * @param status the response's HTTP status
      * @param body   the response's body, exactly as received, or {@code null}
-     * @param cause  the generated client's error for the response, or {@code null}
+     * @param cause  the processing error's cause: the generated client's error
+     *               for a response outside 200–299, else {@code null}
      */
-    static GeminaException failedEnvelopeError(int status, String body, Throwable cause) {
+    private static GeminaException failedEnvelopeError(int status, String body, Throwable cause) {
         JsonObject envelope = parseObject(body);
         if (envelope == null || !isFailed(envelope) || !isListOfObjects(envelope.get("errors"))) {
             return null;

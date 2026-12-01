@@ -441,13 +441,16 @@ public class GeminaClient {
      *       the full result.</li>
      *   <li>Deadline exceeded — throws {@link GeminaTimeoutException} carrying
      *       the {@code correlationId} and the last seen result.</li>
-     *   <li>The submit answered with the API's failed envelope
-     *       ({@code status: "failed"} with an {@code errors} list of objects),
-     *       whatever the HTTP status (a 409 conflict, a 401, a 429) — throws
-     *       {@link GeminaProcessingException}, as {@link #submitDocument} does,
+     *   <li>The submit is {@link #submitDocument}'s, read by the same rule:
+     *       the API's failed envelope ({@code status: "failed"} with an
+     *       {@code errors} list of objects), whatever the HTTP status (a 409
+     *       conflict, a 401, a 429), throws {@link GeminaProcessingException}
      *       with the response's {@link GeminaException#getHttpStatus()} and
-     *       {@link GeminaException#getResponseBody()} and the generated
-     *       {@link ApiException} as its cause.</li>
+     *       {@link GeminaException#getResponseBody()} (and, outside 200–299,
+     *       the generated client's {@link ApiException} for it as its cause);
+     *       a 2xx body that is not a result throws the malformed-response
+     *       {@link GeminaException} with the status and body; any other
+     *       status outside 200–299 throws that {@link ApiException}.</li>
      * </ul>
      *
      * @param source          the document (file or URL)
@@ -462,36 +465,14 @@ public class GeminaClient {
         checkSubmitArguments(source, extractionTypes);
         ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
 
-        long startNanos = System.nanoTime();
-        DocumentProcessingResultOutDTO result;
-        try {
-            result = submit(source, extractionTypes, opts);
-        } catch (ApiException e) {
-            // The API's failed envelope, read as submitDocument reads it (any
-            // status, meta null or not); any other error passes through.
-            GeminaException failure = SubmitResponses.failedEnvelopeError(e.getCode(), e.getResponseBody(), e);
-            if (failure != null) {
-                throw failure;
-            }
-            throw e;
+        long startNanos = System.nanoTime(); // the timeout covers the submit and the poll
+        // submitDocument raises a failed submit and returns either a successful
+        // terminal result or one that carries meta.correlationId.
+        DocumentProcessingResultOutDTO accepted = submitDocument(source, extractionTypes, opts);
+        if (isTerminal(accepted)) {
+            return accepted;
         }
-
-        ResponseStatus status = result.getStatus();
-        if (status == ResponseStatus.FAILED) {
-            throw new GeminaProcessingException(result);
-        }
-        if (status == ResponseStatus.SUCCESS
-                || status == ResponseStatus.PARTIAL
-                || status == ResponseStatus.EMPTY) {
-            return result;
-        }
-
-        UUID correlationId = result.getMeta() != null ? result.getMeta().getCorrelationId() : null;
-        if (correlationId == null) {
-            throw new GeminaException(
-                    "Malformed server response: non-terminal result without meta.correlationId");
-        }
-        return pollUntilTerminal(correlationId, result, opts, startNanos);
+        return pollUntilTerminal(accepted.getMeta().getCorrelationId(), accepted, opts, startNanos);
     }
 
     /** {@link #submitDocument(GeminaDocumentSource, List, ProcessDocumentOptions)} with default options. */
@@ -1013,35 +994,12 @@ public class GeminaClient {
         }
     }
 
-    /** {@link #processDocument}'s submit, through the document group's typed methods. */
-    private DocumentProcessingResultOutDTO submit(
-            GeminaDocumentSource source,
-            List<UploadExtractionTypeEnum> extractionTypes,
-            ProcessDocumentOptions opts) throws ApiException {
-        String externalId = externalIdOf(opts);
-        if (source.isUrl()) {
-            return documents().createWebDocumentProcessingRequest(webUpload(source, extractionTypes, opts, externalId));
-        }
-
-        return documents().createDocumentProcessingRequest(
-                externalId,
-                extractionTypes,
-                source.getFile(),
-                opts.getCorrection(),
-                opts.getEndUserId(),
-                opts.getEvaluation(),
-                opts.getIncludeCoordinates(),
-                opts.getModelType(),
-                opts.getTemplateId(),
-                opts.getThinking());
-    }
-
     /** external_id is a required form field (1-100 chars); generate one when unset. */
     private static String externalIdOf(ProcessDocumentOptions opts) {
         return opts.getExternalId() != null ? opts.getExternalId() : UUID.randomUUID().toString();
     }
 
-    /** The URL submit's body, shared by {@link #processDocument} and {@link #submitDocument}. */
+    /** The URL submit's body, for {@link #submitDocument}. */
     private static WebDocumentUploadInDTO webUpload(
             GeminaDocumentSource source,
             List<UploadExtractionTypeEnum> extractionTypes,

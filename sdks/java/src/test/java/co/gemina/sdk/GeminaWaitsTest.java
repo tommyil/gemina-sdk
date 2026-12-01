@@ -2,6 +2,7 @@ package co.gemina.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -149,7 +150,9 @@ class GeminaWaitsTest {
 
         assertSame(success, returned);
         verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
-        verify(documentApi, never()).createWebDocumentProcessingRequest(any());
+        verify(documentApi, never()).createWebDocumentProcessingRequestCall(any(), any());
+        verify(documentApi, never()).createDocumentProcessingRequestCall(any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any());
         // The first GET comes after the first wait, as in processDocument.
         assertEquals(Arrays.asList(2000L, 3000L, 4500L), sleeper.sleeps);
     }
@@ -217,12 +220,16 @@ class GeminaWaitsTest {
 
             // Real waits: 100 ms, then a poll the server holds; the poll is
             // bounded by the ~900 ms left, so the deadline ends the wait.
-            assertThrows(GeminaTimeoutException.class, () -> wired.waitForProcessingResult(correlationId,
-                    ProcessDocumentOptions.builder().random(new MidpointRandom())
-                            .timeoutSeconds(1.0).initialIntervalSeconds(0.1).build()));
+            GeminaTimeoutException timeout = assertThrows(GeminaTimeoutException.class,
+                    () -> wired.waitForProcessingResult(correlationId,
+                            ProcessDocumentOptions.builder().random(new MidpointRandom())
+                                    .timeoutSeconds(1.0).initialIntervalSeconds(0.1).build()));
 
             long tookMillis = (System.nanoTime() - started) / 1_000_000L;
             release.countDown();
+            // The cut-off poll is the cause: OkHttp's call timeout, as the generated client raises it.
+            ApiException cutOff = assertInstanceOf(ApiException.class, timeout.getCause());
+            assertInstanceOf(java.io.InterruptedIOException.class, cutOff.getCause());
             assertEquals(1, server.requests().size());
             assertTrue(tookMillis >= 1000 && tookMillis < 4000, "took " + tookMillis + " ms");
         }
@@ -508,6 +515,7 @@ class GeminaWaitsTest {
 
             release.countDown();
             assertEquals(GeminaIndexingReason.TIMEOUT, error.getReason());
+            assertInstanceOf(ApiException.class, error.getCause());
             assertEquals(1, server.requests().size());
         }
     }
