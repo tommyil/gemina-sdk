@@ -115,9 +115,11 @@ export interface SubmitDocumentOptions {
   endUserId?: string;
 }
 
-/** Options for `GeminaClient.processDocument`: the form fields plus polling knobs. */
-export interface ProcessDocumentOptions extends SubmitDocumentOptions {
-  // Polling knobs
+/**
+ * The polling knobs every wait takes (`processDocument`,
+ * `addExtractionsAndWait`, `waitForProcessingResult`).
+ */
+export interface PollingOptions {
   /** Overall deadline in seconds (default 300). */
   timeoutSeconds?: number;
   /** First poll interval in seconds (default 2.0; grows x1.5 per attempt). */
@@ -132,8 +134,11 @@ export interface ProcessDocumentOptions extends SubmitDocumentOptions {
   random?: () => number;
 }
 
+/** Options for `GeminaClient.processDocument`: the form fields plus polling knobs. */
+export interface ProcessDocumentOptions extends SubmitDocumentOptions, PollingOptions {}
+
 /** Options for `GeminaClient.addExtractionsAndWait`. */
-export interface AddExtractionsOptions {
+export interface AddExtractionsOptions extends PollingOptions {
   /** Template ID for `custom_template` extraction. */
   templateId?: string;
   /** Model type override. */
@@ -146,20 +151,6 @@ export interface AddExtractionsOptions {
   correction?: boolean;
   /** Include coordinates in the extraction results. */
   includeCoordinates?: boolean;
-
-  // Polling knobs
-  /** Overall deadline in seconds (default 300). */
-  timeoutSeconds?: number;
-  /** First poll interval in seconds (default 2.0; grows x1.5 per attempt). */
-  initialIntervalSeconds?: number;
-  /** Poll interval cap in seconds (default 15.0). */
-  maxIntervalSeconds?: number;
-
-  // Test injection
-  /** Sleep function (seconds). Defaults to a real `setTimeout` wait. */
-  sleepFn?: (seconds: number) => Promise<void>;
-  /** Random source in [0, 1) for the jitter factor. Defaults to `Math.random`. */
-  random?: () => number;
 }
 
 /** A magic-byte-sniffed document format. */
@@ -485,7 +476,8 @@ export class GeminaClient {
    *   401, a 429) throws it too, with the response's `httpStatus` and
    *   `responseBody`, as `submitDocument` does.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} (carries
-   *   `correlationId` so you can resume polling yourself).
+   *   `correlationId` so you can resume polling yourself, with
+   *   {@link GeminaClient.waitForProcessingResult}).
    * - Transient poll errors (connection blips, 5xx without a result body)
    *   are retried on the same backoff/deadline; after 3 consecutive
    *   failures the last error is rethrown unchanged. Submit errors are
@@ -685,67 +677,137 @@ export class GeminaClient {
     return this.pollUntilTerminal(submitted.pollCorrelationId, options);
   }
 
+  /**
+   * Wait on a processing request you submitted earlier (its saved
+   * `meta.correlationId`, from {@link GeminaClient.submitDocument} or a
+   * {@link GeminaTimeoutError}) and return the typed result. Nothing is
+   * submitted: this is `processDocument`'s poll, from a fresh deadline.
+   *
+   * The first `GET /v1/documents/results/{correlationId}` comes after the
+   * first wait; waits start at `initialIntervalSeconds` and grow x1.5 up to
+   * `maxIntervalSeconds`, each jittered by a factor in [0.8, 1.2].
+   *
+   * - `success`, `partial`, `empty` → returns the result (check `status`).
+   * - `failed` (also when served as an HTTP 500) → throws
+   *   {@link GeminaProcessingError} carrying the result.
+   * - Deadline exceeded → throws {@link GeminaTimeoutError} with
+   *   `correlationId` and the last polled result (`undefined` if no poll
+   *   succeeded).
+   * - Transient poll errors are retried on the same schedule; after 3
+   *   consecutive failures the last error is rethrown unchanged.
+   *
+   * @param correlationId The request's correlation id.
+   * @param options       Polling knobs.
+   */
+  async waitForProcessingResult(
+    correlationId: string,
+    options: PollingOptions = {},
+  ): Promise<DocumentProcessingResultOutDTO> {
+    return this.pollUntilTerminal(correlationId, options);
+  }
+
+  /**
+   * Polls `GET /v1/documents/results/{correlationId}` until a terminal
+   * status. Shared by `processDocument`, `addExtractionsAndWait` and
+   * `waitForProcessingResult`. `initialResult` seeds the timeout error's
+   * `lastResult` (the submit result for `processDocument`).
+   */
   private async pollUntilTerminal(
     correlationId: string,
-    options: ProcessDocumentOptions,
+    options: PollingOptions,
     initialResult?: DocumentProcessingResultOutDTO,
   ): Promise<DocumentProcessingResultOutDTO> {
-    const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
-    const initialIntervalSeconds = options.initialIntervalSeconds ?? DEFAULT_INITIAL_INTERVAL_SECONDS;
-    const maxIntervalSeconds = options.maxIntervalSeconds ?? DEFAULT_MAX_INTERVAL_SECONDS;
-    const sleepFn = options.sleepFn ?? defaultSleep;
-    const random = options.random ?? Math.random;
+    const result = await pollUntil<DocumentProcessingResultOutDTO>(
+      options,
+      {
+        // HTTP 202 and 200 both carry the result body.
+        poll: () => this.documents.getDocumentProcessingResultByCorrelationId({ correlationId }),
+        isDone: (polled) => isTerminal(polled.status),
+        // Terminal `failed` delivered as an HTTP error body — not transient.
+        terminalFailure: async (error) => {
+          const converted = await asProcessingErrorIfFailedResult(error);
+          return converted instanceof GeminaProcessingError ? converted : undefined;
+        },
+        timeoutError: (lastResult) => new GeminaTimeoutError(correlationId, lastResult),
+      },
+      initialResult,
+    );
+    return finalizeTerminal(result);
+  }
+}
 
-    const startedAt = Date.now();
-    let sleptSeconds = 0;
-    let nominalInterval = Math.min(initialIntervalSeconds, maxIntervalSeconds);
-    let lastResult = initialResult;
-    let consecutivePollFailures = 0;
+/** One wait's poll, its terminal decision and its errors, for {@link pollUntil}. */
+interface PollSteps<T> {
+  /** One attempt (a request). Its errors are poll failures. */
+  poll: () => Promise<T>;
+  /** Whether `value` ends the wait; throws to end it with an error. */
+  isDone: (value: T) => boolean;
+  /** The error to throw now for a poll failure, or `undefined` when it is transient. */
+  terminalFailure?: (error: unknown) => Promise<unknown>;
+  /** The error for a passed deadline, given the last value seen. */
+  timeoutError: (last: T | undefined) => Error;
+}
 
-    // Poll loop: wait (backoff + jitter), then GET /v1/documents/results/{correlationId}.
-    // HTTP 202 and 200 both carry the result body.
-    for (;;) {
-      const wait = nominalInterval * (JITTER_MIN + JITTER_SPAN * random());
-      const realElapsedSeconds = (Date.now() - startedAt) / 1000;
-      const elapsedSeconds = Math.max(realElapsedSeconds, sleptSeconds);
-      if (elapsedSeconds + wait > timeoutSeconds) {
-        throw new GeminaTimeoutError(correlationId, lastResult);
-      }
+/**
+ * The polling schedule every wait shares (contract §2): wait (starting at
+ * `initialIntervalSeconds`, x1.5 per attempt, capped at `maxIntervalSeconds`,
+ * jittered by [0.8, 1.2]), then poll, until `isDone` or the deadline. A wait
+ * that would cross `timeoutSeconds` throws `timeoutError` instead. A poll
+ * failure that `terminalFailure` doesn't claim is transient: the schedule
+ * goes on, and after 3 consecutive ones the last is rethrown unchanged; any
+ * successful poll resets the count.
+ */
+async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initial?: T): Promise<T> {
+  const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+  const initialIntervalSeconds = options.initialIntervalSeconds ?? DEFAULT_INITIAL_INTERVAL_SECONDS;
+  const maxIntervalSeconds = options.maxIntervalSeconds ?? DEFAULT_MAX_INTERVAL_SECONDS;
+  const sleepFn = options.sleepFn ?? defaultSleep;
+  const random = options.random ?? Math.random;
 
-      await sleepFn(wait);
-      sleptSeconds += wait;
+  const startedAt = Date.now();
+  let sleptSeconds = 0;
+  let nominalInterval = Math.min(initialIntervalSeconds, maxIntervalSeconds);
+  let last = initial;
+  let consecutivePollFailures = 0;
 
-      let polled: DocumentProcessingResultOutDTO | undefined;
-      try {
-        polled = await this.documents.getDocumentProcessingResultByCorrelationId({
-          correlationId,
-        });
-        consecutivePollFailures = 0;
-      } catch (error) {
-        const converted = await asProcessingErrorIfFailedResult(error);
-        if (converted instanceof GeminaProcessingError) {
-          // Terminal `failed` delivered as an HTTP error body — not transient.
-          throw converted;
-        }
-        // Transient poll failure (connection error / 5xx with a non-result
-        // body): the document is already submitted, so keep polling on the
-        // same backoff schedule and overall deadline. After
-        // MAX_CONSECUTIVE_POLL_FAILURES in a row, rethrow unchanged.
-        consecutivePollFailures += 1;
-        if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
-          throw error;
-        }
-      }
-
-      if (polled !== undefined) {
-        lastResult = polled;
-        if (isTerminal(polled.status)) {
-          return finalizeTerminal(polled);
-        }
-      }
-
-      nominalInterval = Math.min(nominalInterval * BACKOFF_MULTIPLIER, maxIntervalSeconds);
+  for (;;) {
+    const wait = nominalInterval * (JITTER_MIN + JITTER_SPAN * random());
+    const realElapsedSeconds = (Date.now() - startedAt) / 1000;
+    const elapsedSeconds = Math.max(realElapsedSeconds, sleptSeconds);
+    if (elapsedSeconds + wait > timeoutSeconds) {
+      throw steps.timeoutError(last);
     }
+
+    await sleepFn(wait);
+    sleptSeconds += wait;
+
+    let polled: { value: T } | undefined;
+    try {
+      polled = { value: await steps.poll() };
+      consecutivePollFailures = 0;
+    } catch (error) {
+      const terminal = steps.terminalFailure === undefined ? undefined : await steps.terminalFailure(error);
+      if (terminal !== undefined) {
+        throw terminal;
+      }
+      // Transient poll failure (connection error / 5xx with a non-result
+      // body): keep polling on the same backoff schedule and overall
+      // deadline. After MAX_CONSECUTIVE_POLL_FAILURES in a row, rethrow
+      // unchanged.
+      consecutivePollFailures += 1;
+      if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+        throw error;
+      }
+    }
+
+    if (polled !== undefined) {
+      last = polled.value;
+      if (steps.isDone(polled.value)) {
+        return polled.value;
+      }
+    }
+
+    nominalInterval = Math.min(nominalInterval * BACKOFF_MULTIPLIER, maxIntervalSeconds);
   }
 }
 

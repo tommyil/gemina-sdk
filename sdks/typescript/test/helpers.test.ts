@@ -1864,6 +1864,167 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 // ---------------------------------------------------------------------------
+// waitForProcessingResult — wait on a saved correlation id (0.19.0)
+// ---------------------------------------------------------------------------
+
+/** A ResponseError whose response carries `body` as JSON with `status`. */
+function httpErrorWithBody(body: unknown, status: number): ResponseError {
+  return new ResponseError(
+    new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    }),
+    'Response returned an error code',
+  );
+}
+
+/** A DocumentApi fake whose submits must never run and whose polls follow `script` (the last step repeats). */
+function makePollOnlyDocuments(script: Array<Error | DocumentProcessingResultOutDTO>): {
+  documents: DocumentApi;
+  polls: Array<{ correlationId: string }>;
+} {
+  const polls: Array<{ correlationId: string }> = [];
+  const fake = {
+    async createDocumentProcessingRequest() {
+      throw new Error('fake DocumentApi: waitForProcessingResult must not submit');
+    },
+    async createWebDocumentProcessingRequest() {
+      throw new Error('fake DocumentApi: waitForProcessingResult must not submit');
+    },
+    async getDocumentProcessingResultByCorrelationId(params: { correlationId: string }) {
+      polls.push(params);
+      const step = script[Math.min(polls.length, script.length) - 1];
+      if (step instanceof Error) {
+        throw step;
+      }
+      return step;
+    },
+  };
+  return { documents: fake as unknown as DocumentApi, polls };
+}
+
+const SAVED_CORRELATION_ID = '7d3e1f20-4b5c-4a6d-8e9f-0a1b2c3d4e5f';
+
+describe('GeminaClient.waitForProcessingResult', () => {
+  it('new: polls the saved id with GETs only until success, on the backoff schedule', async () => {
+    const success = makeResult(ResponseStatus.Success, SAVED_CORRELATION_ID);
+    const { documents, polls } = makePollOnlyDocuments([
+      makeResult(ResponseStatus.Pending, SAVED_CORRELATION_ID),
+      makeResult(ResponseStatus.InProcess, SAVED_CORRELATION_ID),
+      success,
+    ]);
+    const { sleepFn, waits } = makeFakeSleep();
+
+    const result = await makeClient(documents).waitForProcessingResult(SAVED_CORRELATION_ID, {
+      sleepFn,
+      random: () => 0.5, // jitter factor 1.0
+    });
+
+    expect(result).toBe(success);
+    expect(polls).toEqual([
+      { correlationId: SAVED_CORRELATION_ID },
+      { correlationId: SAVED_CORRELATION_ID },
+      { correlationId: SAVED_CORRELATION_ID },
+    ]);
+    expect(waits).toHaveLength(3);
+    expect(waits[0]).toBeCloseTo(2.0, 9);
+    expect(waits[1]).toBeCloseTo(3.0, 9);
+    expect(waits[2]).toBeCloseTo(4.5, 9);
+  });
+
+  it('new: a terminal partial result is returned', async () => {
+    const partial = makeResult(ResponseStatus.Partial, SAVED_CORRELATION_ID);
+    const { documents } = makePollOnlyDocuments([partial]);
+    const { sleepFn } = makeFakeSleep();
+
+    expect(await makeClient(documents).waitForProcessingResult(SAVED_CORRELATION_ID, { sleepFn })).toBe(partial);
+  });
+
+  it('new: a failed result served as a 500 raises GeminaProcessingError at once', async () => {
+    const failedBody = {
+      status: 'failed',
+      data: null,
+      meta: { correlationId: SAVED_CORRELATION_ID },
+      errors: [{ error_code: 'PROCESSING_ERROR', description: 'boom' }],
+    };
+    const { documents, polls } = makePollOnlyDocuments([httpErrorWithBody(failedBody, 500)]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(documents)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, { sleepFn, random: () => 0.5 })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaProcessingError);
+    expect((error as GeminaProcessingError).result.errors).toEqual(failedBody.errors);
+    expect(polls).toHaveLength(1);
+  });
+
+  it('new: a failed result in a 200 raises GeminaProcessingError', async () => {
+    const failed = makeResult(ResponseStatus.Failed, SAVED_CORRELATION_ID);
+    const { documents } = makePollOnlyDocuments([failed]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(documents)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, { sleepFn })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaProcessingError);
+    expect((error as GeminaProcessingError).result).toBe(failed);
+  });
+
+  it('new: the timeout carries the id and the last polled result', async () => {
+    const second = makeResult(ResponseStatus.InProcess, SAVED_CORRELATION_ID);
+    const { documents, polls } = makePollOnlyDocuments([
+      makeResult(ResponseStatus.Pending, SAVED_CORRELATION_ID),
+      second,
+    ]);
+    const { sleepFn } = makeFakeSleep();
+
+    // waits (jitter 1.0): 2 + 3 fit in 7s; the third (4.5) crosses the deadline.
+    const error = await makeClient(documents)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, { timeoutSeconds: 7, sleepFn, random: () => 0.5 })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect((error as GeminaTimeoutError).correlationId).toBe(SAVED_CORRELATION_ID);
+    expect((error as GeminaTimeoutError).lastResult).toBe(second);
+    expect(polls).toHaveLength(2);
+  });
+
+  it('new: a timeout before any poll carries no last result', async () => {
+    const { documents, polls } = makePollOnlyDocuments([makeResult(ResponseStatus.Pending)]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(documents)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, { timeoutSeconds: 1, sleepFn, random: () => 0.5 })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect((error as GeminaTimeoutError).correlationId).toBe(SAVED_CORRELATION_ID);
+    expect((error as GeminaTimeoutError).lastResult).toBeUndefined();
+    expect(polls).toHaveLength(0);
+  });
+
+  it('new: transient blips are retried, and three in a row rethrow the last unchanged', async () => {
+    const success = makeResult(ResponseStatus.Success, SAVED_CORRELATION_ID);
+    const blip = () => httpErrorWithBody('upstream connect error', 503);
+    const recovered = makePollOnlyDocuments([blip(), blip(), success]);
+    const { sleepFn } = makeFakeSleep();
+    expect(
+      await makeClient(recovered.documents).waitForProcessingResult(SAVED_CORRELATION_ID, { sleepFn, random: () => 0.5 }),
+    ).toBe(success);
+
+    const last = new TypeError('fetch failed (3)');
+    const failing = makePollOnlyDocuments([blip(), new TypeError('fetch failed (2)'), last]);
+    const error = await makeClient(failing.documents)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, { sleepFn, random: () => 0.5 })
+      .catch((e: unknown) => e);
+    expect(error).toBe(last);
+    expect(failing.polls).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // processDocument reads a failed submit as submitDocument does (0.19.0)
 // ---------------------------------------------------------------------------
 

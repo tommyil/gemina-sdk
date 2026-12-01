@@ -37,8 +37,9 @@ export class GeminaError extends Error {
 }
 
 /**
- * Thrown by `GeminaClient.processDocument` and `submitDocument` when
- * processing reaches the terminal `failed` status. `result.errors` carries
+ * Thrown by `GeminaClient.processDocument`, `submitDocument` and the waits
+ * on a processing result when processing reaches the terminal `failed`
+ * status. `result.errors` carries
  * the failure details (each entry's `error_code` and `description`), and
  * `result.meta.correlationId` the request's id when the API sent one.
  */
@@ -58,7 +59,8 @@ export class GeminaProcessingError extends GeminaError {
 }
 
 /**
- * Thrown by `GeminaClient.processDocument` when the overall polling deadline
+ * Thrown by `GeminaClient.processDocument`, `addExtractionsAndWait` and
+ * `waitForProcessingResult` when the overall polling deadline
  * (`timeoutSeconds`) is exceeded before a terminal status is reached.
  * Carries the `correlationId` (and the last seen non-terminal result) so
  * callers can resume polling themselves via

@@ -8,6 +8,7 @@ export type {
   DocumentSource,
   GeminaClientApis,
   GeminaClientOptions,
+  PollingOptions,
   ProcessDocumentOptions,
   SubmitDocumentOptions,
 } from './helpers';
