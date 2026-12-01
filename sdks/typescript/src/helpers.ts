@@ -25,6 +25,7 @@ import {
   type Middleware,
   type ModelType,
   type QueryMetaDTO,
+  type RetrievalQueryOutDTO,
   type UploadExtractionTypeEnum,
 } from './generated';
 import {
@@ -143,8 +144,9 @@ export interface ProcessDocumentOptions extends SubmitDocumentOptions, PollingOp
 /** Options for `GeminaClient.waitForIndexingReady`: the scope's end user plus polling knobs. */
 export interface IndexingWaitOptions extends PollingOptions {
   /**
-   * The end user the document was submitted for. Leave it out only on a
-   * client built with a session token pinned to an end user, which supplies it.
+   * The end user the document was uploaded with (the submit's `endUserId`).
+   * Leave it out only on a client whose session token is pinned to that end
+   * user: the token then supplies it on the query.
    */
   endUserId?: string;
 }
@@ -487,13 +489,17 @@ export class GeminaClient {
    *   with an `errors` list of objects, any HTTP status: a 409 conflict, a
    *   401, a 429) throws it too, with the response's `httpStatus` and
    *   `responseBody`, as `submitDocument` does.
+   * - A 2xx submit body that is not a JSON object, or that the result model
+   *   can't read → throws {@link GeminaError} (malformed), with
+   *   `httpStatus` and `responseBody`.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} (carries
    *   `correlationId` so you can resume polling yourself, with
    *   {@link GeminaClient.waitForProcessingResult}).
-   * - Transient poll errors (connection blips, 5xx without a result body)
-   *   are retried on the same backoff/deadline; after 3 consecutive
-   *   failures the last error is rethrown unchanged. Submit errors are
-   *   never retried.
+   * - Transient poll errors (connection blips, 5xx without a result body,
+   *   the failed envelope with `meta: null` such as a 401 or 429) are
+   *   retried on the same backoff/deadline; after 3 consecutive failures
+   *   the last error is rethrown unchanged. Submit errors are never
+   *   retried.
    *
    * @param source          A `Blob`/`File`, or `{ url }` for a web document.
    * @param extractionTypes Non-empty list of extraction types to run. Typed as
@@ -509,7 +515,7 @@ export class GeminaClient {
   ): Promise<DocumentProcessingResultOutDTO> {
     let submitted: DocumentProcessingResultOutDTO;
     try {
-      submitted = await this.postDocument(this.documents, source, extractionTypes, options);
+      submitted = await this.postDocument(this.submitCapture() ?? this.documents, source, extractionTypes, options);
     } catch (error) {
       throw await submitFailure(error);
     }
@@ -540,7 +546,10 @@ export class GeminaClient {
    *   throws {@link GeminaError} (malformed server response).
    * - The API's failed envelope (`status: "failed"` with an `errors` list of
    *   objects), whatever the HTTP status → throws
-   *   {@link GeminaProcessingError} carrying the result.
+   *   {@link GeminaProcessingError} carrying the result. An envelope on an
+   *   HTTP error that the result model can't read (`data.extractions` not a
+   *   list, say) → throws {@link GeminaError} (malformed), its `cause` the
+   *   reader's `TypeError`.
    * - Any other non-2xx response → the generated `ResponseError`. The helper
    *   has read its body, so its `response` is a buffered copy with the same
    *   status, statusText, headers and body.
@@ -564,9 +573,7 @@ export class GeminaClient {
     extractionTypes: UploadExtractionTypeEnum[],
     options: SubmitDocumentOptions = {},
   ): Promise<DocumentProcessingResultOutDTO> {
-    // On the SDK's own transport each submit gets its own capture of the
-    // response, so the rules below read the body exactly as received.
-    const capture = this.apiOverrides.documents === undefined ? new SubmitResponseCapture(this.configuration) : undefined;
+    const capture = this.submitCapture();
     const documents = capture ?? this.documents;
 
     let submitted: DocumentProcessingResultOutDTO;
@@ -576,6 +583,15 @@ export class GeminaClient {
       throw await submitFailure(error);
     }
     return acceptSubmission(submitted, capture?.response);
+  }
+
+  /**
+   * A fresh capture of one submit's response on the SDK's own transport, so
+   * the submit's rules read the body exactly as received; `undefined` when
+   * a `DocumentApi` was injected, which is then called as it is.
+   */
+  private submitCapture(): SubmitResponseCapture | undefined {
+    return this.apiOverrides.documents === undefined ? new SubmitResponseCapture(this.configuration) : undefined;
   }
 
   /**
@@ -700,31 +716,43 @@ export class GeminaClient {
    * `maxIntervalSeconds`, each jittered by a factor in [0.8, 1.2].
    *
    * - `success`, `partial`, `empty` → returns the result (check `status`).
-   * - `failed` (also when served as an HTTP 500) → throws
-   *   {@link GeminaProcessingError} carrying the result.
+   * - `failed` → throws {@link GeminaProcessingError} carrying the result;
+   *   also when served as an HTTP error whose body is that result, with
+   *   `meta` an object.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} with
    *   `correlationId` and the last polled result (`undefined` if no poll
-   *   succeeded).
-   * - Transient poll errors are retried on the same schedule; after 3
-   *   consecutive failures the last error is rethrown unchanged.
+   *   succeeded). Each wait is cut to the time left, no request is sent
+   *   after the deadline, and a request still running then is aborted; a
+   *   failed request that ends past the deadline is this timeout too.
+   * - Transient poll errors (a connection blip, a 5xx without a result
+   *   body, the API's failed envelope with `meta: null` such as a 401 or
+   *   429, a `failed` body the result model can't read) are retried on the
+   *   same schedule; after 3 consecutive failures the last error is
+   *   rethrown unchanged.
    *
    * @param correlationId The request's correlation id.
    * @param options       Polling knobs.
+   * @throws GeminaError on an empty `correlationId`, before any request.
    */
   async waitForProcessingResult(
     correlationId: string,
     options: PollingOptions = {},
   ): Promise<DocumentProcessingResultOutDTO> {
+    if (typeof correlationId !== 'string' || correlationId === '') {
+      throw new GeminaError('correlationId must be a non-empty string');
+    }
     return this.pollUntilTerminal(correlationId, options);
   }
 
   /**
    * Wait until one document is searchable, and return the query meta that
    * says so. The scope is exact: the document's `externalId` and the end user
-   * it was submitted for (`options.endUserId`, or the end user a session
-   * token is pinned to). A document submitted without an end user is never
-   * reported ready, and a scope that matches no document reads `preparing`
-   * until the timeout.
+   * it was uploaded with (the submit's `endUserId`; document submits take an
+   * API key, so the end user comes from the request). Pass that end user as
+   * `options.endUserId`; leave it out only on a client whose session token is
+   * pinned to that end user, which then supplies it on the query. A document
+   * uploaded without an end user is never reported ready, and a scope that
+   * matches no document reads `preparing` until the timeout.
    *
    * Each poll is one `retrieval.retrievalQuery` with
    * `{ mode: 'structured', limit: 1, filters: { externalId, endUserId } }`,
@@ -734,13 +762,16 @@ export class GeminaClient {
    * - `ready` → returns the meta;
    * - `preparing` → waits and queries again;
    * - `unavailable` → throws {@link GeminaIndexingError} (`unavailable`) at
-   *   once: a failed extraction, no indexable content, or indexing skipped;
+   *   once: readiness failed for that scope (a failed extraction, no
+   *   indexable content, or indexing skipped) and it will not become ready;
+   *   ordinary search over results already indexed may still work;
    * - missing → throws it (`no_state`) at once: the query wasn't an exact
    *   scope, so pass `endUserId` or use a pinned session token;
    * - any other value → throws it (`unknown_state`) at once.
-   * Deadline exceeded → throws it (`timeout`) with the last meta. Query
-   * errors are retried like poll errors: after 3 consecutive failures (a
-   * 429, say) the last is rethrown unchanged.
+   * A response with no `meta` at all throws {@link GeminaError} (malformed
+   * server response) at once. Deadline exceeded → throws it (`timeout`)
+   * with the last meta. Query errors are retried like poll errors: after 3
+   * consecutive failures (a 429, say) the last is rethrown unchanged.
    *
    * @param externalId The document's `externalId`, exactly as submitted.
    * @param options    `endUserId` and polling knobs.
@@ -757,20 +788,25 @@ export class GeminaClient {
     const scope = indexingScope(externalId, endUserId);
     const fail = (reason: GeminaIndexingReason, message: string, meta?: QueryMetaDTO) =>
       new GeminaIndexingError(reason, message, externalId, endUserId, meta);
-    const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
 
-    return pollUntil<QueryMetaDTO>(options, {
-      poll: async () =>
-        (
-          await this.retrieval.retrievalQuery({
+    const response = await pollUntil<RetrievalQueryOutDTO>(options, {
+      poll: (signal) =>
+        this.retrieval.retrievalQuery(
+          {
             retrievalQueryInDTO: {
               mode: 'structured',
               limit: 1,
               filters: endUserId === undefined ? { externalId } : { externalId, endUserId },
             },
-          })
-        ).meta,
-      isDone: (meta) => {
+          },
+          { signal },
+        ),
+      isDone: ({ meta }) => {
+        // The generated reader leaves a missing `meta` undefined. Decided
+        // here, not in `poll`, so it ends the wait at once.
+        if (meta == null) {
+          throw new GeminaError('Malformed server response: the retrieval query response has no meta');
+        }
         switch (meta.indexingState) {
           case 'ready':
             return true;
@@ -799,14 +835,15 @@ export class GeminaClient {
             );
         }
       },
-      timeoutError: (lastMeta) =>
+      timeoutError: (last, timeoutSeconds) =>
         fail(
           'timeout',
           `Timed out after ${timeoutSeconds}s waiting for ${scope} to be ready to search ` +
-            `(last state: ${lastMeta?.indexingState ?? 'none'}). A scope that matches no document stays "preparing".`,
-          lastMeta,
+            `(last state: ${last?.meta.indexingState ?? 'none'}). A scope that matches no document stays "preparing".`,
+          last?.meta,
         ),
     });
+    return response.meta;
   }
 
   /**
@@ -824,7 +861,7 @@ export class GeminaClient {
       options,
       {
         // HTTP 202 and 200 both carry the result body.
-        poll: () => this.documents.getDocumentProcessingResultByCorrelationId({ correlationId }),
+        poll: (signal) => this.documents.getDocumentProcessingResultByCorrelationId({ correlationId }, { signal }),
         isDone: (polled) => isTerminal(polled.status),
         // Terminal `failed` delivered as an HTTP error body — not transient.
         terminalFailure: async (error) => {
@@ -841,24 +878,30 @@ export class GeminaClient {
 
 /** One wait's poll, its terminal decision and its errors, for {@link pollUntil}. */
 interface PollSteps<T> {
-  /** One attempt (a request). Its errors are poll failures. */
-  poll: () => Promise<T>;
+  /**
+   * One attempt (a request), aborted by `signal` when the deadline passes.
+   * Its errors, the abort among them, are poll failures.
+   */
+  poll: (signal: AbortSignal) => Promise<T>;
   /** Whether `value` ends the wait; throws to end it with an error. */
   isDone: (value: T) => boolean;
   /** The error to throw now for a poll failure, or `undefined` when it is transient. */
   terminalFailure?: (error: unknown) => Promise<unknown>;
-  /** The error for a passed deadline, given the last value seen. */
-  timeoutError: (last: T | undefined) => Error;
+  /** The error for a passed deadline, given the last value seen and the resolved `timeoutSeconds`. */
+  timeoutError: (last: T | undefined, timeoutSeconds: number) => Error;
 }
 
 /**
  * The polling schedule every wait shares (contract §2): wait (starting at
- * `initialIntervalSeconds`, x1.5 per attempt, capped at `maxIntervalSeconds`,
- * jittered by [0.8, 1.2]), then poll, until `isDone` or the deadline. A wait
- * that would cross `timeoutSeconds` throws `timeoutError` instead. A poll
- * failure that `terminalFailure` doesn't claim is transient: the schedule
- * goes on, and after 3 consecutive ones the last is rethrown unchanged; any
- * successful poll resets the count.
+ * `initialIntervalSeconds` capped at `maxIntervalSeconds`, x1.5 per attempt,
+ * jittered by [0.8, 1.2]), then poll, until `isDone` or the deadline. Each
+ * wait is cut to the time left; once none is left, before a wait or a poll,
+ * `timeoutError` is thrown, so no request is sent after the deadline, and a
+ * request still running at the deadline is aborted. A poll failure that
+ * `terminalFailure` doesn't claim is transient: past the deadline it is
+ * `timeoutError`, before it the schedule goes on, and after 3 consecutive
+ * ones the last is rethrown unchanged; any successful poll resets the
+ * count.
  */
 async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initial?: T): Promise<T> {
   const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
@@ -867,31 +910,46 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
   const sleepFn = options.sleepFn ?? defaultSleep;
   const random = options.random ?? Math.random;
 
-  const startedAt = Date.now();
-  let sleptSeconds = 0;
+  const startedAt = performance.now();
+  // Elapsed time is the real time plus any part of a wait the clock didn't
+  // see pass: an injected sleepFn may return at once, and its waits still
+  // count, so a wait cut to the time left always ends at the deadline.
+  let unseenWaitSeconds = 0;
+  const remainingSeconds = () =>
+    timeoutSeconds - ((performance.now() - startedAt) / 1000 + unseenWaitSeconds);
   let nominalInterval = Math.min(initialIntervalSeconds, maxIntervalSeconds);
   let last = initial;
   let consecutivePollFailures = 0;
 
   for (;;) {
-    const wait = nominalInterval * (JITTER_MIN + JITTER_SPAN * random());
-    const realElapsedSeconds = (Date.now() - startedAt) / 1000;
-    const elapsedSeconds = Math.max(realElapsedSeconds, sleptSeconds);
-    if (elapsedSeconds + wait > timeoutSeconds) {
-      throw steps.timeoutError(last);
+    let remaining = remainingSeconds();
+    if (remaining <= 0) {
+      throw steps.timeoutError(last, timeoutSeconds);
     }
-
+    const wait = Math.min(nominalInterval * (JITTER_MIN + JITTER_SPAN * random()), remaining);
+    const sleptAt = performance.now();
     await sleepFn(wait);
-    sleptSeconds += wait;
+    unseenWaitSeconds += Math.max(0, wait - (performance.now() - sleptAt) / 1000);
+    nominalInterval = Math.min(nominalInterval * BACKOFF_MULTIPLIER, maxIntervalSeconds);
+
+    remaining = remainingSeconds();
+    if (remaining <= 0) {
+      throw steps.timeoutError(last, timeoutSeconds);
+    }
 
     let polled: { value: T } | undefined;
     try {
-      polled = { value: await steps.poll() };
+      polled = { value: await steps.poll(AbortSignal.timeout(abortDelayMs(remaining))) };
       consecutivePollFailures = 0;
     } catch (error) {
       const terminal = steps.terminalFailure === undefined ? undefined : await steps.terminalFailure(error);
       if (terminal !== undefined) {
         throw terminal;
+      }
+      // A failure that ends past the deadline (the request aborted at it,
+      // say) is the timeout, whatever the count.
+      if (remainingSeconds() <= 0) {
+        throw steps.timeoutError(last, timeoutSeconds);
       }
       // Transient poll failure (connection error / 5xx with a non-result
       // body): keep polling on the same backoff schedule and overall
@@ -909,9 +967,19 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
         return polled.value;
       }
     }
-
-    nominalInterval = Math.min(nominalInterval * BACKOFF_MULTIPLIER, maxIntervalSeconds);
   }
+}
+
+/** The largest delay a Node timer keeps; a longer one fires after 1 ms instead. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/**
+ * `seconds` as an `AbortSignal.timeout` delay: whole milliseconds (Node
+ * refuses a fraction), rounded up so the abort never comes before the
+ * deadline, and at most the longest delay a timer keeps.
+ */
+function abortDelayMs(seconds: number): number {
+  return Math.min(Math.ceil(seconds * 1000), MAX_TIMER_DELAY_MS);
 }
 
 /** The scope a readiness wait names in its errors. */
@@ -991,13 +1059,16 @@ async function submitFailure(error: unknown): Promise<unknown> {
 }
 
 /**
- * The poll's reading of an error: the API reports a terminally-failed
- * document as an HTTP 500 whose body IS a `DocumentProcessingResultOutDTO`
- * with `status: "failed"` — so the generated client throws `ResponseError`
- * before terminal handling can see it. If `error` is that specific shape, return the contract-mandated
- * `GeminaProcessingError` carrying the parsed result; otherwise return the
- * original error, whose `response` is now the buffered copy `readErrorBody`
- * leaves. Callers `throw` whatever comes back.
+ * The poll's reading of an error (contract §2 step 4a): the API reports a
+ * terminally-failed document as an HTTP 500 whose body IS a
+ * `DocumentProcessingResultOutDTO` with `status: "failed"`, so the generated
+ * client throws `ResponseError` before terminal handling can see it. Such a
+ * body, with `meta` a JSON object, becomes the `GeminaProcessingError`
+ * carrying the parsed result. Anything else returns the original error,
+ * whose `response` is now the buffered copy `readErrorBody` leaves: the
+ * API's envelope with `meta: null` (a 401 or 429 while polling), and a
+ * `failed` body the result model can't read. Callers `throw` whatever comes
+ * back.
  */
 async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown> {
   if (!(error instanceof ResponseError)) {
@@ -1005,10 +1076,11 @@ async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown>
   }
   const body = await readErrorBody(error);
   const json = body === undefined ? undefined : parseJsonObject(body);
-  if (json === undefined || json.status !== ResponseStatus.Failed) {
+  if (json === undefined || json.status !== ResponseStatus.Failed || !isJsonObject(json.meta)) {
     return error; // not a processing result
   }
-  return new GeminaProcessingError(DocumentProcessingResultOutDTOFromJSON(json));
+  const read = readResult(json);
+  return read.ok ? new GeminaProcessingError(read.result) : error;
 }
 
 /**
@@ -1088,16 +1160,18 @@ function keepOrigin(copy: Response, original: Response): Response {
 }
 
 /**
- * The SDK's own `DocumentApi` for one `submitDocument` call: the generated
- * submit calls, which also record the 2xx response they read. The status is
- * known before anything is read. A non-2xx never gets here: the generated
- * client raises its `ResponseError` with the body untouched, and
- * `submitDocument` reads it. A 2xx body is read once (`readBodyOnce`), and
- * the generated reader parses the buffered copy; a body that is not a JSON
- * object is refused before that reader runs, since there is no result in it.
- * A 2xx body that can't be read raises the generated `ResponseError` for the
- * response, its `cause` the read failure, so the status and headers stay
- * with the caller.
+ * The SDK's own `DocumentApi` for one `submitDocument` or `processDocument`
+ * submit: the generated submit calls, which also record the 2xx response
+ * they read. The status is known before anything is read. A non-2xx never
+ * gets here: the generated client raises its `ResponseError` with the body
+ * untouched, and the helper reads it. A 2xx body is read once
+ * (`readBodyOnce`) and the generated reader parses the buffered copy. A body
+ * that is not a JSON object is refused before that reader runs, as the
+ * malformed-response `GeminaError`, since there is no result in it; so is
+ * one the reader can't read (its `TypeError` the `cause`): no model error
+ * leaves the helper. A 2xx body that can't be read
+ * raises the generated `ResponseError` for the response, its `cause` the
+ * read failure, so the status and headers stay with the caller.
  */
 class SubmitResponseCapture extends DocumentApi {
   response: GeminaErrorResponse | undefined;
@@ -1138,7 +1212,19 @@ class SubmitResponseCapture extends DocumentApi {
       );
     }
     response.raw = read.response;
-    return response.value();
+    try {
+      return await response.value();
+    } catch (failure) {
+      // The body is a JSON object, so the only failure left is the generated
+      // result reader's TypeError for a field of the wrong shape.
+      if (failure instanceof TypeError) {
+        throw Object.assign(
+          new GeminaError('Malformed server response: the result model cannot read the submit response body', captured),
+          { cause: failure },
+        );
+      }
+      throw failure;
+    }
   }
 }
 
@@ -1185,19 +1271,42 @@ function acceptSubmission(
  * `status: "failed"` and an `errors` list of JSON objects, sent with any HTTP
  * status and with `meta` null or not. Returns the `GeminaProcessingError` for
  * such a body, its result read from a copy in which a missing `data` is null
- * and a missing or null `meta` is `{}`; `undefined` for any other body.
+ * and a missing or null `meta` is `{}`; the malformed-response `GeminaError`,
+ * its `cause` the reader's error, when the result model can't read that copy;
+ * `undefined` for any other body.
  */
-function failedEnvelopeError(response: GeminaErrorResponse): GeminaProcessingError | undefined {
+function failedEnvelopeError(response: GeminaErrorResponse): GeminaError | undefined {
   const json = parseJsonObject(response.body);
   if (json === undefined || json.status !== ResponseStatus.Failed || !isListOfObjects(json.errors)) {
     return undefined;
   }
-  const result = DocumentProcessingResultOutDTOFromJSON({
-    ...json,
-    data: json.data ?? null,
-    meta: json.meta ?? {},
-  });
-  return new GeminaProcessingError(result, undefined, response);
+  const read = readResult({ ...json, data: json.data ?? null, meta: json.meta ?? {} });
+  if (!read.ok) {
+    return Object.assign(
+      new GeminaError('Malformed server response: a failed envelope the result model cannot read', response),
+      { cause: read.failure },
+    );
+  }
+  return new GeminaProcessingError(read.result, undefined, response);
+}
+
+/**
+ * `json` read as a processing result by the generated reader, which throws a
+ * `TypeError` for a field of the wrong shape (`data.extractions` that is not
+ * a list, say): that gives `ok: false` with the error. A date it can't parse
+ * is read as an invalid `Date`, not refused.
+ */
+function readResult(
+  json: Record<string, unknown>,
+): { ok: true; result: DocumentProcessingResultOutDTO } | { ok: false; failure: TypeError } {
+  try {
+    return { ok: true, result: DocumentProcessingResultOutDTOFromJSON(json) };
+  } catch (failure) {
+    if (failure instanceof TypeError) {
+      return { ok: false, failure };
+    }
+    throw failure;
+  }
 }
 
 /** The body as a JSON object, or `undefined` when it is not JSON or not an object. */

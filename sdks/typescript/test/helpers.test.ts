@@ -209,7 +209,8 @@ describe('GeminaClient.processDocument', () => {
     const { sleepFn } = makeFakeSleep();
 
     // random=0.5 -> jitter factor 1.0 -> waits 2, 3, 4.5, ...
-    // timeout 7s: waits 2 (total 2) and 3 (total 5) fit; 4.5 would cross -> throw.
+    // timeout 7s: waits 2 (total 2) and 3 (total 5) each end in a poll; the
+    // third wait is capped at the 2s left, and no poll follows it.
     const promise = makeClient(documents).processDocument(BLOB_SOURCE, EXTRACTION_TYPES, {
       timeoutSeconds: 7,
       sleepFn,
@@ -976,7 +977,7 @@ describe('GeminaClient.processDocument — transient poll failures are retried',
     ]);
     const { sleepFn } = makeFakeSleep();
 
-    // waits (jitter 1.0): 2 + 3 fit in 7s; the third wait (4.5) crosses -> timeout.
+    // waits (jitter 1.0): 2 + 3 fit in 7s; the third is capped at the 2s left -> timeout.
     const error = await makeClient(documents)
       .processDocument(BLOB_SOURCE, EXTRACTION_TYPES, {
         timeoutSeconds: 7,
@@ -1984,7 +1985,7 @@ describe('GeminaClient.waitForProcessingResult', () => {
     ]);
     const { sleepFn } = makeFakeSleep();
 
-    // waits (jitter 1.0): 2 + 3 fit in 7s; the third (4.5) crosses the deadline.
+    // waits (jitter 1.0): 2 + 3 fit in 7s; the third is capped at the 2s left.
     const error = await makeClient(documents)
       .waitForProcessingResult(SAVED_CORRELATION_ID, { timeoutSeconds: 7, sleepFn, random: () => 0.5 })
       .catch((e: unknown) => e);
@@ -1992,13 +1993,16 @@ describe('GeminaClient.waitForProcessingResult', () => {
     expect(error).toBeInstanceOf(GeminaTimeoutError);
     expect((error as GeminaTimeoutError).correlationId).toBe(SAVED_CORRELATION_ID);
     expect((error as GeminaTimeoutError).lastResult).toBe(second);
+    expect((error as GeminaTimeoutError).message).toContain('waitForProcessingResult');
+    expect((error as GeminaTimeoutError).message).toContain(SAVED_CORRELATION_ID);
     expect(polls).toHaveLength(2);
   });
 
-  it('new: a timeout before any poll carries no last result', async () => {
+  it('new: an oversized first wait is capped at the deadline, then the timeout, with no poll and no last result', async () => {
     const { documents, polls } = makePollOnlyDocuments([makeResult(ResponseStatus.Pending)]);
-    const { sleepFn } = makeFakeSleep();
+    const { sleepFn, waits } = makeFakeSleep();
 
+    // The first wait (2s) is longer than the whole 1s budget: it is cut to 1s.
     const error = await makeClient(documents)
       .waitForProcessingResult(SAVED_CORRELATION_ID, { timeoutSeconds: 1, sleepFn, random: () => 0.5 })
       .catch((e: unknown) => e);
@@ -2006,6 +2010,22 @@ describe('GeminaClient.waitForProcessingResult', () => {
     expect(error).toBeInstanceOf(GeminaTimeoutError);
     expect((error as GeminaTimeoutError).correlationId).toBe(SAVED_CORRELATION_ID);
     expect((error as GeminaTimeoutError).lastResult).toBeUndefined();
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeCloseTo(1, 3); // 1s less the real time the call took
+    expect(polls).toHaveLength(0);
+  });
+
+  it('new: an empty correlation id is rejected before any request', async () => {
+    const { documents, polls } = makePollOnlyDocuments([makeResult(ResponseStatus.Pending)]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(documents)
+      .waitForProcessingResult('', { sleepFn, random: () => 0.5 })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaError);
+    expect(error).not.toBeInstanceOf(GeminaTimeoutError);
+    expect((error as GeminaError).message).toContain('correlationId');
     expect(polls).toHaveLength(0);
   });
 
@@ -2233,6 +2253,21 @@ describe('GeminaClient.waitForIndexingReady', () => {
     expect(failing.queries).toHaveLength(3);
   });
 
+  it('new: a query response without meta is the malformed-response error, at once', async () => {
+    const { outcome, requests } = await withScriptedServer([{ status: 200, body: '{"items":[]}' }], (baseUrl) =>
+      new GeminaClient('test-api-key', baseUrl)
+        .waitForIndexingReady('inv-42', { endUserId: 'user-7', sleepFn: async () => undefined })
+        .catch((e: unknown) => e),
+    );
+
+    expect(outcome).toBeInstanceOf(GeminaError);
+    expect(outcome).not.toBeInstanceOf(GeminaIndexingError);
+    expect((outcome as GeminaError).message).toBe(
+      'Malformed server response: the retrieval query response has no meta',
+    );
+    expect(requests).toHaveLength(1);
+  });
+
   it('new: an empty externalId is rejected before any request', async () => {
     const { retrieval, queries } = makeFakeRetrieval([indexingMeta('ready')]);
 
@@ -2287,4 +2322,291 @@ describe('GeminaClient.processDocument — failed submit envelope', () => {
       expect(await error.response.text()).toBe(body);
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// One deadline rule for every wait (contract §2 "One wait schedule", 0.19.0)
+// ---------------------------------------------------------------------------
+
+describe('pollUntil — the deadline', () => {
+  it('new: the first wait honours maxIntervalSeconds', async () => {
+    const { documents } = makePollOnlyDocuments([makeResult(ResponseStatus.Success, SAVED_CORRELATION_ID)]);
+    const { sleepFn, waits } = makeFakeSleep();
+
+    await makeClient(documents).waitForProcessingResult(SAVED_CORRELATION_ID, {
+      initialIntervalSeconds: 60,
+      maxIntervalSeconds: 5,
+      sleepFn,
+      random: () => 0.5, // jitter factor 1.0
+    });
+
+    expect(waits).toEqual([5]);
+  });
+
+  it('new: a request slower than the budget ends the wait with the timeout, and no request follows it', async () => {
+    const pending = makeResult(ResponseStatus.Pending, SAVED_CORRELATION_ID);
+    const inits: unknown[] = [];
+    const fake = {
+      // Ignores the abort signal: a transport that can't be cut still ends
+      // in the timeout, because real time is past the deadline.
+      async getDocumentProcessingResultByCorrelationId(_params: unknown, init: unknown) {
+        inits.push(init);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return pending;
+      },
+    } as unknown as DocumentApi;
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(fake)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, {
+        timeoutSeconds: 0.2,
+        initialIntervalSeconds: 0.01,
+        sleepFn,
+        random: () => 0.5,
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect((error as GeminaTimeoutError).lastResult).toBe(pending);
+    expect(inits).toHaveLength(1);
+    expect((inits[0] as RequestInit).signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('new: a third failure in a row that ends past the deadline is the timeout, not the failure', async () => {
+    const blip = () => httpErrorWithBody('upstream connect error', 503);
+    let attempts = 0;
+    const fake = {
+      async getDocumentProcessingResultByCorrelationId() {
+        attempts++;
+        if (attempts < 3) {
+          throw blip();
+        }
+        // The third attempt fails only after the whole budget has gone by.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        throw new TypeError('fetch failed');
+      },
+    } as unknown as DocumentApi;
+    const { sleepFn } = makeFakeSleep();
+
+    const error = await makeClient(fake)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, {
+        timeoutSeconds: 0.2,
+        initialIntervalSeconds: 0.01,
+        sleepFn,
+        random: () => 0.5,
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect((error as GeminaTimeoutError).lastResult).toBeUndefined();
+    expect(attempts).toBe(3);
+  });
+
+  it('new: a third failed readiness query in a row that ends past the deadline is the timeout', async () => {
+    const blip = () => httpErrorWithBody('upstream connect error', 503);
+    let attempts = 0;
+    const fake = {
+      async retrievalQuery() {
+        attempts++;
+        if (attempts < 3) {
+          throw blip();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        throw new TypeError('fetch failed');
+      },
+    } as unknown as RetrievalApi;
+    const { sleepFn } = makeFakeSleep();
+
+    const error = indexingError(
+      await indexingClient(fake)
+        .waitForIndexingReady('inv-42', {
+          endUserId: 'user-7',
+          timeoutSeconds: 0.2,
+          initialIntervalSeconds: 0.01,
+          sleepFn,
+          random: () => 0.5,
+        })
+        .catch((e: unknown) => e),
+    );
+
+    expect(error.reason).toBe('timeout');
+    expect(attempts).toBe(3);
+  });
+
+  it('new: on the wire, a result poll that never answers is cut at the deadline', async () => {
+    let requests = 0;
+    const server = createServer(() => {
+      requests++; // never answers
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const startedAt = performance.now();
+      const error = await new GeminaClient('test-api-key', `http://127.0.0.1:${port}`)
+        .waitForProcessingResult(SAVED_CORRELATION_ID, { timeoutSeconds: 0.5, initialIntervalSeconds: 0.05 })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(GeminaTimeoutError);
+      expect((error as GeminaTimeoutError).lastResult).toBeUndefined();
+      expect(performance.now() - startedAt).toBeLessThan(3000);
+      expect(requests).toBeGreaterThanOrEqual(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('new: on the wire, a readiness query that never answers is cut at the deadline', async () => {
+    let requests = 0;
+    const server = createServer(() => {
+      requests++; // never answers
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const startedAt = performance.now();
+      const error = indexingError(
+        await new GeminaClient('test-api-key', `http://127.0.0.1:${port}`)
+          .waitForIndexingReady('inv-42', { endUserId: 'user-7', timeoutSeconds: 0.5, initialIntervalSeconds: 0.05 })
+          .catch((e: unknown) => e),
+      );
+
+      expect(error.reason).toBe('timeout');
+      expect(performance.now() - startedAt).toBeLessThan(3000);
+      expect(requests).toBeGreaterThanOrEqual(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The poll's reading of a failed body (contract §2 step 4a, 0.19.0)
+// ---------------------------------------------------------------------------
+
+describe('polling a failed body: only a result with meta is terminal', () => {
+  /** processDocument's fake: the submit is accepted, the polls follow `script`. */
+  function acceptedThenPolls(script: Array<Error | DocumentProcessingResultOutDTO>): {
+    documents: DocumentApi;
+    polls: Array<{ correlationId: string }>;
+  } {
+    const { documents, polls } = makePollOnlyDocuments(script);
+    const fake = {
+      async createDocumentProcessingRequest() {
+        return makeResult(ResponseStatus.Pending, SAVED_CORRELATION_ID);
+      },
+      getDocumentProcessingResultByCorrelationId: documents.getDocumentProcessingResultByCorrelationId,
+    };
+    return { documents: fake as unknown as DocumentApi, polls };
+  }
+
+  const waits = {
+    processDocument: (documents: DocumentApi) =>
+      makeClient(documents).processDocument(BLOB_SOURCE, EXTRACTION_TYPES, makeFakeSleep()),
+    waitForProcessingResult: (documents: DocumentApi) =>
+      makeClient(documents).waitForProcessingResult(SAVED_CORRELATION_ID, makeFakeSleep()),
+  };
+
+  for (const [helper, run] of Object.entries(waits)) {
+    for (const [status, code] of [
+      [401, 'AUTHENTICATION_ERROR'],
+      [429, 'RATE_LIMIT_ERROR'],
+    ] as const) {
+      it(`new: ${helper} retries a ${status} envelope with meta null, and the third in a row is rethrown unchanged`, async () => {
+        const envelope = () => httpErrorWithBody(failedEnvelope(code, 'try again', null), status);
+        const last = envelope();
+        const { documents, polls } = acceptedThenPolls([envelope(), envelope(), last]);
+
+        const error = await run(documents).catch((e: unknown) => e);
+
+        expect(error).toBe(last);
+        expect(nativeError(error).response.status).toBe(status);
+        expect(polls).toHaveLength(3);
+      });
+
+      it(`new: ${helper} recovers after a ${status} envelope with meta null`, async () => {
+        const success = makeResult(ResponseStatus.Success, SAVED_CORRELATION_ID);
+        const envelope = httpErrorWithBody(failedEnvelope(code, 'try again', null), status);
+        const { documents, polls } = acceptedThenPolls([envelope, success]);
+
+        expect(await run(documents)).toBe(success);
+        expect(polls).toHaveLength(2);
+      });
+    }
+
+    it(`new: ${helper} keeps the native error for a failed body the result model can't read`, async () => {
+      const unreadable = () =>
+        httpErrorWithBody(
+          { status: 'failed', errors: [{}], meta: { correlationId: SAVED_CORRELATION_ID }, data: { extractions: 1 } },
+          500,
+        );
+      const last = unreadable();
+      const { documents, polls } = acceptedThenPolls([unreadable(), unreadable(), last]);
+
+      const error = await run(documents).catch((e: unknown) => e);
+
+      expect(error).toBe(last);
+      expect(polls).toHaveLength(3);
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// An unknown processing status is not terminal (contract §2, 0.19.0)
+// ---------------------------------------------------------------------------
+
+describe('GeminaClient.processDocument — an unknown status', () => {
+  const unknown = (correlationId: string | null) =>
+    ({ ...makeResult(ResponseStatus.Pending, correlationId), status: 'queued_for_review' }) as unknown as DocumentProcessingResultOutDTO;
+
+  it('guard: an unknown submit status with a correlation id is polled, and an unknown polled status keeps polling', async () => {
+    const success = makeResult(ResponseStatus.Success);
+    const { documents, calls } = makeFakeDocuments(unknown(CORRELATION_ID), [unknown(CORRELATION_ID), success]);
+
+    const result = await makeClient(documents).processDocument(BLOB_SOURCE, EXTRACTION_TYPES, makeFakeSleep());
+
+    expect(result).toBe(success);
+    expect(calls.polls).toHaveLength(2);
+  });
+
+  it('guard: an unknown submit status without a correlation id is malformed', async () => {
+    const { documents, calls } = makeFakeDocuments(unknown(null), [makeResult(ResponseStatus.Success)]);
+
+    const error = await makeClient(documents)
+      .processDocument(BLOB_SOURCE, EXTRACTION_TYPES, makeFakeSleep())
+      .catch((e: unknown) => e);
+
+    malformedError(error);
+    expect(calls.polls).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A failed envelope the result model can't read, on the submit (0.19.0)
+// ---------------------------------------------------------------------------
+
+describe('a submit body the result model cannot read', () => {
+  const UNREADABLE = '{"status":"failed","errors":[{}],"meta":null,"data":{"extractions":1}}';
+
+  const submits = {
+    processDocument: (baseUrl: string) =>
+      new GeminaClient('test-api-key', baseUrl).processDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+    submitDocument: (baseUrl: string) =>
+      new GeminaClient('test-api-key', baseUrl).submitDocument(BLOB_SOURCE, EXTRACTION_TYPES),
+  };
+
+  for (const [helper, submit] of Object.entries(submits)) {
+    it.each([409, 200])(`new: ${helper} raises the malformed-response error for a %i, with the status, the body and the cause`, async (status) => {
+      const { outcome, requests } = await withScriptedServer([{ status, body: UNREADABLE }], (baseUrl) =>
+        submit(baseUrl).catch((e: unknown) => e),
+      );
+
+      const error = malformedError(outcome);
+      expect(error.httpStatus).toBe(status);
+      expect(error.responseBody).toBe(UNREADABLE);
+      expect((error as GeminaError & { cause?: unknown }).cause).toBeInstanceOf(TypeError);
+      expect(requests).toHaveLength(1);
+    });
+  }
 });

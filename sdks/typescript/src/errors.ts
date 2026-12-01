@@ -17,8 +17,10 @@ export class GeminaError extends Error {
   /**
    * The HTTP status of the response this error was raised for, when the
    * helper read one (`submitDocument`'s processing and malformed-response
-   * errors, and the processing error from `processDocument`'s submit). `undefined` otherwise, including when an injected `DocumentApi`
-   * returned only a result.
+   * errors; from `processDocument`'s submit, the processing error for a
+   * failed envelope on an HTTP error and the malformed-response errors).
+   * `undefined` otherwise, including when an injected `DocumentApi` returned
+   * only a result.
    */
   readonly httpStatus?: number;
   /** That response's body, exactly as received; `undefined` when `httpStatus` is. */
@@ -62,9 +64,8 @@ export class GeminaProcessingError extends GeminaError {
  * Thrown by `GeminaClient.processDocument`, `addExtractionsAndWait` and
  * `waitForProcessingResult` when the overall polling deadline
  * (`timeoutSeconds`) is exceeded before a terminal status is reached.
- * Carries the `correlationId` (and the last seen non-terminal result) so
- * callers can resume polling themselves via
- * `client.documents.getDocumentProcessingResultByCorrelationId({ correlationId })`.
+ * Carries the `correlationId` (and the last seen non-terminal result): pass
+ * it to `client.waitForProcessingResult(correlationId)` to keep waiting.
  */
 export class GeminaTimeoutError extends GeminaError {
   /** Correlation ID of the still-in-flight processing request. */
@@ -79,7 +80,8 @@ export class GeminaTimeoutError extends GeminaError {
   ) {
     super(
       message ??
-        `Timed out waiting for document processing result (correlationId: ${correlationId})`,
+        `Timed out waiting for document processing result (correlationId: ${correlationId}); ` +
+          'resume with waitForProcessingResult(correlationId)',
     );
     this.correlationId = correlationId;
     this.lastResult = lastResult;
@@ -90,7 +92,8 @@ export class GeminaTimeoutError extends GeminaError {
 /**
  * Why `waitForIndexingReady` stopped without a `ready` scope:
  * - `unavailable`: the API reports the scope will not become ready (a failed
- *   extraction, no indexable content, or indexing skipped);
+ *   extraction, no indexable content, or indexing skipped); ordinary search
+ *   over results already indexed may still work;
  * - `no_state`: the query carried no `indexingState`, so the scope isn't
  *   exact: pass `endUserId`, or use a session token pinned to an end user;
  * - `unknown_state`: a state this SDK version doesn't know;
