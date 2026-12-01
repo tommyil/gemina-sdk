@@ -2313,10 +2313,10 @@ async def test_r1_slow_poll_past_the_deadline_ends_the_wait_without_another_requ
     assert excinfo.value.last_result.model_dump() == in_process.model_dump()
 
 
-async def test_r1_poll_cut_off_by_its_budget_is_a_failure_then_the_timeout(client, monkeypatch):
-    """httpx raises ``ReadTimeout`` when the request's budget runs out: a poll
-    failure like any other, after which the deadline check raises the
-    timeout error, not the httpx error."""
+async def test_r1_poll_cut_off_by_its_budget_is_the_timeout(client, monkeypatch):
+    """httpx raises ``ReadTimeout`` when the request's budget runs out; the
+    deadline has then passed, so the wait ends as the timeout error, not the
+    httpx error."""
     clock = FakeClock()
     monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
     fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
@@ -2330,6 +2330,35 @@ async def test_r1_poll_cut_off_by_its_budget_is_a_failure_then_the_timeout(clien
     assert fake.polled == [POLL_URL]
     assert request_budget(fake.requests[0]) == pytest.approx(3.0)
     assert excinfo.value.correlation_id == CORRELATION_ID
+
+
+async def test_r1_a_third_failure_at_the_deadline_is_the_timeout(client, monkeypatch):
+    """After a failed attempt the deadline is checked before the failure is
+    counted: two blips, then a third poll cut off at the deadline, end as the
+    timeout error (chained to the httpx error), not as the third failure."""
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    cut_off = httpx.ReadTimeout("budget spent")
+    attempts = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        attempts.append(request)
+        if len(attempts) < 3:
+            raise httpx.ConnectError("blip")
+        clock.advance(0.5)
+        raise cut_off
+
+    client.api_client.rest_client.pool_manager = httpx.AsyncClient(
+        transport=httpx.MockTransport(transport)
+    )
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, timeout_seconds=10.0, _sleep=Recorder(clock).sleep, _random=lambda: 0.5
+        )
+
+    assert len(attempts) == 3
+    assert excinfo.value.__cause__ is cut_off
 
 
 async def test_r1_slow_readiness_query_is_bounded_by_the_budget_left(client, monkeypatch):

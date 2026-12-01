@@ -1095,9 +1095,10 @@ class GeminaClient:
         jitter factor in [0.8, 1.2], and is cut to the time left. The
         deadline is checked before each wait and again before each poll, so
         no poll starts after it; ``poll`` gets the seconds left, its HTTP
-        timeout. A transport or HTTP error from ``poll`` (including the
-        ``httpx.TimeoutException`` that budget raises) is a transient
-        failure: the schedule continues, and after
+        timeout. A transport or HTTP error from ``poll`` once the deadline
+        has passed (the ``httpx.TimeoutException`` that budget raises, say)
+        raises the timeout error, chained to it. Before the deadline it is a
+        transient failure: the schedule continues, and after
         ``_MAX_CONSECUTIVE_POLL_FAILURES`` in a row the last is rethrown
         unchanged. Anything else ``poll`` or ``is_done`` raises propagates at
         once.
@@ -1118,10 +1119,13 @@ class GeminaClient:
             try:
                 # float(): the generated calls accept only a float timeout.
                 polled = await poll(float(remaining))
-            except (ApiException, httpx.HTTPError):
-                # Transient failure (a connection blip, a 5xx, a poll cut off
-                # by its budget): keep waiting on the same schedule and
-                # deadline, up to the limit.
+            except (ApiException, httpx.HTTPError) as exc:
+                # A poll that fails once the deadline has passed (one cut off
+                # by its budget, say) ends the wait as the timeout.
+                if _monotonic() >= deadline:
+                    raise timeout_error(last) from exc
+                # Transient failure (a connection blip, a 5xx): keep waiting
+                # on the same schedule and deadline, up to the limit.
                 consecutive_poll_failures += 1
                 if consecutive_poll_failures >= _MAX_CONSECUTIVE_POLL_FAILURES:
                     raise
