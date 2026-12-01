@@ -494,6 +494,8 @@ export class GeminaClient {
    *
    * - `success`, `partial`, `empty` → returns the result (check `status`).
    * - `failed` → throws {@link GeminaProcessingError} (carries the result).
+   * - The API's lookup failure (a 404 whose `errors` hold
+   *   `CORRELATION_NOT_FOUND_ERROR`) → rethrows that `ResponseError` at once.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} (carries
    *   `correlationId` so you can resume polling yourself, with
    *   {@link GeminaClient.waitForProcessingResult}).
@@ -658,6 +660,7 @@ export class GeminaClient {
    * @throws ResponseError         if the add-on request itself is rejected —
    *   404 (unknown document), 409 (type already present), 410 (content purged),
    *   422 (`custom_template` without `templateId`), 429 (out of credits / over quota). Not retried.
+   *   Also, at once, the poll's lookup 404 (`CORRELATION_NOT_FOUND_ERROR`).
    */
   async addExtractionsAndWait(
     documentId: string,
@@ -703,6 +706,10 @@ export class GeminaClient {
    * - `failed` → throws {@link GeminaProcessingError} carrying the result;
    *   also when served as an HTTP error whose body is that result, with
    *   `meta` an object.
+   * - The API's lookup failure (a 404 whose `errors` hold
+   *   `CORRELATION_NOT_FOUND_ERROR`: the id is unknown, or belongs to
+   *   another API key) → rethrows that `ResponseError` at once, before the
+   *   deadline check.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} with
    *   `correlationId` and the last polled result (`undefined` if no poll
    *   succeeded). Each wait is cut to the time left, no request is sent
@@ -752,8 +759,8 @@ export class GeminaClient {
    * - missing → throws it (`no_state`) at once: the query wasn't an exact
    *   scope, so pass `endUserId` or use a pinned session token;
    * - any other value → throws it (`unknown_state`) at once.
-   * A response with no `meta` at all throws {@link GeminaError} (malformed
-   * server response) at once. Deadline exceeded → throws it (`timeout`)
+   * A response with no `meta` at all, or a JSON `null` body, throws
+   * {@link GeminaError} (malformed server response) at once. Deadline exceeded → throws it (`timeout`)
    * with the last meta. Query errors are retried like poll errors: after 3
    * consecutive failures (a 429, say) the last is rethrown unchanged.
    *
@@ -785,9 +792,11 @@ export class GeminaClient {
           },
           { signal },
         ),
-      isDone: ({ meta }) => {
-        // The generated reader leaves a missing `meta` undefined. Decided
-        // here, not in `poll`, so it ends the wait at once.
+      isDone: (response) => {
+        // The generated reader leaves a missing `meta` undefined and a JSON
+        // `null` body null. Decided here, not in `poll`, so it ends the wait
+        // at once.
+        const meta = response?.meta;
         if (meta == null) {
           throw new GeminaError('Malformed server response: the retrieval query response has no meta');
         }
@@ -847,11 +856,9 @@ export class GeminaClient {
         // HTTP 202 and 200 both carry the result body.
         poll: (signal) => this.documents.getDocumentProcessingResultByCorrelationId({ correlationId }, { signal }),
         isDone: (polled) => isTerminal(polled.status),
-        // Terminal `failed` delivered as an HTTP error body — not transient.
-        terminalFailure: async (error) => {
-          const converted = await asProcessingErrorIfFailedResult(error);
-          return converted instanceof GeminaProcessingError ? converted : undefined;
-        },
+        // The lookup 404 and a terminal `failed` delivered as an HTTP error
+        // body end the wait at once — not transient.
+        terminalFailure: resultPollFailure,
         timeoutError: (lastResult) => new GeminaTimeoutError(correlationId, lastResult),
       },
       initialResult,
@@ -1043,28 +1050,47 @@ async function submitFailure(error: unknown): Promise<unknown> {
 }
 
 /**
- * The poll's reading of an error (contract §2 step 4a): the API reports a
- * terminally-failed document as an HTTP 500 whose body IS a
- * `DocumentProcessingResultOutDTO` with `status: "failed"`, so the generated
- * client throws `ResponseError` before terminal handling can see it. Such a
- * body, with `meta` a JSON object, becomes the `GeminaProcessingError`
- * carrying the parsed result. Anything else returns the original error,
- * whose `response` is now the buffered copy `readErrorBody` leaves: the
- * API's envelope with `meta: null` (a 401 or 429 while polling), and a
- * `failed` body the result model can't read. Callers `throw` whatever comes
- * back.
+ * The result poll's reading of an error (contract §2 step 4a), for
+ * `terminalFailure`: the error that ends the wait now, or `undefined` for a
+ * transient failure. In order:
+ * - the API's lookup failure (a 404 whose body's `errors` list holds
+ *   `CORRELATION_NOT_FOUND_ERROR`: the correlation is missing or not the
+ *   caller's) → `error` itself, the native `ResponseError`;
+ * - a terminally-failed document, which the API reports as an HTTP error
+ *   (500, or the failure's own status) whose body IS a
+ *   `DocumentProcessingResultOutDTO` with `status: "failed"` and `meta` a
+ *   JSON object → the `GeminaProcessingError` carrying the parsed result;
+ * - anything else → `undefined`: the API's envelope with `meta: null` (a 401
+ *   or 429 while polling), a 404 without the envelope (a proxy, say), and a
+ *   `failed` body the result model can't read.
+ * A `ResponseError` that comes back or is rethrown later is the same object,
+ * its `response` now the buffered copy `readErrorBody` leaves.
  */
-async function asProcessingErrorIfFailedResult(error: unknown): Promise<unknown> {
+async function resultPollFailure(error: unknown): Promise<ResponseError | GeminaProcessingError | undefined> {
   if (!(error instanceof ResponseError)) {
-    return error;
+    return undefined;
   }
   const body = await readErrorBody(error);
   const json = body === undefined ? undefined : parseJsonObject(body);
-  if (json === undefined || json.status !== ResponseStatus.Failed || !isJsonObject(json.meta)) {
-    return error; // not a processing result
+  if (json === undefined) {
+    return undefined;
+  }
+  if (error.response.status === 404 && hasErrorCode(json, CORRELATION_NOT_FOUND_ERROR)) {
+    return error;
+  }
+  if (json.status !== ResponseStatus.Failed || !isJsonObject(json.meta)) {
+    return undefined; // not a processing result
   }
   const read = readResult(json);
-  return read.ok ? new GeminaProcessingError(read.result) : error;
+  return read.ok ? new GeminaProcessingError(read.result) : undefined;
+}
+
+/** The API's error code for a correlation that is missing or not the caller's. */
+const CORRELATION_NOT_FOUND_ERROR = 'CORRELATION_NOT_FOUND_ERROR';
+
+/** Whether `json`'s `errors` list holds an object with this `error_code`. */
+function hasErrorCode(json: Record<string, unknown>, errorCode: string): boolean {
+  return Array.isArray(json.errors) && json.errors.some((entry) => isJsonObject(entry) && entry.error_code === errorCode);
 }
 
 /**

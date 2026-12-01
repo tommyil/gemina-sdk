@@ -2268,6 +2268,21 @@ describe('GeminaClient.waitForIndexingReady', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('new: a query response of JSON null is the malformed-response error, at once', async () => {
+    const { outcome, requests } = await withScriptedServer([{ status: 200, body: 'null' }], (baseUrl) =>
+      new GeminaClient('test-api-key', baseUrl)
+        .waitForIndexingReady('inv-42', { endUserId: 'user-7', sleepFn: async () => undefined })
+        .catch((e: unknown) => e),
+    );
+
+    expect(outcome).toBeInstanceOf(GeminaError);
+    expect(outcome).not.toBeInstanceOf(GeminaIndexingError);
+    expect((outcome as GeminaError).message).toBe(
+      'Malformed server response: the retrieval query response has no meta',
+    );
+    expect(requests).toHaveLength(1);
+  });
+
   it('new: an empty externalId is rejected before any request', async () => {
     const { retrieval, queries } = makeFakeRetrieval([indexingMeta('ready')]);
 
@@ -2537,6 +2552,45 @@ describe('polling a failed body: only a result with meta is terminal', () => {
       });
     }
 
+    it(`new: ${helper} rethrows the lookup 404 (CORRELATION_NOT_FOUND_ERROR) at once, as the native error`, async () => {
+      // The API's answer for a correlation that is missing or not the
+      // caller's (production strips `detail`): `meta` is an object, yet it
+      // is no processing result.
+      const lookupBody = JSON.stringify({
+        status: 'failed',
+        meta: { externalId: null, correlationId: SAVED_CORRELATION_ID, userId: null },
+        data: null,
+        errors: [{ error_code: 'CORRELATION_NOT_FOUND_ERROR', description: 'Unable to locate the requested correlation.' }],
+        servedAt: '2026-12-02T10:00:00.000000',
+        servedAtTimestamp: 1796205600.0,
+      });
+      const lookup = httpErrorWithBody(lookupBody, 404);
+      const { documents, polls } = acceptedThenPolls([lookup]);
+
+      const error = await run(documents).catch((e: unknown) => e);
+
+      expect(error).toBe(lookup);
+      expect(nativeError(error).response.status).toBe(404);
+      expect(await nativeError(error).response.text()).toBe(lookupBody);
+      expect(polls).toHaveLength(1);
+    });
+
+    it(`new: ${helper} keeps a failed result served as a 404 under another error code as the processing error`, async () => {
+      const failedBody = {
+        status: 'failed',
+        data: null,
+        meta: { correlationId: SAVED_CORRELATION_ID },
+        errors: [{ error_code: 'DOCUMENT_NOT_FOUND_ERROR', description: 'The source document is gone.' }],
+      };
+      const { documents, polls } = acceptedThenPolls([httpErrorWithBody(failedBody, 404)]);
+
+      const error = await run(documents).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(GeminaProcessingError);
+      expect((error as GeminaProcessingError).result.errors).toEqual(failedBody.errors);
+      expect(polls).toHaveLength(1);
+    });
+
     it(`new: ${helper} keeps the native error for a failed body the result model can't read`, async () => {
       const unreadable = () =>
         httpErrorWithBody(
@@ -2552,6 +2606,27 @@ describe('polling a failed body: only a result with meta is terminal', () => {
       expect(polls).toHaveLength(3);
     });
   }
+
+  it('new: a lookup 404 that ends past the deadline is still the native error, not the timeout', async () => {
+    const lookup = httpErrorWithBody(failedEnvelope('CORRELATION_NOT_FOUND_ERROR', 'Unable to locate the requested correlation.'), 404);
+    const fake = {
+      async getDocumentProcessingResultByCorrelationId() {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        throw lookup;
+      },
+    };
+
+    const error = await makeClient(fake as unknown as DocumentApi)
+      .waitForProcessingResult(SAVED_CORRELATION_ID, {
+        timeoutSeconds: 0.05,
+        initialIntervalSeconds: 0.01,
+        sleepFn: async () => undefined,
+        random: () => 0.5,
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toBe(lookup);
+  });
 });
 
 describe('polling a 200 result the result model cannot read', () => {
