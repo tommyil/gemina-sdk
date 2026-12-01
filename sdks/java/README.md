@@ -533,12 +533,43 @@ DocumentProcessingResultOutDTO result = client.documents()
 ```
 
 The API's failure envelope throws `GeminaProcessingException`, and any other
-HTTP error the generated `ApiException`. That differs from `processDocument`,
-which maps a failed HTTP response only when it has a `meta` object: the API's
-409 for a guided upload with the wrong types (`meta: null`) is a
-`GeminaProcessingException` here and an `ApiException` there. The SDK's own
-exceptions from a submit also carry `getHttpStatus()` and
-`getResponseBody()`, the response exactly as received.
+HTTP error the generated `ApiException`. `processDocument` reads its submit
+the same way: the envelope, with any HTTP status and with or without a `meta`
+object (the API's 409 for a guided upload with the wrong types has
+`meta: null`), is a `GeminaProcessingException` from both. Only the polling
+reads a failed response its own way. The SDK's own exceptions from a submit
+also carry `getHttpStatus()` and `getResponseBody()`, the response exactly as
+received.
+
+**Waiting on a saved request and on search readiness.**
+`waitForProcessingResult` waits on a request you submitted earlier, by its
+saved correlation id: it polls exactly as `processDocument` does, from now,
+and returns the final result (or throws `GeminaProcessingException` /
+`GeminaTimeoutException`).
+
+```java
+DocumentProcessingResultOutDTO result = client.waitForProcessingResult(correlationId);
+```
+
+`waitForIndexingReady` waits until one document can be searched and asked
+about: until every document with that exact `externalId` and `endUserId` has
+finished processing and indexing. Upload the document with an `endUserId`
+(pass `null` only on a client whose session token is pinned to an end user).
+Each check is one retrieval query, which counts against the retrieval rate
+limit, and an `externalId`/`endUserId` pair that matches no document keeps
+waiting until the timeout. A document that will never be searchable (its
+extraction failed, or it has nothing to index) throws
+`GeminaIndexingException` at once, its `getReason()` `unavailable`; the
+deadline throws it with `timeout`.
+
+```java
+try {
+    QueryMetaDTO ready = client.waitForIndexingReady("invoice-2026-001", "customer-42");
+    // Search it, or ask about it, now.
+} catch (GeminaIndexingException e) {
+    System.err.println(e.getReason() + ": " + e.getMessage());
+}
+```
 
 **Polling knobs.** `processDocument` accepts options — including
 `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2.0, grows
