@@ -39,8 +39,9 @@ custom UA (browsers forbid overriding it).
 
 **Spec pipeline note:** the poll endpoint's 202-with-body branch is *declared*
 in the spec (gemina-api-v2 PR #199) — that is what lets every generated client
-deserialize in-flight poll responses. If a regenerated client suddenly returns
-null from polling, check that the frozen spec still declares 202.
+deserialize in-flight poll responses. If a regenerated client suddenly fails to
+read in-flight polls (C#: `ApiException` with status 202 and the body, since
+0.19.0; it used to return null), check that the frozen spec still declares 202.
 
 **Known generator defects contained in the hand-written layer** (do NOT try to
 fix these by editing generated code):
@@ -104,6 +105,26 @@ fix these by editing generated code):
     it goes out with no body; an empty body under a boundary-less multipart
     type would also be a 400. Auth, operation servers, retry policies and
     `WithHttpInfo` results stay on the generated path.
+- **C# typed calls never return `null`.** Two fixes on the generated client,
+  for every typed operation:
+  - **No response** (`ApiClient.mustache`): one added call, right after the
+    response arrives and before any conversion, to the hand-written
+    `Helpers/GeneratedResponses.cs` `ThrowIfNoResponse`. RestSharp keeps a
+    DNS, TLS, connect, timeout or cancellation failure in `ErrorException`
+    with status 0, and the default exception factory acts only from 400, so
+    a typed call returned `null` and `WithHttpInfo` a status-0 response. The
+    exception is now rethrown with its stack kept (`ApiException(0)` when
+    there is none). `DocumentTransport` and `FileTagTransport` use the same
+    helper.
+  - **Undecodable bodies** (`config/templates/csharp/api.mustache`, the
+    v7.23.0 original with only its two `return localVarResponse.Data;` lines
+    changed; re-copy and re-apply it when the generator is bumped): RestSharp
+    leaves `Data` null for a 2xx body the model can't read (HTML, an empty
+    body, a rejected value). Every typed call now returns through
+    `GeneratedResponses.RequireData`, which throws `ApiException` with the
+    status, the raw body, the headers and RestSharp's `ErrorText`.
+    `WithHttpInfo` is unchanged and still returns such a response as read,
+    which `SubmitDocumentAsync` relies on.
 - **Java generated multipart: file parts and fileless requests.**
   `GeminaApiClient` (so the default client only; a plain injected `ApiClient`
   keeps the generated behaviour) fixes three more things for every generated
@@ -139,6 +160,19 @@ fix these by editing generated code):
     (`processDocument`'s file submit and `sendRaw()`) also use.
   - `basename()` was checked under non-UTF-8 `LC_CTYPE`s (C, ISO-8859-1,
     ISO-8859-8, Shift JIS, GB18030, Big5): PHP 8 leaves UTF-8 names intact.
+- **PHP enum-reference PHPDoc** (`config/templates/php/model_generic.mustache`,
+  the v7.23.0 original with only the accessors' doc types changed; re-copy
+  and re-apply it when the generator is bumped). The stock template
+  documented a property that is a `$ref` to a string enum with the enum's
+  constants class (`@return \Gemina\Sdk\Model\ResponseStatus`), but the
+  serializer passes the getter the matched string, or the unknown sentinel,
+  so PHPStan refused ordinary caller code (`(string) $result->getStatus()`,
+  `=== ResponseStatus::FAILED`). The override documents `string|null` on the
+  getter, `string` on the setter (`string|null` when the property is optional
+  or nullable) and `string[]` for an array of them. `openAPITypes` keeps the
+  enum class, so values are still checked and an unknown one still reads as
+  the sentinel. A caller-code probe (`sdks/php/tests/phpstan`) is analysed at
+  level 9 in CI (`phpstan.neon.dist`).
 - **PHP method names** (`operationIdNameMappings` in `config/php.json`): the
   PHP generator adds an `…Async` promise method for every operation, so
   `generate_template` and the API's `generate_template_async` both became

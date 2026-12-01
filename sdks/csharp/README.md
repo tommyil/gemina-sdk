@@ -585,6 +585,16 @@ assignment that assumed a value needs a null check. Generated multipart calls
 not a `FileStream` `document.<ext>` from its bytes, instead of
 `no_file_name_provided`.
 
+**Upgrading to 0.19.0.** A generated call (`client.Documents`,
+`client.Retrieval`, …) no longer returns `null`. A request that got no
+response throws its exception (an `HttpRequestException`, say, or
+`OperationCanceledException`), from the `…WithHttpInfo` calls too, and a 2xx
+body the model can't read throws `ApiException` with the status, the body
+and the headers; `…WithHttpInfo` still returns that response for you to
+read. `ProcessDocumentAsync` throws `GeminaProcessingException` for the API's
+failure envelope on its submit, where a `meta: null` envelope (a 409, or a
+401/429) was an `ApiException`; read its `HttpStatus`.
+
 ## Requirements & support
 
 - .NET Standard 2.0 or later (.NET 5+/.NET 8, .NET Core 2.0+, .NET Framework 4.6.2+)

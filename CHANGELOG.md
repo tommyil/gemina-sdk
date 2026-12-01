@@ -9,6 +9,85 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.19.0 — unreleased
+
+Wait on a request you saved, wait until a document is searchable, and
+errors that no longer hide: C#'s generated calls never return `null` for a
+result, PHP's enum getters are documented as the strings they return, and
+`processDocument` reads a refused submit the way `submitDocument` does.
+Spec snapshot unchanged (`gemina-1.12.0.json`).
+
+### Breaking (C#)
+
+- **A generated call no longer returns `null`.** Every typed `*Api` call
+  (`client.Documents`, `client.Retrieval`, `new DocumentApi(cfg)`, …)
+  returned `null` in two cases, which now throw:
+  - **No response** (DNS, TLS, refused connection, timeout): the call throws
+    the underlying exception (an `HttpRequestException`, say) instead of
+    returning `null`, and so does its `…WithHttpInfo` twin, which returned a
+    status-0 `ApiResponse`. A cancelled token throws
+    `OperationCanceledException`, and so does an HttpClient timeout.
+  - **A 2xx body the model can't read** (an HTML page, an empty body): the
+    call throws `ApiException` with the real status, the body as received
+    and the headers. `…WithHttpInfo` still returns that response, with a
+    null `Data`, for code that reads the raw body.
+  - **Migrating:** remove `null` checks on generated results and catch the
+    exceptions instead; code that read `StatusCode == 0` from
+    `…WithHttpInfo` catches the transport exception.
+- **`ProcessDocumentAsync`'s refused submit** is a `GeminaProcessingException`
+  for the API's failure envelope (below), where a `meta: null` envelope (a
+  409, or a 401/402/403/429) was an `ApiException`. The `ApiException`, with
+  the response's headers (`Retry-After`), is its `InnerException`.
+
+### Every language
+
+- **`waitForProcessingResult`** (`wait_for_processing_result` in Python,
+  `WaitForProcessingResultAsync` in C#) waits on a correlation id you saved,
+  from `submitDocument` or a timeout error, and returns the final result. It
+  polls exactly as `processDocument` does after its submit, with a new
+  deadline and the same options, and submits nothing.
+- **`waitForIndexingReady`** (`wait_for_indexing_ready` in Python,
+  `WaitForIndexingReadyAsync` in C#) waits until the documents uploaded with
+  one `externalId` for one `endUserId` are searchable, and returns the
+  query's `QueryMetaDTO`. It only works for documents uploaded with an
+  `endUserId` (or by a session token pinned to one), and an id pair that
+  matches nothing waits until the timeout. Each attempt is one retrieval
+  query and counts against its rate limit. It raises the new
+  `GeminaIndexingError` (`GeminaIndexingException` in C#, Java and PHP),
+  whose `reason` is `unavailable` (the API says the documents won't become
+  searchable), `no_state` (no end user given or pinned), `unknown_state` or
+  `timeout`, and which carries the scope and the last meta.
+- Both run on the poll schedule `processDocument` uses: one loop now serves
+  every helper that waits.
+- **`processDocument` reads a refused submit as `submitDocument` does.** The
+  API's failure envelope, with any HTTP status and `meta` or not, raises the
+  processing error, which now carries `httpStatus` and `responseBody` and
+  (Python, C#, Java, PHP) the generated HTTP error as its cause.
+  - **Python, C#, Java:** the API's 409 with `meta: null` (a guided upload
+    with the wrong types) raised the generated HTTP error, and so did a 401,
+    402, 403 or 429 envelope on the submit. They now raise the processing
+    error; read its `httpStatus` to tell them apart.
+  - **TypeScript, PHP:** a `failed` error body whose `errors` is not a list
+    of objects now keeps the native HTTP error.
+  - Polling is unchanged: an auth or rate-limit envelope while polling is
+    still retried as a transient failure.
+  - Rules: `docs/HELPER_CONTRACT.md` §2 and §2b; tests: §4 #10 to #12.
+
+### TypeScript
+
+- The polling options are one exported `PollingOptions`, which
+  `ProcessDocumentOptions` and `AddExtractionsOptions` extend; their fields
+  are unchanged.
+
+### PHP
+
+- Getters of enum-typed fields (`DocumentProcessingResultOutDTO::getStatus()`,
+  say) were documented as returning the enum's constants class, but return
+  its string. They are now documented `string|null`, their setters `string`
+  (arrays `string[]`), so PHPStan accepts `(string) $result->getStatus()`
+  and `=== ResponseStatus::FAILED`. Documentation only: the values and their
+  validation are unchanged.
+
 ## v0.18.0 — 2026-11-30
 
 Non-ASCII and linked file names, resume without a file, C# results with no

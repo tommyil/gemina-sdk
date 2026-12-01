@@ -156,8 +156,12 @@ first wait, ×1.5 backoff, the cap, the jitter, and up to 3 consecutive
 transport/HTTP failures before the last is rethrown unchanged. Each SDK keeps
 it in one private function that takes the attempt and the "done" decision;
 `processDocument`, `addExtractionsAndWait`, `waitForProcessingResult` and
-`waitForIndexingReady` all call it. An error the attempt or the decision
-raises that is not a transport/HTTP error propagates at once.
+`waitForIndexingReady` all call it. What counts as a poll failure is each
+SDK's, unchanged from its document poll: Python a generated `ApiException`
+or an `httpx` error, Java and PHP the generated `ApiException`, TypeScript
+and C# any error but the processing error (and, in C#, cancellation, which
+also covers an HttpClient timeout). Anything else the attempt or the
+decision raises, the helper's own errors included, propagates at once.
 
 ### `waitForProcessingResult` — wait on a saved request
 
@@ -297,7 +301,8 @@ end user it is null on every query, and documents uploaded without an
 
 **Each attempt** is one call of the generated retrieval query with
 `{ mode: "structured", limit: 1, filters: { externalId, endUserId } }`,
-`endUserId` left out when the caller gave none (for a pinned token). It
+`endUserId` left out when the caller gave none (for a pinned token; C#'s
+generated model sends it as `null`, which the API reads the same way). It
 counts against the retrieval rate limit like any query. Attempts run on the
 one wait schedule (§2). An empty `externalId` is rejected before any request
 with the language's argument error.
@@ -443,7 +448,7 @@ cover at minimum:
     result, and null when the deadline passes before any poll; a blip is
     retried.
 11. **`waitForIndexingReady`**: the request's path, `mode`, `limit: 1` and
-    exact `filters` (no `endUserId` key when none was given); `preparing`
+    exact `filters` (no `endUserId` value when none was given); `preparing`
     twice then `ready` returns the meta after waits 2.0, 3.0, 4.5;
     `unavailable`, a null state and an unknown state each raise after one
     request with their reason, the scope and the meta; the timeout raises
