@@ -6,6 +6,8 @@ import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 import co.gemina.sdk.generated.ApiClient;
 import co.gemina.sdk.generated.ApiException;
@@ -604,46 +606,129 @@ public class GeminaClient {
         return pollUntilTerminal(submitted.getPollCorrelationId(), null, opts, startNanos);
     }
 
+    /** {@link #waitForProcessingResult(UUID, ProcessDocumentOptions)} with default options. */
+    public DocumentProcessingResultOutDTO waitForProcessingResult(UUID correlationId) throws ApiException {
+        return waitForProcessingResult(correlationId, null);
+    }
+
     /**
-     * Polls {@code GET /v1/documents/results/{correlationId}} with jittered
-     * exponential backoff until a terminal status. Shared by
-     * {@link #processDocument} and {@link #addExtractionsAndWait}.
-     * {@code initialResult} seeds the value carried by
-     * {@link GeminaTimeoutException} when the deadline passes before the first
-     * successful poll — the submit result for uploads, {@code null} for the
-     * add-on path (whose submit response is a document view, not a processing
-     * result). {@code startNanos} is the caller's submit time, so the timeout
-     * covers submit + poll.
+     * Wait on a request submitted earlier, by its saved correlation id (from
+     * {@link #submitDocument}, or a {@link GeminaTimeoutException}), and return
+     * its terminal result. Nothing is submitted: this is
+     * {@link #processDocument}'s poll alone, with a deadline that starts now.
+     *
+     * <p>The first {@code GET /v1/documents/results/{correlationId}} comes
+     * after the first wait; the waits, the terminal statuses, the retried
+     * transient failures and the timeout are exactly {@link #processDocument}'s.
+     * Reuses {@link ProcessDocumentOptions} for its polling knobs (timeout,
+     * intervals, sleeper, random); its submission fields are ignored.</p>
+     *
+     * @param correlationId the request's {@code meta.correlationId}
+     * @param options       polling knobs, or {@code null} for defaults
+     * @return the terminal result ({@code success}, {@code partial} or {@code empty})
+     * @throws GeminaProcessingException the request ended {@code failed}
+     * @throws GeminaTimeoutException    the deadline passed; carries the id and
+     *                                   the last polled result ({@code null} if no poll succeeded)
+     * @throws ApiException              3 consecutive poll failures: the last one, unchanged
+     */
+    public DocumentProcessingResultOutDTO waitForProcessingResult(
+            UUID correlationId, ProcessDocumentOptions options) throws ApiException {
+        if (correlationId == null) {
+            throw new IllegalArgumentException("correlationId must not be null");
+        }
+        ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
+        return pollUntilTerminal(correlationId, null, opts, System.nanoTime());
+    }
+
+    /**
+     * Polls {@code GET /v1/documents/results/{correlationId}} until a terminal
+     * status. Shared by {@link #processDocument}, {@link #addExtractionsAndWait}
+     * and {@link #waitForProcessingResult}. {@code initialResult} seeds the
+     * value carried by {@link GeminaTimeoutException} when the deadline passes
+     * before the first successful poll — the submit result for uploads,
+     * {@code null} otherwise. {@code startNanos} is when the caller's deadline
+     * started (before the submit, for uploads, so the timeout covers submit +
+     * poll).
      */
     private DocumentProcessingResultOutDTO pollUntilTerminal(
             UUID correlationId,
             DocumentProcessingResultOutDTO initialResult,
             ProcessDocumentOptions opts,
             long startNanos) throws ApiException {
+        DocumentProcessingResultOutDTO result = pollUntil(
+                () -> {
+                    try {
+                        return documents().getDocumentProcessingResultByCorrelationId(correlationId);
+                    } catch (ApiException e) {
+                        throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
+                        throw e;
+                    }
+                },
+                GeminaClient::isTerminal,
+                initialResult,
+                lastResult -> new GeminaTimeoutException(correlationId, lastResult),
+                "document processing (correlationId=" + correlationId + ")",
+                opts,
+                startNanos);
+        if (result.getStatus() == ResponseStatus.FAILED) {
+            throw new GeminaProcessingException(result);
+        }
+        return result;
+    }
+
+    private static boolean isTerminal(DocumentProcessingResultOutDTO result) {
+        if (result == null) {
+            return false;
+        }
+        ResponseStatus status = result.getStatus();
+        return status == ResponseStatus.FAILED
+                || status == ResponseStatus.SUCCESS
+                || status == ResponseStatus.PARTIAL
+                || status == ResponseStatus.EMPTY;
+    }
+
+    /** One attempt of a wait; its {@link ApiException} counts as a transient failure. */
+    @FunctionalInterface
+    private interface PollAttempt<T> {
+        T poll() throws ApiException;
+    }
+
+    /**
+     * The waits' one schedule: before each attempt, check the deadline, then
+     * wait the nominal interval (starting at {@code initialIntervalSeconds},
+     * growing x1.5 per attempt, capped at {@code maxIntervalSeconds}) times a
+     * random jitter factor in [0.8, 1.2]. An {@link ApiException} from the
+     * attempt is a transient failure: the wait goes on with the same schedule
+     * and deadline, and the 3rd in a row is rethrown unchanged; any other
+     * exception propagates at once. A successful attempt resets the count and
+     * is returned when {@code isFinal} accepts it ({@code isFinal} may throw
+     * to end the wait with an error).
+     *
+     * @param initial    the value the timeout carries if no attempt succeeds
+     * @param timeout    builds the error for the deadline, from the last value
+     * @param waitingFor what is awaited, for the interruption message
+     * @param startNanos when the deadline started
+     */
+    private <T> T pollUntil(
+            PollAttempt<T> attempt,
+            Predicate<T> isFinal,
+            T initial,
+            Function<T, GeminaException> timeout,
+            String waitingFor,
+            ProcessDocumentOptions opts,
+            long startNanos) throws ApiException {
         long timeoutMillis = (long) (opts.getTimeoutSeconds() * 1000.0);
         double intervalSeconds = opts.getInitialIntervalSeconds();
         long virtualElapsedMillis = 0; // sum of requested waits; keeps fake-Sleeper tests deterministic
         Random random = opts.getRandom();
-        int consecutivePollFailures = 0;
-        DocumentProcessingResultOutDTO result = initialResult;
+        int consecutiveFailures = 0;
+        T last = initial;
 
         while (true) {
-            if (result != null) {
-                ResponseStatus status = result.getStatus();
-                if (status == ResponseStatus.FAILED) {
-                    throw new GeminaProcessingException(result);
-                }
-                if (status == ResponseStatus.SUCCESS
-                        || status == ResponseStatus.PARTIAL
-                        || status == ResponseStatus.EMPTY) {
-                    return result;
-                }
-            }
-
             long realElapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
             long elapsedMillis = Math.max(realElapsedMillis, virtualElapsedMillis);
             if (elapsedMillis >= timeoutMillis) {
-                throw new GeminaTimeoutException(correlationId, result);
+                throw timeout.apply(last);
             }
 
             double jitter = JITTER_MIN + random.nextDouble() * JITTER_SPAN;
@@ -652,24 +737,28 @@ public class GeminaClient {
                 opts.getSleeper().sleep(waitMillis);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new GeminaException("Interrupted while waiting for document processing "
-                        + "(correlationId=" + correlationId + ")", e);
+                throw new GeminaException("Interrupted while waiting for " + waitingFor, e);
             }
             virtualElapsedMillis += waitMillis;
             intervalSeconds = Math.min(intervalSeconds * BACKOFF_MULTIPLIER, opts.getMaxIntervalSeconds());
 
+            T polled;
             try {
-                result = documents().getDocumentProcessingResultByCorrelationId(correlationId);
-                consecutivePollFailures = 0; // successful poll resets the counter
+                polled = attempt.poll();
             } catch (ApiException e) {
-                throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
-                // Transient poll failure (connection error / 5xx with a
-                // non-result body): the document is already submitted, so keep
-                // polling on the same backoff schedule and overall deadline.
-                consecutivePollFailures++;
-                if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                // Transient failure (connection error / 5xx with a non-result
+                // body): keep going on the same backoff schedule and overall
+                // deadline; the 3rd in a row is rethrown unchanged.
+                consecutiveFailures++;
+                if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
                     throw e;
                 }
+                continue;
+            }
+            consecutiveFailures = 0; // a successful attempt resets the counter
+            last = polled;
+            if (isFinal.test(polled)) {
+                return polled;
             }
         }
     }
