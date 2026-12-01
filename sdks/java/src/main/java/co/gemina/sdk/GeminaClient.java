@@ -25,6 +25,10 @@ import co.gemina.sdk.generated.model.ChatQueryOutDTO;
 import co.gemina.sdk.generated.model.AddExtractionsInDTO;
 import co.gemina.sdk.generated.model.DocumentAddExtractionsOutDTO;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
+import co.gemina.sdk.generated.model.QueryMetaDTO;
+import co.gemina.sdk.generated.model.QueryMetaDTO.IndexingStateEnum;
+import co.gemina.sdk.generated.model.RetrievalFiltersDTO;
+import co.gemina.sdk.generated.model.RetrievalQueryInDTO;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.WebDocumentUploadInDTO;
@@ -638,6 +642,102 @@ public class GeminaClient {
         }
         ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
         return pollUntilTerminal(correlationId, null, opts, System.nanoTime());
+    }
+
+    /** {@link #waitForIndexingReady(String, String, ProcessDocumentOptions)} with default options. */
+    public QueryMetaDTO waitForIndexingReady(String externalId, String endUserId) throws ApiException {
+        return waitForIndexingReady(externalId, endUserId, null);
+    }
+
+    /**
+     * Wait until a document can be searched and asked about: until the
+     * retrieval scope of one exact {@code externalId} and {@code endUserId}
+     * reads {@code ready}, and return that query's meta.
+     *
+     * <p>Each attempt is one structured {@code retrieval().retrievalQuery}
+     * with {@code limit: 1} and exactly those two filters, and counts against
+     * the retrieval rate limit. Readiness covers that scope only: every
+     * document with that {@code externalId} and {@code endUserId} has finished
+     * processing and has its search vectors. The API reports it only when the
+     * query has an {@code endUserId}: pass it, or pass {@code null} on a client
+     * whose session token is pinned to an end user. A document uploaded
+     * without an {@code endUserId} is never in a scope, and a scope no
+     * document matches reads {@code preparing} until the timeout.</p>
+     *
+     * <p>The waits, the deadline and the retried transient failures are
+     * {@link #processDocument}'s poll's: a query that fails 3 times in a row
+     * (a 429 or 403 included) rethrows the last {@link ApiException}
+     * unchanged. Reuses {@link ProcessDocumentOptions} for its polling knobs;
+     * its submission fields are ignored.</p>
+     *
+     * @param externalId the document's {@code externalId}, non-empty
+     * @param endUserId  the document's {@code endUserId}, or {@code null} for a pinned session token
+     * @param options    polling knobs, or {@code null} for defaults
+     * @return the meta of the query that read {@code ready}
+     * @throws GeminaIndexingException {@code unavailable} (will not become
+     *         searchable), {@code no_state} (no {@code endUserId} in effect),
+     *         {@code unknown_state}, or {@code timeout}; see {@link GeminaIndexingReason}
+     * @throws ApiException            3 consecutive query failures: the last one, unchanged
+     */
+    public QueryMetaDTO waitForIndexingReady(String externalId, String endUserId, ProcessDocumentOptions options)
+            throws ApiException {
+        if (externalId == null || externalId.isEmpty()) {
+            throw new IllegalArgumentException("externalId must be a non-empty string");
+        }
+        ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
+        long startNanos = System.nanoTime();
+        RetrievalQueryInDTO query = new RetrievalQueryInDTO()
+                .mode(RetrievalQueryInDTO.ModeEnum.STRUCTURED)
+                .limit(1)
+                .filters(new RetrievalFiltersDTO().externalId(externalId).endUserId(endUserId));
+        String scope = indexingScope(externalId, endUserId);
+        return pollUntil(
+                () -> retrieval().retrievalQuery(query).getMeta(),
+                meta -> isIndexingReady(meta, scope, externalId, endUserId),
+                null,
+                lastMeta -> new GeminaIndexingException(GeminaIndexingReason.TIMEOUT,
+                        "Timed out waiting for " + scope + " to become searchable; it is still preparing",
+                        externalId, endUserId, lastMeta),
+                "indexing (" + scope + ")",
+                opts,
+                startNanos);
+    }
+
+    private static String indexingScope(String externalId, String endUserId) {
+        return endUserId != null
+                ? "externalId=" + externalId + ", endUserId=" + endUserId
+                : "externalId=" + externalId + " (endUserId from the pinned session token)";
+    }
+
+    /**
+     * {@code true} for {@code ready}, {@code false} for {@code preparing};
+     * every other state ends the wait with a {@link GeminaIndexingException}.
+     */
+    private static boolean isIndexingReady(QueryMetaDTO meta, String scope, String externalId, String endUserId) {
+        IndexingStateEnum state = meta != null ? meta.getIndexingState() : null;
+        if (state == IndexingStateEnum.READY) {
+            return true;
+        }
+        if (state == IndexingStateEnum.PREPARING) {
+            return false;
+        }
+        if (state == IndexingStateEnum.UNAVAILABLE) {
+            throw new GeminaIndexingException(GeminaIndexingReason.UNAVAILABLE,
+                    scope + " will not become searchable (indexingState unavailable: a failed extraction, "
+                            + "no indexable content, or indexing skipped)",
+                    externalId, endUserId, meta);
+        }
+        if (state == null) {
+            throw new GeminaIndexingException(GeminaIndexingReason.NO_STATE,
+                    "The query for " + scope + " reported no indexingState: the API reports it only for an "
+                            + "exact externalId with an endUserId. Pass endUserId, or use a session token "
+                            + "pinned to an end user",
+                    externalId, endUserId, meta);
+        }
+        throw new GeminaIndexingException(GeminaIndexingReason.UNKNOWN_STATE,
+                "The query for " + scope + " reported an indexingState this SDK doesn't know ("
+                        + state + "); a newer SDK may read it",
+                externalId, endUserId, meta);
     }
 
     /**
