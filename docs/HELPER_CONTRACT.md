@@ -148,9 +148,9 @@ read. Python's body is the text decoded as UTF-8, with replacement
 characters for a body that isn't. For a non-2xx, Python and C# also chain the
 HTTP error: Python the generated `ApiException` as `__cause__`, C# the
 `ApiException` the generated client builds for the response (status, body
-and headers) as `InnerException`, on both submit routes. On
-`processDocument`'s submit, Java (`getCause()`) and PHP (`getPrevious()`)
-chain the generated `ApiException` too; TypeScript doesn't chain.
+and headers) as `InnerException`, on both submit routes. Java chains it
+too (`getCause()`), from both helpers; PHP (`getPrevious()`) on
+`processDocument`'s submit; TypeScript doesn't chain.
 
 ### Testability requirement
 
@@ -274,26 +274,25 @@ decides, read from its raw body before any model validation:
    doesn't know) is returned when it carries `meta.correlationId`; without
    one it raises the malformed-response `GeminaError`.
 
-`processDocument` reads a non-2xx submit response with rule 1 too, then
-rule 2: the API's failed envelope, whatever its status and whether `meta` is
-null or not, raises `GeminaProcessingError`, and any other non-2xx the
-native HTTP error. (Until 0.19.0 it used step 4a's reading, which needs a
-result model; Python, C# and Java then raised the HTTP error for the API's
-409 with `meta: null`, TypeScript and PHP the processing error. One reading
-for both submits removes that split. It also means a 401, 402, 403 or 429
-envelope on the submit is the processing error, its `httpStatus` telling
-them apart, as it already was in `submitDocument`.) A 3xx is never a
-result: it is the native HTTP error (C#'s generated exception factory acts
-only from 400, so its helpers check the status themselves). A failed
-envelope the result model can't read is the malformed-response error, with
-the status and body, as in rule 1. Its other 2xx handling and its timeout
-carrying the accepted result are unchanged, and its unknown status follows
-step 1 (polled with a correlation id, malformed without), in every
-language. TypeScript reads its own 2xx submit through `submitDocument`'s
-capture, so a 2xx body that isn't a JSON object or that the model can't
-read is malformed there too. **The poll keeps step 4a**: a 401 or 429
-envelope while polling must stay a transient failure, which is why 4a needs
-a `meta` object.
+**`processDocument`'s submit is `submitDocument`'s**, rules 1 to 4, on the
+SDK's own transport (Python and Java call `submitDocument`; C#, TypeScript
+and PHP share its reading). It then returns a final result or polls the
+accepted one by its correlation id (rule 4 guarantees one); an unknown
+status is polled. So on the submit: the API's failed envelope, whatever its
+status and whether `meta` is null or not, raises `GeminaProcessingError`
+with `httpStatus` and `responseBody`; any other status outside 2xx (a 3xx
+included) the native HTTP error; and a 2xx body that isn't a JSON object, a
+`failed` body that isn't the envelope, or a body the result model can't
+read, the malformed-response error with the status and body. (Until 0.19.0
+it used step 4a's reading and the generated decoder: Python, C# and Java
+raised the HTTP error for the API's 409 with `meta: null`, TypeScript and
+PHP the processing error, and an unreadable 2xx body leaked the decoder's
+error. A 401, 402, 403 or 429 envelope on the submit is therefore the
+processing error, its `httpStatus` telling them apart.) An injected
+override that returns only a typed result is read from that result, as in
+`submitDocument`. The timeout still carries the accepted result. **The poll
+keeps step 4a**: a 401 or 429 envelope while polling must stay a transient
+failure, which is why 4a needs a `meta` object.
 
 The response is captured per call on the SDK's own transport, while the
 submit still dispatches through the typed generated call, so an injected
@@ -320,11 +319,9 @@ override keeps working:
   view on the file route).
 - **C#:** URL submits read the status and raw content of the typed
   `CreateWebDocumentProcessingRequestWithHttpInfoAsync`; file submits read
-  the helper transport's raw response. One `SubmitResponses.ThrowIfFailed`
-  reads any status outside 2xx of a raw response (envelope, else the native
-  `ApiException`), for both submits' file route and `submitDocument`'s URL
-  route; `processDocument`'s URL route holds the generated `ApiException`
-  and reads it with the same envelope check. A 2xx with no raw content (an
+  the helper transport's raw response, for both helpers. One
+  `SubmitResponses.Accept` reads every submit response (`ThrowIfFailed` for
+  any status outside 2xx: the envelope, else the native `ApiException`). A 2xx with no raw content (an
   injected `IDocumentApi` or `IAsynchronousClient` that returned only a
   result) is read from its typed result; any other status keeps its status
   and headers, raw content or not.

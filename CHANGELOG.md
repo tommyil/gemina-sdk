@@ -53,6 +53,27 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   HTTP error is chained: Python `__cause__`, C# `InnerException` (with the
   response's headers, `Retry-After`), Java `getCause()`.
 
+### Breaking (TypeScript, C#, PHP): the poll reads responses one way
+
+- **TypeScript, PHP: an auth or rate-limit envelope while polling is
+  retried.** While polling, a failed body is the processing error only when
+  it has a `meta` object, as Python, C# and Java already read it. The API's
+  envelope with `meta: null` (a 401 or 429 while polling) ended the wait as
+  the processing error at once; it is now a transient failure, retried, and
+  the third in a row rethrows the native HTTP error (`ResponseError`,
+  `ApiException`). A `failed` body the result model can't read keeps the
+  HTTP error (retried) in every language.
+- **C#, PHP: an unknown processing status keeps the wait going.** The
+  terminal statuses are `success`, `partial`, `empty` and `failed`; any
+  other, including one this SDK version doesn't know, is polled until the
+  deadline (then the timeout error, carrying it), as Python, Java and
+  TypeScript already did. C# and PHP returned it as final. On
+  `processDocument`'s submit such a status with a correlation id is polled,
+  and without one is the malformed-response error.
+- **PHP: every generated call reports a date-time the model can't read as
+  `InvalidArgumentException`** (chaining DateTime's own exception, which
+  differs between PHP 8.1 and 8.3), like every other value a model rejects.
+
 ### Every language
 
 - **`waitForProcessingResult`** (`wait_for_processing_result` in Python,
@@ -93,31 +114,25 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   that would cross the deadline, and C# and Java let the first wait run past
   `maxIntervalSeconds` (C# now caps it; Java's options already refuse an
   initial interval above the cap).
-- **The poll reads a failed response one way.** While polling, a failed body
-  is the processing error only when it has a `meta` object, as Python, C#
-  and Java already read it: the API's envelope with `meta: null` (a 401 or
-  429 while polling) is retried as a transient failure in TypeScript and
-  PHP too, where it ended the wait as the processing error. A `failed` body
-  the result model can't read keeps the HTTP error (retried) in every
-  language.
-- **An unknown processing status keeps the wait going.** The terminal
-  statuses are `success`, `partial`, `empty` and `failed`; any other,
-  including one this SDK version doesn't know, is polled until the deadline.
-  C# and PHP returned it as final. On `processDocument`'s submit such a
-  status with a correlation id is polled, and without one is the
-  malformed-response error, as in Python, Java and TypeScript.
-- **`processDocument` reads a refused submit as `submitDocument` does.** The
-  API's failure envelope, with any HTTP status and `meta` or not, raises the
-  processing error, which now carries `httpStatus` and `responseBody` and
-  (Python, C#, Java, PHP) the generated HTTP error as its cause. Python, C#
+- **`processDocument` submits exactly as `submitDocument` does**, its
+  response rules included, then polls what was accepted. The API's failure
+  envelope, with any HTTP status and `meta` or not, raises the processing
+  error, which now carries `httpStatus` and `responseBody` and (Python, C#,
+  Java, PHP) the generated HTTP error as its cause for a non-2xx. Python, C#
   and Java: see Breaking above. TypeScript and PHP: a `failed` error body
   whose `errors` is not a list of objects now keeps the native HTTP error.
+  A 2xx `failed` body that isn't the envelope is the malformed-response
+  error, as in `submitDocument`.
 - **A body the result model can't read is the malformed-response error**
   (`GeminaError` / `GeminaException`, with the status, the body as received
-  and the model's error as its cause), on both submits: a failed envelope
-  whose `data` or `meta` the model refuses leaked the decoder's error
-  (Python and TypeScript `TypeError`, Java `ClassCastException`, PHP
-  DateTime's exception for an unreadable `servedAt`).
+  and the model's error as its cause), on both submits of both helpers, at
+  any status: a 2xx body that isn't JSON or that the model refuses, and a
+  failed envelope whose `data` or `meta` the model refuses. They leaked the
+  decoder's error (Python `JSONDecodeError` or `TypeError`, TypeScript
+  `SyntaxError` or `TypeError`, Java Gson's `JsonSyntaxException` or a
+  `ClassCastException`, C# Newtonsoft's exceptions on the file submit, PHP
+  `InvalidArgumentException` or DateTime's exception), or (PHP) a
+  `GeminaException` without the response.
 - **Timeout errors name `waitForProcessingResult`** as the way to resume.
 - Rules: `docs/HELPER_CONTRACT.md` §2 and §2b; tests: §4 #10 to #12.
 
@@ -132,11 +147,7 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 - The polling options are one exported `PollingOptions`, which
   `ProcessDocumentOptions` and `AddExtractionsOptions` extend; their fields
   are unchanged.
-- `processDocument` reads its own 2xx submit response through
-  `submitDocument`'s capture: a body that isn't a JSON object, or that the
-  result model can't read, is the malformed-response `GeminaError` with the
-  status and body (a `SyntaxError` or `TypeError` leaked). An injected
-  `DocumentApi` is called as before.
+- An injected `DocumentApi` is still called as it is by `processDocument`.
 - The published type declarations compile in a Node project without the DOM
   lib (`lib: ["es2022"]` with `@types/node`, `skipLibCheck: false`); 0.18.0
   failed there with TS2304 on `RequestCredentials` and
@@ -146,13 +157,24 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   `.d.cts` as a Node consumer (on that Node's `@types/node`) and as a browser
   consumer.
 
+### Java
+
+- `addExtractionsAndWait` raises the malformed-response `GeminaException` at
+  once for an add-on response without `pollCorrelationId`; the generated
+  client rejected the missing id three times with `ApiException` before.
+- `waitForIndexingReady(externalId)`, an overload without `endUserId`, for a
+  client whose session token is pinned to the end user.
+
 ### C#
 
-- `ProcessDocumentAsync`: a 3xx submit on either route is the `ApiException`
-  (a result-shaped 307 body was accepted as the result), and a 2xx URL
-  submit the model can't read stays the malformed-response
-  `GeminaException`, now with `HttpStatus` and `ResponseBody` (the
-  `ApiException` is its `InnerException`).
+- `ProcessDocumentAsync` submits as `SubmitDocumentAsync` does: the URL
+  submit calls the generated `CreateWebDocumentProcessingRequestWithHttpInfoAsync`
+  (not the typed `CreateWebDocumentProcessingRequestAsync`), so a mocked
+  `IDocumentApi` must set that one up. A 3xx submit on either route is the
+  `ApiException` (a result-shaped 307 body was accepted as the result). A 2xx
+  URL submit the model can't read stays the malformed-response
+  `GeminaException` it was in 0.18.0, now with `HttpStatus` and
+  `ResponseBody`.
 - `WaitForIndexingReadyAsync` faults its task for an empty `externalId`
   instead of throwing at the call.
 
@@ -165,9 +187,6 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   `string` (arrays `string[]`), so PHPStan accepts `(string)
   $result->getStatus()` and `=== ResponseStatus::FAILED`. Documentation
   only: the values and their validation are unchanged.
-- Every generated call reports a date-time the model can't read as
-  `InvalidArgumentException` (chaining DateTime's own exception, which
-  differs between PHP 8.1 and 8.3), like every other value a model rejects.
 - The readiness query is sent by the facade with `http_errors` off and its
   status checked first, so an injected Guzzle client with `http_errors`
   disabled still gets the native `ApiException` for a 429 (retried) instead
