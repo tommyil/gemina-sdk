@@ -46,21 +46,12 @@ namespace Gemina.Sdk
         /// </summary>
         internal static DocumentProcessingResultOutDTO Accept(SubmitResponse response, string operationName)
         {
-            // The generated factory only builds it from 400 up; a 3xx (a 307
-            // without Location) would otherwise read as a result.
-            var httpError = response.StatusCode < 200 || response.StatusCode > 299
-                ? DocumentTransport.HttpError(response.StatusCode, response.Content, response.Headers, operationName)
-                : null;
+            ThrowIfFailed(response, operationName);
 
-            var failure = FailedEnvelopeException(response.StatusCode, response.Content, httpError);
+            var failure = FailedEnvelopeException(response.StatusCode, response.Content, null);
             if (failure != null)
             {
                 throw failure;
-            }
-
-            if (httpError != null)
-            {
-                throw httpError;
             }
 
             var body = ParseObject(response.Content);
@@ -87,6 +78,28 @@ namespace Gemina.Sdk
             }
 
             return Accept(result, response);
+        }
+
+        /// <summary>
+        /// The error a submit response outside 200–299 stands for (contract §2
+        /// rule 1): <see cref="GeminaProcessingException"/> for the API's failed
+        /// envelope, with the <see cref="ApiException"/> as its
+        /// <c>InnerException</c>; otherwise that <see cref="ApiException"/>,
+        /// as the generated exception factory builds it, with the response's
+        /// headers. Returns for a 2xx. The generated factory only acts from 400
+        /// up, so a 3xx (a 307 without Location) would otherwise read as a
+        /// result. Shared by both submits' file route and
+        /// <see cref="GeminaClient.SubmitDocumentAsync"/>'s URL route.
+        /// </summary>
+        internal static void ThrowIfFailed(SubmitResponse response, string operationName)
+        {
+            if (response.StatusCode >= 200 && response.StatusCode <= 299)
+            {
+                return;
+            }
+
+            var httpError = DocumentTransport.HttpError(response.StatusCode, response.Content, response.Headers, operationName);
+            throw (Exception)FailedEnvelopeException(response.StatusCode, response.Content, httpError) ?? httpError;
         }
 
         /// <summary>
@@ -180,7 +193,7 @@ namespace Gemina.Sdk
         }
 
         /// <summary>The body as a JSON object, or null when it is not JSON or not an object.</summary>
-        private static JObject ParseObject(string content)
+        internal static JObject ParseObject(string content)
         {
             if (string.IsNullOrEmpty(content))
             {
@@ -202,14 +215,16 @@ namespace Gemina.Sdk
             }
         }
 
-        private static GeminaException Malformed(string reason, SubmitResponse response)
+        /// <summary>The malformed-response error; message only when <paramref name="response"/> is null.</summary>
+        internal static GeminaException Malformed(string reason, SubmitResponse response)
         {
             return response == null
                 ? new GeminaException("Malformed server response: " + reason)
                 : Malformed(reason, response.StatusCode, response.Content, null);
         }
 
-        private static GeminaException Malformed(
+        /// <summary>The malformed-response error, with the response's status and body as received.</summary>
+        internal static GeminaException Malformed(
             string reason, int statusCode, string content, Exception innerException)
         {
             return new GeminaException("Malformed server response: " + reason, statusCode, content, innerException);

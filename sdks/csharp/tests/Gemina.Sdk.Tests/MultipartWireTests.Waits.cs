@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Gemina.Sdk.Client;
 using Gemina.Sdk.Model;
 using Newtonsoft.Json.Linq;
 using Xunit;
@@ -38,6 +39,39 @@ namespace Gemina.Sdk.Tests
 
             Assert.Equal(ResponseStatus.Success, result.Status);
             Assert.All(requests, r => Assert.Equal(("GET", $"/api/v1/documents/results/{AcceptedCorrelationId}"), (r.Method, r.Path)));
+        }
+
+        [Theory]
+        [InlineData(401, "AUTHENTICATION_ERROR")]
+        [InlineData(429, "RATE_LIMIT_ERROR")]
+        public async Task WaitForProcessingResult_Guard_AnEnvelopeWithNullMetaWhilePollingIsRetriedThenRethrown(
+            int status, string errorCode)
+        {
+            // Contract §2 step 4a: while polling, the API's envelope with meta: null
+            // (auth, rate limit) is a transient failure, not the terminal result.
+            var body = FailedEnvelope(errorCode, "rejected", null);
+            ApiException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(status, body),
+                new Reply(status, body),
+                new Reply(status, body));
+
+            Assert.Equal(status, error.ErrorCode);
+            Assert.Equal(body, error.ErrorContent);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_New_AResponseWithoutMetaIsMalformedAtOnce()
+        {
+            GeminaException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<GeminaException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForIndexingReadyAsync("invoice-42", "end-user-7", NoWait())),
+                new Reply(200, "{\"items\":[]}"));
+
+            Assert.Equal("Malformed server response: the retrieval query response has no meta", error.Message);
         }
 
         [Fact]

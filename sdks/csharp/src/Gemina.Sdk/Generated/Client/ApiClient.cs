@@ -501,12 +501,24 @@ namespace Gemina.Sdk.Client
                 // status-0 ApiResponse with null data.
                 global::Gemina.Sdk.Client.GeneratedResponses.ThrowIfNoResponse(response);
 
+                // Gemina override (config/templates/csharp): a body none of the union's
+                // schemas reads is a decode error like any other model's. Data stays null
+                // and the error goes in ErrorText, so the exception factory still sees an
+                // HTTP error status, WithHttpInfo keeps the status, headers and body, and
+                // the typed call throws ApiException (GeneratedResponses.RequireData).
+                string unionDecodeError = null;
+
                 // if the response type is oneOf/anyOf, call FromJSON to deserialize the data
                 if (typeof(AbstractOpenAPISchema).IsAssignableFrom(typeof(T)))
                 {
                     try
                     {
                         response.Data = (T)typeof(T).GetMethod("FromJson").Invoke(null, new object[] { response.Content });
+                    }
+                    catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException)
+                    {
+                        response.Data = default(T);
+                        unionDecodeError = ex.InnerException.Message;
                     }
                     catch (Exception ex)
                     {
@@ -532,6 +544,11 @@ namespace Gemina.Sdk.Client
                 if (response.ErrorMessage != null)
                 {
                     result.ErrorText = response.ErrorMessage;
+                }
+
+                if (unionDecodeError != null)
+                {
+                    result.ErrorText = unionDecodeError;
                 }
 
                 if (response.Cookies != null && response.Cookies.Count > 0)

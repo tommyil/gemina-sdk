@@ -18,10 +18,10 @@ namespace Gemina.Sdk
     {
         /// <summary>
         /// Submits the document to <c>POST /api/v1/documents/requests</c>
-        /// (multipart) for <c>ProcessDocumentAsync</c>. An HTTP error that is
-        /// the API's failed envelope throws <see cref="GeminaProcessingException"/>
-        /// (<see cref="SubmitResponses.FailedEnvelopeException"/>); any other
-        /// throws <see cref="ApiException"/>.
+        /// (multipart) for <c>ProcessDocumentAsync</c>. A status outside
+        /// 200–299 that is the API's failed envelope throws
+        /// <see cref="GeminaProcessingException"/>; any other throws
+        /// <see cref="ApiException"/> (<see cref="SubmitResponses.ThrowIfFailed"/>).
         /// </summary>
         Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
@@ -118,16 +118,13 @@ namespace Gemina.Sdk
         {
             var response = await SendMultipartAsync(file, fileName, externalId, extractionTypes, options, cancellationToken)
                 .ConfigureAwait(false);
-            if (response.StatusCode >= 400)
-            {
-                // The submit reads a failed envelope as SubmitDocumentAsync does
-                // (contract §2 rule 1), meta or not; the poll keeps HandleResponse's
-                // reading, so a 401/429 envelope while polling stays transient.
-                var httpError = HttpError(response.StatusCode, response.Content, response.Headers, SubmitMultipartOperation);
-                throw (Exception)SubmitResponses.FailedEnvelopeException(response.StatusCode, response.Content, httpError)
-                    ?? httpError;
-            }
 
+            // Any status outside 200–299 (a 3xx included) is an error, read as
+            // SubmitDocumentAsync reads it (contract §2 rule 1): a failed
+            // envelope, meta or not, is the processing error. The poll keeps
+            // HandleResponse's reading, so a 401/429 envelope while polling
+            // stays transient.
+            SubmitResponses.ThrowIfFailed(response, SubmitMultipartOperation);
             return HandleResponse(response.StatusCode, response.Content, response.Headers, SubmitMultipartOperation);
         }
 

@@ -101,9 +101,8 @@ namespace Gemina.Sdk
     /// <summary>
     /// Thrown when the overall polling deadline is exceeded before document
     /// processing reaches a terminal status. Carries the
-    /// <see cref="CorrelationId"/> and the last result seen, so callers may
-    /// resume polling themselves (e.g. via
-    /// <c>Documents.GetDocumentProcessingResultByCorrelationIdAsync</c>).
+    /// <see cref="CorrelationId"/> and the last result seen; resume the wait
+    /// with <see cref="GeminaClient.WaitForProcessingResultAsync"/> and that id.
     /// </summary>
     public class GeminaTimeoutException : GeminaException
     {
@@ -119,8 +118,8 @@ namespace Gemina.Sdk
         /// <param name="timeoutSeconds">The deadline that was exceeded, in seconds.</param>
         public GeminaTimeoutException(Guid correlationId, DocumentProcessingResultOutDTO lastResult, double timeoutSeconds)
             : base($"Document processing did not reach a terminal status within {timeoutSeconds}s " +
-                   $"(correlationId: {correlationId}). You can resume polling with " +
-                   "Documents.GetDocumentProcessingResultByCorrelationIdAsync.")
+                   $"(correlationId: {correlationId}). Resume the wait with " +
+                   "WaitForProcessingResultAsync and this correlationId.")
         {
             CorrelationId = correlationId;
             LastResult = lastResult;

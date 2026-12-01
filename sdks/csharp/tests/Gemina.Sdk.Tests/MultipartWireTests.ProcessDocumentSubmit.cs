@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading.Tasks;
 using Gemina.Sdk.Client;
+using Newtonsoft.Json;
 using Xunit;
 
 namespace Gemina.Sdk.Tests
@@ -85,6 +86,68 @@ namespace Gemina.Sdk.Tests
             var error = Assert.IsType<ApiException>(outcome);
             Assert.Equal(503, error.ErrorCode);
             Assert.Equal("{\"detail\":\"upstream\"}", error.ErrorContent);
+        }
+
+        /// <summary>A terminal result the helpers would return as it is.</summary>
+        private static readonly string SuccessBody = JsonConvert.SerializeObject(new
+        {
+            status = "success",
+            data = (object)null,
+            errors = new object[0],
+            meta = new { correlationId = AcceptedCorrelationId },
+        });
+
+        [Theory]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        public async Task ProcessDocument_New_307WithoutLocationRaisesTheApiExceptionNeverAResult(bool url, bool resultShaped)
+        {
+            // Regression: the file submit treated only >= 400 as an error and the
+            // typed URL submit returned what it could read, so a 307 without
+            // Location completed the helper (or failed as malformed when empty).
+            var body = resultShaped ? SuccessBody : "";
+
+            var outcome = await ProcessAgainstAsync(new Reply(307, body), url);
+
+            var error = Assert.IsType<ApiException>(outcome);
+            Assert.Equal(307, error.ErrorCode);
+            if (resultShaped)
+            {
+                Assert.Equal(body, error.ErrorContent);
+            }
+        }
+
+        [Fact]
+        public async Task ProcessDocument_New_AnUndecodable2xxUrlSubmitIsTheMalformedResponseError()
+        {
+            // 0.18.0 raised GeminaException for this; 0.19.0's typed-call check
+            // made it an ApiException until the facade translated it back.
+            var outcome = await ProcessAgainstAsync(new Reply(200, HtmlBody), url: true);
+
+            var error = AssertMalformed(outcome, 200, HtmlBody);
+            var native = Assert.IsType<ApiException>(error.InnerException);
+            Assert.Equal(200, native.ErrorCode);
+        }
+
+        public static readonly TheoryData<bool, string> UnreadableEnvelopes = new TheoryData<bool, string>
+        {
+            { false, "{\"status\":\"failed\",\"errors\":[{}],\"meta\":null,\"data\":{\"extractions\":1}}" },
+            { true, "{\"status\":\"failed\",\"errors\":[{}],\"meta\":null,\"data\":{\"extractions\":1}}" },
+            { false, "{\"status\":\"failed\",\"errors\":[{}],\"meta\":null,\"servedAt\":\"not-a-date\"}" },
+            { true, "{\"status\":\"failed\",\"errors\":[{}],\"meta\":null,\"servedAt\":\"not-a-date\"}" },
+        };
+
+        [Theory]
+        [MemberData(nameof(UnreadableEnvelopes))]
+        public async Task Submits_Guard_AFailedEnvelopeTheModelCantReadIsMalformedOnBothHelpers(bool url, string body)
+        {
+            var processed = AssertMalformed(await ProcessAgainstAsync(new Reply(409, body), url), 409, body);
+            var submitted = AssertMalformed((await SubmitAgainstAsync(new Reply(409, body), url)).Outcome, 409, body);
+
+            Assert.IsAssignableFrom<JsonException>(processed.InnerException);
+            Assert.IsAssignableFrom<JsonException>(submitted.InnerException);
         }
     }
 }

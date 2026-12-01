@@ -53,13 +53,20 @@ namespace Gemina.Sdk.Tests
             };
         }
 
-        /// <summary>Real-time waits so the stopwatch deadline passes after a few polls.</summary>
+        /// <summary>
+        /// Real-time waits of the length requested, so the deadline passes
+        /// after a few polls. The waits fit the deadline: the poll loop counts
+        /// every requested wait against it, so a fake delay shorter than the
+        /// wait it was asked for would end the wait before any poll.
+        /// </summary>
         private static ProcessDocumentOptions ShortDeadlineOptions()
         {
             return new ProcessDocumentOptions
             {
                 TimeoutSeconds = 0.05,
-                Delay = (wait, ct) => Task.Delay(TimeSpan.FromMilliseconds(15), ct),
+                InitialIntervalSeconds = 0.015,
+                MaxIntervalSeconds = 0.015,
+                Delay = (wait, ct) => Task.Delay(wait, ct),
                 Random = () => 0.5,
             };
         }
@@ -174,6 +181,146 @@ namespace Gemina.Sdk.Tests
                 () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, FakeDelayOptions(new List<TimeSpan>())));
 
             Assert.Same(last, error);
+        }
+
+        // ---- The shared poll loop's deadline (0.19.0 review round 1) ----
+
+        /// <summary>A poll that answers only when its token is cancelled.</summary>
+        private static async Task<DocumentProcessingResultOutDTO> UnansweredPollAsync(CancellationToken token)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token).ConfigureAwait(false);
+            throw new InvalidOperationException("unreachable: an infinite delay ends only by cancellation");
+        }
+
+        [Fact]
+        public async Task Poll_New_AWaitLongerThanTheDeadlineIsCutToItAndNothingIsSent()
+        {
+            var delays = new List<TimeSpan>();
+            var options = FakeDelayOptions(delays);
+            options.TimeoutSeconds = 1;
+            options.InitialIntervalSeconds = 2;
+
+            // Strict transport with no setup: any poll would throw.
+            var error = await Assert.ThrowsAsync<GeminaTimeoutException>(
+                () => ClientWith().WaitForProcessingResultAsync(Guid.NewGuid(), options));
+
+            Assert.Null(error.LastResult);
+            var wait = Assert.Single(delays);
+            Assert.InRange(wait.TotalSeconds, 0.99, 1.0); // the budget left, less the few ticks already spent
+        }
+
+        [Fact]
+        public async Task Poll_New_AFailureThatEndsPastTheDeadlineIsTheTimeoutNotTheThirdFailure()
+        {
+            var correlationId = Guid.NewGuid();
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport.SetupSequence(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new ApiException(503, "first"))
+                .ThrowsAsync(new ApiException(503, "second"))
+                .Returns(async () =>
+                {
+                    // Ignores its token: fails only after the deadline has passed.
+                    await Task.Delay(TimeSpan.FromMilliseconds(400));
+                    throw new ApiException(503, "third");
+                });
+            var delays = new List<TimeSpan>();
+            var options = FakeDelayOptions(delays);
+            options.TimeoutSeconds = 2.0 + 3.0 + 4.5 + 0.2; // three waits, then 0.2 s for the third request
+
+            var error = await Assert.ThrowsAsync<GeminaTimeoutException>(
+                () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, options));
+
+            Assert.Equal(correlationId, error.CorrelationId);
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Exactly(3));
+        }
+
+        [Fact]
+        public async Task Poll_New_ARequestOutlivingTheDeadlineEndsInTheTimeoutAfterThatOneRequest()
+        {
+            var correlationId = Guid.NewGuid();
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport.Setup(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()))
+                .Returns((Guid id, CancellationToken token) => UnansweredPollAsync(token));
+            var delays = new List<TimeSpan>();
+            var options = FakeDelayOptions(delays);
+            options.TimeoutSeconds = 2.3; // one 2 s wait, then 0.3 s for the request
+
+            // The caller's own token fires only if the request is never bounded.
+            using (var caller = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            {
+                var error = await Assert.ThrowsAsync<GeminaTimeoutException>(
+                    () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, options, caller.Token));
+
+                Assert.False(caller.IsCancellationRequested);
+                Assert.Equal(correlationId, error.CorrelationId);
+                Assert.Null(error.LastResult);
+            }
+
+            Assert.Equal(new[] { 2.0 }, delays.ConvertAll(d => d.TotalSeconds));
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task Poll_Guard_TheCallersOwnCancellationDuringARequestStaysCancellation()
+        {
+            var correlationId = Guid.NewGuid();
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport.Setup(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()))
+                .Returns((Guid id, CancellationToken token) => UnansweredPollAsync(token));
+
+            using (var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => ClientWith(transport).WaitForProcessingResultAsync(
+                        correlationId, FakeDelayOptions(new List<TimeSpan>()), caller.Token));
+            }
+
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task Poll_New_TheFirstWaitIsCappedByTheMaxInterval()
+        {
+            var correlationId = Guid.NewGuid();
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport.Setup(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Result(ResponseStatus.Success, correlationId));
+            var delays = new List<TimeSpan>();
+            var options = FakeDelayOptions(delays);
+            options.InitialIntervalSeconds = 60;
+            options.MaxIntervalSeconds = 5;
+
+            await ClientWith(transport).WaitForProcessingResultAsync(correlationId, options);
+
+            Assert.Equal(new[] { 5.0 }, delays.ConvertAll(d => d.TotalSeconds));
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_New_AStatusThisSdkDoesntKnowKeepsPolling()
+        {
+            var correlationId = Guid.NewGuid();
+            var success = Result(ResponseStatus.Success, correlationId);
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport.SetupSequence(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Result(ResponseStatus.UnknownDefaultOpenApi, correlationId))
+                .ReturnsAsync(success);
+
+            var result = await ClientWith(transport).WaitForProcessingResultAsync(
+                correlationId, FakeDelayOptions(new List<TimeSpan>()));
+
+            Assert.Same(success, result);
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        }
+
+        [Fact]
+        public void TimeoutError_New_NamesTheWaitToResumeWith()
+        {
+            var correlationId = Guid.NewGuid();
+
+            var error = new GeminaTimeoutException(correlationId, null, 300);
+
+            Assert.Contains("WaitForProcessingResultAsync", error.Message);
+            Assert.Contains(correlationId.ToString(), error.Message);
         }
 
         // ---- WaitForIndexingReadyAsync ----
@@ -302,6 +449,48 @@ namespace Gemina.Sdk.Tests
                 () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(new List<TimeSpan>())));
 
             Assert.Same(last, error);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_New_AnUnknownStateNamesTheValue()
+        {
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            SetupQueries(retrieval).ReturnsAsync(Query(QueryMetaDTO.IndexingStateEnum.UnknownDefaultOpenApi));
+
+            var error = await Assert.ThrowsAsync<GeminaIndexingException>(
+                () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(new List<TimeSpan>())));
+
+            Assert.Equal(GeminaIndexingReason.UnknownState, error.Reason);
+            Assert.Contains("UnknownDefaultOpenApi", error.Message);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_New_AQueryWithoutMetaIsMalformedAndNotRetried()
+        {
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            var noMeta = Query(QueryMetaDTO.IndexingStateEnum.Ready);
+            noMeta.Meta = null; // as the API's JSON reads without a meta key
+            SetupQueries(retrieval).ReturnsAsync(noMeta);
+
+            var error = await Assert.ThrowsAsync<GeminaException>(
+                () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(new List<TimeSpan>())));
+
+            Assert.Equal("Malformed server response: the retrieval query response has no meta", error.Message);
+            retrieval.Verify(
+                r => r.RetrievalQueryAsync(It.IsAny<RetrievalQueryInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+
+        [Fact]
+        public void WaitForIndexingReady_New_AnEmptyExternalIdFaultsTheReturnedTask()
+        {
+            Task<QueryMetaDTO> wait = null;
+
+            var thrown = Record.Exception(() => { wait = ClientWith().WaitForIndexingReadyAsync("", EndUserId); });
+
+            Assert.Null(thrown);
+            Assert.True(wait.IsFaulted);
+            Assert.IsType<ArgumentException>(wait.Exception.InnerException);
         }
 
         [Theory]

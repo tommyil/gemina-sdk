@@ -41,13 +41,24 @@ namespace Gemina.Sdk.Client
         /// response's data, or, when it has none, an <see cref="ApiException"/>
         /// with the response's status, raw body and headers. RestSharp leaves
         /// the data null when it can't read the body as the result model (HTML
-        /// from a proxy, an empty 200, a body the model rejects); its reason
-        /// (<c>ErrorText</c>) goes in the message. An HTTP error status never
-        /// gets here: the exception factory throws first. <c>WithHttpInfo</c>
-        /// calls don't use this, so they still return the response as read.
+        /// from a proxy, an empty 200, a body the model rejects, a union none of
+        /// whose schemas fits); its reason (<c>ErrorText</c>) goes in the
+        /// message. A 3xx is never a result: it throws the
+        /// <see cref="ApiException"/> the exception factory would build, which
+        /// acts only from 400 up (HttpClient follows a 3xx with a Location, so
+        /// one without gets here). A 4xx or 5xx never gets here: the exception
+        /// factory throws first. <c>WithHttpInfo</c> calls don't use this, so
+        /// they still return the response as read.
         /// </summary>
         internal static T RequireData<T>(ApiResponse<T> response, string operationName)
         {
+            var status = (int)response.StatusCode;
+            if (status >= 300 && status <= 399)
+            {
+                throw new ApiException(
+                    status, $"Error calling {operationName}: {response.RawContent}", response.RawContent, response.Headers);
+            }
+
             if (response.Data != null)
             {
                 return response.Data;

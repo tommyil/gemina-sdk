@@ -364,6 +364,41 @@ namespace Gemina.Sdk.Tests
             }
         }
 
+        // ---- A status this SDK doesn't know is not terminal (0.19.0 review round 1) ----
+
+        [Fact]
+        public async Task ProcessDocumentAsync_New_AnUnknownSubmitStatusWithACorrelationIdIsPolled()
+        {
+            var correlationId = Guid.NewGuid();
+            var success = Result(ResponseStatus.Success, correlationId);
+            var transport = TransportWithSubmit(Result(ResponseStatus.UnknownDefaultOpenApi, correlationId));
+            SetupPolls(transport, correlationId).ReturnsAsync(success);
+
+            var client = ClientWith(transport.Object);
+            using (var stream = new MemoryStream(new byte[] { 1 }))
+            {
+                var result = await client.ProcessDocumentAsync(stream, InvoiceHeaders, FakeDelayOptions(new List<TimeSpan>()));
+                Assert.Same(success, result);
+            }
+
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task ProcessDocumentAsync_New_AnUnknownSubmitStatusWithoutACorrelationIdIsMalformed()
+        {
+            var transport = TransportWithSubmit(Result(ResponseStatus.UnknownDefaultOpenApi, correlationId: null));
+
+            var client = ClientWith(transport.Object);
+            using (var stream = new MemoryStream(new byte[] { 1 }))
+            {
+                var ex = await Assert.ThrowsAsync<GeminaException>(
+                    () => client.ProcessDocumentAsync(stream, InvoiceHeaders, FakeDelayOptions(new List<TimeSpan>())));
+                Assert.StartsWith("Malformed server response", ex.Message);
+                Assert.Contains("correlationId", ex.Message);
+            }
+        }
+
         // ---- Contract §2 step 3: transient poll failures are retried ----
 
         [Fact]

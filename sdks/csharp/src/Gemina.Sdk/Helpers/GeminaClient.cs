@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Gemina.Sdk.Api;
 using Gemina.Sdk.Client;
 using Gemina.Sdk.Model;
+using Newtonsoft.Json.Linq;
 
 namespace Gemina.Sdk
 {
@@ -335,9 +336,12 @@ namespace Gemina.Sdk
         /// <remarks>
         /// Terminal semantics: <c>success</c>, <c>partial</c> and <c>empty</c>
         /// are returned (check <c>Status</c>); <c>failed</c> throws
-        /// <see cref="GeminaProcessingException"/>. Exceeding the polling
-        /// deadline throws <see cref="GeminaTimeoutException"/> carrying the
-        /// correlation id so you can resume polling yourself.
+        /// <see cref="GeminaProcessingException"/>; any other status, one this
+        /// SDK doesn't know included, keeps polling (a submit without
+        /// <c>Meta.CorrelationId</c> to poll on is a malformed response). Exceeding
+        /// the polling deadline throws <see cref="GeminaTimeoutException"/>
+        /// carrying the correlation id: resume with
+        /// <see cref="WaitForProcessingResultAsync"/>.
         /// A submit answered with the API's failed envelope, whatever its HTTP
         /// status (a 409 conflict, a 401 or 429 among them) and with or without
         /// <c>meta</c>, throws <see cref="GeminaProcessingException"/> as
@@ -517,7 +521,8 @@ namespace Gemina.Sdk
         /// from a deadline that starts at this call: a first wait, then
         /// <c>GET /v1/documents/results/{correlationId}</c> with exponential
         /// backoff and jitter. <c>success</c>, <c>partial</c> and <c>empty</c> are
-        /// returned; <c>failed</c> (also when served as an HTTP 500) throws
+        /// returned; any other status, one this SDK doesn't know included,
+        /// keeps polling; <c>failed</c> (also when served as an HTTP 500) throws
         /// <see cref="GeminaProcessingException"/>; the deadline throws
         /// <see cref="GeminaTimeoutException"/> carrying the id and the last
         /// result polled (null when no poll succeeded). Transient failures are
@@ -550,30 +555,40 @@ namespace Gemina.Sdk
         /// <c>externalId</c> and <c>endUserId</c>), on the same schedule as
         /// <see cref="WaitForProcessingResultAsync"/>, and counts against the
         /// retrieval rate limit. The API reports readiness only for a scope with
-        /// an end-user id: pass <paramref name="endUserId"/>, or leave it null
-        /// on a client whose session token is pinned to an end user. A document
-        /// uploaded without an end-user id never matches, and a pair that
-        /// matches no document reads <c>preparing</c> until the deadline.
+        /// an end-user id, and the end user is stored from the upload: submit
+        /// the document with <see cref="ProcessDocumentOptions.EndUserId"/>
+        /// (document submits take an API key and read the end user from the
+        /// request). Then pass the same <paramref name="endUserId"/> here, or
+        /// leave it null only on a client whose session token is pinned to
+        /// that end user, which supplies it on this query. A document uploaded
+        /// without an end-user id never matches, and a pair that matches no
+        /// document reads <c>preparing</c> until the deadline.
         /// <list type="bullet">
         /// <item><c>preparing</c>: waits and queries again.</item>
         /// <item><c>unavailable</c> (a failed extraction, no indexable content,
         /// or indexing skipped) throws <see cref="GeminaIndexingException"/> at
-        /// once, reason <c>unavailable</c>.</item>
+        /// once, reason <c>unavailable</c>: readiness failed for this scope.
+        /// Ordinary search over results already indexed may still work.</item>
         /// <item>No state (the query had no end-user id) throws at once, reason
         /// <c>no_state</c>; a state this SDK doesn't know, reason
         /// <c>unknown_state</c>.</item>
+        /// <item>A response without <c>meta</c> throws the malformed-response
+        /// <see cref="GeminaException"/> at once.</item>
         /// <item>The deadline throws reason <c>timeout</c>, with the last
         /// metadata read.</item>
         /// </list>
-        /// A failing query (a 429, a 5xx, no response) is retried like a poll;
-        /// after 3 in a row the last error is rethrown unchanged. Reuses
-        /// <see cref="ProcessDocumentOptions"/>: only its polling knobs apply.
+        /// A failing query (a 429, a 5xx, a refused connection) is retried like
+        /// a poll; after 3 in a row the last error is rethrown unchanged. An
+        /// HTTP client timeout is an <see cref="OperationCanceledException"/>
+        /// and is not retried. Reuses <see cref="ProcessDocumentOptions"/>: only
+        /// its polling knobs apply. An empty <paramref name="externalId"/>
+        /// faults the returned task with <see cref="ArgumentException"/>.
         /// </remarks>
         /// <param name="externalId">The document's external id, as it was submitted.</param>
-        /// <param name="endUserId">The end-user id it was submitted with; null to use the session token's pinned end user.</param>
+        /// <param name="endUserId">The end-user id it was uploaded with; null only on a client whose session token is pinned to that end user.</param>
         /// <param name="options">Polling options; the form fields are ignored.</param>
         /// <param name="cancellationToken">Cancels both the HTTP calls and the waits.</param>
-        public Task<QueryMetaDTO> WaitForIndexingReadyAsync(
+        public async Task<QueryMetaDTO> WaitForIndexingReadyAsync(
             string externalId,
             string endUserId = null,
             ProcessDocumentOptions options = null,
@@ -593,33 +608,72 @@ namespace Gemina.Sdk
                 ? $"externalId \"{externalId}\" (end user from the pinned session token)"
                 : $"externalId \"{externalId}\", endUserId \"{endUserId}\"";
 
-            return PollAsync(
-                async token => (await Retrieval
-                    .RetrievalQueryAsync(query, cancellationToken: token)
-                    .ConfigureAwait(false)).Meta,
-                meta => IsIndexingReady(meta, scope, externalId, endUserId),
-                meta => new GeminaIndexingException(
+            var reading = await PollAsync(
+                token => ReadIndexingStateAsync(query, token),
+                read => IsIndexingReady(read, scope, externalId, endUserId),
+                read => new GeminaIndexingException(
                     GeminaIndexingReason.Timeout,
                     $"Timed out after {options.TimeoutSeconds}s waiting for {scope} to be ready to search "
-                    + $"(last indexingState: {meta?.IndexingState?.ToString() ?? "none"}). A scope that matches "
+                    + $"(last indexingState: {read.Meta?.IndexingState?.ToString() ?? "none"}). A scope that matches "
                     + "no document reads preparing until the deadline.",
                     externalId,
                     endUserId,
-                    meta),
-                null,
+                    read.Meta),
+                default,
                 options,
                 Stopwatch.StartNew(),
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
+            return reading.Meta;
+        }
+
+        /// <summary>
+        /// One readiness query: its <c>meta</c>, or, for a 2xx JSON object
+        /// without one (the model requires <c>meta</c>, so the typed call
+        /// throws), null and that call's <see cref="ApiException"/>, which
+        /// <see cref="IsIndexingReady"/> turns into the malformed-response
+        /// error outside the poll's retry. Any other failure propagates and is
+        /// retried.
+        /// </summary>
+        private async Task<(QueryMetaDTO Meta, ApiException NoMeta)> ReadIndexingStateAsync(
+            RetrievalQueryInDTO query, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var response = await Retrieval
+                    .RetrievalQueryAsync(query, cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                return (response.Meta, null);
+            }
+            catch (ApiException ex) when (
+                ex.ErrorCode >= 200 && ex.ErrorCode <= 299
+                && SubmitResponses.ParseObject(ex.ErrorContent as string) is JObject body
+                && (body["meta"] == null || body["meta"].Type == JTokenType.Null))
+            {
+                return (null, ex);
+            }
         }
 
         /// <summary>
         /// <see cref="WaitForIndexingReadyAsync"/>'s decision on one query's
         /// metadata: true when ready, false while preparing; any state that
-        /// can't become ready throws <see cref="GeminaIndexingException"/>.
+        /// can't become ready throws <see cref="GeminaIndexingException"/>, and
+        /// a response without <c>meta</c> the malformed-response
+        /// <see cref="GeminaException"/>.
         /// </summary>
-        private static bool IsIndexingReady(QueryMetaDTO meta, string scope, string externalId, string endUserId)
+        private static bool IsIndexingReady(
+            (QueryMetaDTO Meta, ApiException NoMeta) reading, string scope, string externalId, string endUserId)
         {
-            switch (meta?.IndexingState)
+            var meta = reading.Meta;
+            if (meta == null)
+            {
+                const string reason = "the retrieval query response has no meta";
+                throw reading.NoMeta == null
+                    ? SubmitResponses.Malformed(reason, null)
+                    : SubmitResponses.Malformed(
+                        reason, reading.NoMeta.ErrorCode, reading.NoMeta.ErrorContent as string, reading.NoMeta);
+            }
+
+            switch (meta.IndexingState)
             {
                 case QueryMetaDTO.IndexingStateEnum.Ready:
                     return true;
@@ -637,15 +691,16 @@ namespace Gemina.Sdk
                     throw new GeminaIndexingException(
                         GeminaIndexingReason.NoState,
                         $"The query for {scope} reported no indexingState: the API reports it only for an "
-                        + "exact externalId with an endUserId. Pass endUserId, or use a session token pinned "
-                        + "to an end user.",
+                        + "exact externalId with an endUserId. Upload the document with EndUserId, then pass "
+                        + "that endUserId, or wait from a client whose session token is pinned to that end user.",
                         externalId,
                         endUserId,
                         meta);
                 default:
                     throw new GeminaIndexingException(
                         GeminaIndexingReason.UnknownState,
-                        $"The query for {scope} reported an indexingState this SDK does not know.",
+                        $"The query for {scope} reported an indexingState this SDK does not know "
+                        + $"({meta.IndexingState}); a newer SDK may read it.",
                         externalId,
                         endUserId,
                         meta);
@@ -684,17 +739,28 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// The wait schedule every waiting helper shares (contract §2 steps 2
-        /// and 3): wait <c>InitialIntervalSeconds</c>, growing ×1.5 per attempt
-        /// up to <c>MaxIntervalSeconds</c>, each wait jittered by [0.8, 1.2];
-        /// then <paramref name="poll"/>, until <paramref name="isDone"/> says
-        /// so. <paramref name="isDone"/> runs outside the retry, so a verdict
-        /// it throws propagates at once. Past the deadline, throws
-        /// <paramref name="timeoutError"/> for the last value polled
-        /// (<paramref name="initial"/> before any). A failed poll is retried on
-        /// the same schedule; after 3 in a row its error is rethrown unchanged.
-        /// A <see cref="GeminaProcessingException"/> (a terminal failed result)
-        /// and cancellation are never retried.
+        /// and 3): wait <c>InitialIntervalSeconds</c> (capped by
+        /// <c>MaxIntervalSeconds</c>), growing ×1.5 per attempt up to
+        /// <c>MaxIntervalSeconds</c>, each wait jittered by [0.8, 1.2] and cut
+        /// to the time left; then <paramref name="poll"/>, until
+        /// <paramref name="isDone"/> says so. <paramref name="isDone"/> runs
+        /// outside the retry, so a verdict it throws propagates at once.
         /// </summary>
+        /// <remarks>
+        /// The deadline is checked before each wait and again before each
+        /// request, so no request starts after it; each request gets a token
+        /// that also fires when the time left runs out, and a request cut off
+        /// that way (the caller's own token not cancelled) is the deadline.
+        /// Past the deadline, throws <paramref name="timeoutError"/> for the
+        /// last value polled (<paramref name="initial"/> before any). A failed
+        /// poll is retried on the same schedule; after 3 in a row its error is
+        /// rethrown unchanged, unless the deadline passed during it. A
+        /// <see cref="GeminaProcessingException"/> (a terminal failed result)
+        /// and cancellation are never retried. Time spent is the stopwatch's,
+        /// plus whatever an injected <c>Delay</c> returned sooner than asked
+        /// (never in production), so a test's fake delay meets the deadline
+        /// as a real one would.
+        /// </remarks>
         private static async Task<T> PollAsync<T>(
             Func<CancellationToken, Task<T>> poll,
             Func<T, bool> isDone,
@@ -708,57 +774,95 @@ namespace Gemina.Sdk
             var last = initial;
             var delay = options.Delay ?? DefaultDelayAsync;
             var random = options.Random ?? NextSharedRandom;
-            var nominalIntervalSeconds = options.InitialIntervalSeconds;
+            var nominalIntervalSeconds = Math.Min(options.InitialIntervalSeconds, options.MaxIntervalSeconds);
             var consecutivePollFailures = 0;
+            var unwaitedTime = TimeSpan.Zero;
+
+            TimeSpan Remaining() => timeout - (stopwatch.Elapsed + unwaitedTime);
 
             while (true)
             {
-                if (stopwatch.Elapsed >= timeout)
+                var remaining = Remaining();
+                if (remaining <= TimeSpan.Zero)
                 {
                     throw timeoutError(last);
                 }
 
                 var jitter = 0.8 + (random() * 0.4);
                 var wait = TimeSpan.FromSeconds(nominalIntervalSeconds * jitter);
+                if (wait > remaining)
+                {
+                    wait = remaining;
+                }
+
                 nominalIntervalSeconds = Math.Min(nominalIntervalSeconds * 1.5, options.MaxIntervalSeconds);
 
+                var waitStarted = stopwatch.Elapsed;
                 await delay(wait, cancellationToken).ConfigureAwait(false);
+                var waited = stopwatch.Elapsed - waitStarted;
+                if (waited < wait)
+                {
+                    unwaitedTime += wait - waited;
+                }
 
-                if (stopwatch.Elapsed >= timeout)
+                remaining = Remaining();
+                if (remaining <= TimeSpan.Zero)
                 {
                     throw timeoutError(last);
                 }
 
-                try
+                using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
-                    last = await poll(cancellationToken).ConfigureAwait(false);
-                    consecutivePollFailures = 0;
-                }
-                catch (GeminaProcessingException)
-                {
-                    // Terminal failed (delivered as an HTTP error whose body
-                    // is the result, contract §2.4a) — not a transient blip.
-                    throw;
-                }
-                catch (OperationCanceledException)
-                {
-                    // Caller cancellation is not a poll failure.
-                    throw;
-                }
-                catch (Exception)
-                {
-                    // Transient poll failure (contract §2 step 3): the work is
-                    // already accepted, so a blip must not abandon the wait.
-                    // Keep polling on the same backoff schedule and deadline;
-                    // after 3 consecutive failures rethrow the last error
-                    // unchanged.
-                    consecutivePollFailures++;
-                    if (consecutivePollFailures >= 3)
+                    // CancelAfter takes at most int.MaxValue ms (about 24.8 days);
+                    // a longer deadline leaves the request unbounded.
+                    if (remaining.TotalMilliseconds <= int.MaxValue)
                     {
-                        throw;
+                        attempt.CancelAfter(remaining);
                     }
 
-                    continue;
+                    try
+                    {
+                        last = await poll(attempt.Token).ConfigureAwait(false);
+                        consecutivePollFailures = 0;
+                    }
+                    catch (GeminaProcessingException)
+                    {
+                        // Terminal failed (delivered as an HTTP error whose body
+                        // is the result, contract §2.4a) — not a transient blip.
+                        throw;
+                    }
+                    catch (OperationCanceledException) when (
+                        attempt.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        // The time left ran out during the request: the deadline.
+                        throw timeoutError(last);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Caller cancellation (or the HTTP client's own timeout)
+                        // is not a poll failure.
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // Transient poll failure (contract §2 step 3): the work is
+                        // already accepted, so a blip must not abandon the wait.
+                        // A failure that ended past the deadline is the deadline;
+                        // otherwise keep polling on the same backoff schedule,
+                        // and rethrow the 3rd failure in a row unchanged.
+                        if (Remaining() <= TimeSpan.Zero)
+                        {
+                            throw timeoutError(last);
+                        }
+
+                        consecutivePollFailures++;
+                        if (consecutivePollFailures >= 3)
+                        {
+                            throw;
+                        }
+
+                        continue;
+                    }
                 }
 
                 if (isDone(last))
@@ -770,8 +874,9 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// Fetches the current processing result for a correlation id (one
-        /// poll, no waiting) — use it to resume after a
-        /// <see cref="GeminaTimeoutException"/>. Check <c>Status</c> on the
+        /// poll, no waiting); to wait again after a
+        /// <see cref="GeminaTimeoutException"/>, use
+        /// <see cref="WaitForProcessingResultAsync"/>. Check <c>Status</c> on the
         /// returned result; <c>pending</c>/<c>in_process</c> mean it is still
         /// running.
         /// </summary>
@@ -886,6 +991,15 @@ namespace Gemina.Sdk
             catch (ApiException ex)
             {
                 ThrowIfFailedEnvelope(ex);
+                if (ex.ErrorCode >= 200 && ex.ErrorCode <= 299)
+                {
+                    // A 2xx error comes from the typed call's check: the body is
+                    // not a result. The helper's malformed-response error, as in
+                    // 0.18.0; a direct generated call keeps the ApiException.
+                    throw SubmitResponses.Malformed(
+                        "the web submit response can't be read as a result", ex.ErrorCode, ex.ErrorContent as string, ex);
+                }
+
                 throw;
             }
 
@@ -960,9 +1074,23 @@ namespace Gemina.Sdk
             }
         }
 
+        /// <summary>
+        /// The terminal statuses (contract §2): <c>success</c>, <c>partial</c>,
+        /// <c>empty</c> and <c>failed</c>. Any other (<c>pending</c>,
+        /// <c>in_process</c>, or one this SDK doesn't know) keeps polling.
+        /// </summary>
         private static bool IsTerminal(ResponseStatus status)
         {
-            return status != ResponseStatus.Pending && status != ResponseStatus.InProcess;
+            switch (status)
+            {
+                case ResponseStatus.Success:
+                case ResponseStatus.Partial:
+                case ResponseStatus.Empty:
+                case ResponseStatus.Failed:
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static DocumentProcessingResultOutDTO HandleTerminal(DocumentProcessingResultOutDTO result)
