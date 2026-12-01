@@ -668,7 +668,9 @@ read. The same goes for a union result (`ChangePlan`) that none of its
 schemas reads, which threw `InvalidDataException`, and a 3xx is never read
 as a result. A processing status this version doesn't know now keeps the
 wait going until the deadline, where it was returned as final.
-`ProcessDocumentAsync` throws `GeminaProcessingException` for the API's
+`ProcessDocumentAsync` submits a URL as `SubmitDocumentAsync` does, through
+`CreateWebDocumentProcessingRequestWithHttpInfoAsync`, so a mocked
+`IDocumentApi` sets up that call. `ProcessDocumentAsync` throws `GeminaProcessingException` for the API's
 failure envelope on its submit, where a `meta: null` envelope (a 409, or a
 401/429) was an `ApiException`; read its `HttpStatus`.
 
