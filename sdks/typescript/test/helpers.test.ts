@@ -2552,6 +2552,40 @@ describe('polling a failed body: only a result with meta is terminal', () => {
   }
 });
 
+describe('polling a 200 result the result model cannot read', () => {
+  // A known cross-SDK difference (CHANGELOG 0.19.0): in TypeScript the
+  // generated reader's TypeError is a poll failure like any other, so it is
+  // retried; Python, Java and PHP end the wait at once, C# retries too.
+  const UNREADABLE = JSON.stringify({ status: 'in_process', errors: [], meta: {}, data: { extractions: 1 } });
+  const SUCCESS = JSON.stringify({ status: 'success', errors: [], meta: { correlationId: SAVED_CORRELATION_ID }, data: null });
+
+  const waitAgainst = (replies: ScriptedReply[]) =>
+    withScriptedServer(replies, (baseUrl) =>
+      new GeminaClient('test-api-key', baseUrl)
+        .waitForProcessingResult(SAVED_CORRELATION_ID, { sleepFn: async () => undefined })
+        .catch((e: unknown) => e),
+    );
+
+  it('guard: three in a row are polled, and the third reader TypeError is rethrown unchanged', async () => {
+    const { outcome, requests } = await waitAgainst([{ status: 200, body: UNREADABLE }]);
+
+    expect(outcome).toBeInstanceOf(TypeError);
+    expect(outcome).not.toBeInstanceOf(GeminaError);
+    expect((outcome as TypeError).message).toMatch(/map is not a function/);
+    expect(requests).toHaveLength(3);
+  });
+
+  it('guard: one, then a success, returns the success', async () => {
+    const { outcome, requests } = await waitAgainst([
+      { status: 200, body: UNREADABLE },
+      { status: 200, body: SUCCESS },
+    ]);
+
+    expect((outcome as DocumentProcessingResultOutDTO).status).toBe(ResponseStatus.Success);
+    expect(requests).toHaveLength(2);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // An unknown processing status is not terminal (contract §2, 0.19.0)
 // ---------------------------------------------------------------------------
