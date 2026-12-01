@@ -2399,6 +2399,7 @@ describe('pollUntil — the deadline', () => {
 
     expect(error).toBeInstanceOf(GeminaTimeoutError);
     expect((error as GeminaTimeoutError).lastResult).toBeUndefined();
+    expect('cause' in (error as object)).toBe(false); // TypeScript doesn't chain the last failure
     expect(attempts).toBe(3);
   });
 
@@ -2430,6 +2431,7 @@ describe('pollUntil — the deadline', () => {
     );
 
     expect(error.reason).toBe('timeout');
+    expect('cause' in error).toBe(false); // TypeScript doesn't chain the last failure
     expect(attempts).toBe(3);
   });
 
@@ -2584,6 +2586,36 @@ describe('polling a 200 result the result model cannot read', () => {
     expect((outcome as DocumentProcessingResultOutDTO).status).toBe(ResponseStatus.Success);
     expect(requests).toHaveLength(2);
   });
+});
+
+describe('GeminaClient.processDocument — a 202 submit body without a readable result', () => {
+  const routes: Array<[string, DocumentSource]> = [
+    ['file', BLOB_SOURCE],
+    ['URL', { url: 'https://files.example.test/invoice.pdf' }],
+  ];
+  const bodies: Array<[string, string]> = [
+    ['not JSON', '<html>gateway</html>'],
+    [
+      'unreadable by the result model',
+      JSON.stringify({ status: 'in_process', errors: [], meta: { correlationId: ACCEPTED_CORRELATION_ID }, data: { extractions: 1 } }),
+    ],
+  ];
+
+  for (const [route, source] of routes) {
+    for (const [kind, body] of bodies) {
+      it(`new: ${route} route, a body ${kind}: the malformed-response error with 202 and the body, after one POST and no GET`, async () => {
+        const { outcome, requests } = await withScriptedServer([{ status: 202, body }], (baseUrl) =>
+          new GeminaClient('test-api-key', baseUrl)
+            .processDocument(source, EXTRACTION_TYPES, { sleepFn: async () => undefined })
+            .catch((e: unknown) => e),
+        );
+
+        const error = malformedError(outcome);
+        expect([error.httpStatus, error.responseBody]).toEqual([202, body]);
+        expect(requests.map((request) => request.method)).toEqual(['POST']);
+      });
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------
