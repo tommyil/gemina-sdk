@@ -16,7 +16,13 @@ namespace Gemina.Sdk
     /// </summary>
     internal interface IDocumentTransport
     {
-        /// <summary>Submits the document to <c>POST /api/v1/documents/requests</c> (multipart).</summary>
+        /// <summary>
+        /// Submits the document to <c>POST /api/v1/documents/requests</c>
+        /// (multipart) for <c>ProcessDocumentAsync</c>. An HTTP error that is
+        /// the API's failed envelope throws <see cref="GeminaProcessingException"/>
+        /// (<see cref="SubmitResponses.FailedEnvelopeException"/>); any other
+        /// throws <see cref="ApiException"/>.
+        /// </summary>
         Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
             string fileName,
@@ -102,7 +108,7 @@ namespace Gemina.Sdk
         }
 
         /// <inheritdoc />
-        public Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
+        public async Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
             string fileName,
             string externalId,
@@ -110,8 +116,19 @@ namespace Gemina.Sdk
             ProcessDocumentOptions options,
             CancellationToken cancellationToken)
         {
-            var request = NewMultipartRequest(file, fileName, externalId, extractionTypes, options);
-            return ExecuteAsync(request, SubmitMultipartOperation, cancellationToken);
+            var response = await SendMultipartAsync(file, fileName, externalId, extractionTypes, options, cancellationToken)
+                .ConfigureAwait(false);
+            if (response.StatusCode >= 400)
+            {
+                // The submit reads a failed envelope as SubmitDocumentAsync does
+                // (contract §2 rule 1), meta or not; the poll keeps HandleResponse's
+                // reading, so a 401/429 envelope while polling stays transient.
+                var httpError = HttpError(response.StatusCode, response.Content, response.Headers, SubmitMultipartOperation);
+                throw (Exception)SubmitResponses.FailedEnvelopeException(response.StatusCode, response.Content, httpError)
+                    ?? httpError;
+            }
+
+            return HandleResponse(response.StatusCode, response.Content, response.Headers, SubmitMultipartOperation);
         }
 
         /// <inheritdoc />

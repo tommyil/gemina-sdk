@@ -434,17 +434,20 @@ namespace Gemina.Sdk.Tests
         {
             // Regression: the helper transport built its ApiException without
             // the response headers, so a caller couldn't read Retry-After.
+            // Since 0.19.0 the 429 envelope raises the processing error, as in
+            // SubmitDocumentAsync; the ApiException is its InnerException.
             const string body = "{\"status\":\"failed\",\"data\":null,\"meta\":null,\"errors\":[{\"error_code\":\"QUOTA_EXCEEDED\"}]}";
-            ApiException error = null;
+            GeminaProcessingException failure = null;
             await CaptureRequestsAsync(
                 async baseUrl =>
                 {
-                    error = await Assert.ThrowsAsync<ApiException>(
-                        () => new GeminaClient("probe-key", baseUrl).ProcessDocumentAsync(new MemoryStream(PngBytes), Types))
-                        .ConfigureAwait(false);
+                    failure = await Assert.ThrowsAsync<GeminaProcessingException>(
+                        () => new GeminaClient("probe-key", baseUrl).ProcessDocumentAsync(new MemoryStream(PngBytes), Types));
                 },
                 new Reply(429, body, new Dictionary<string, string> { ["Retry-After"] = "30" })).ConfigureAwait(false);
 
+            Assert.Equal(429, failure.HttpStatus);
+            var error = Assert.IsType<ApiException>(failure.InnerException);
             Assert.Equal(429, error.ErrorCode);
             Assert.Equal(body, error.ErrorContent);
             Assert.Contains("30", error.Headers["Retry-After"]);

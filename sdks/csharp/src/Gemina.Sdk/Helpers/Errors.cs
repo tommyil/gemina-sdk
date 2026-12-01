@@ -45,7 +45,8 @@ namespace Gemina.Sdk
         /// <summary>
         /// The HTTP status of the response this exception was raised for, when
         /// the helper read one (<see cref="GeminaClient.SubmitDocumentAsync"/>'s
-        /// processing and malformed-response errors); null otherwise.
+        /// processing and malformed-response errors, and the processing error
+        /// for a failed submit in <c>ProcessDocumentAsync</c>); null otherwise.
         /// </summary>
         public int? HttpStatus { get; }
 

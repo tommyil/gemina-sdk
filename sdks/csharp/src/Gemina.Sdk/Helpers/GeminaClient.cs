@@ -338,6 +338,13 @@ namespace Gemina.Sdk
         /// <see cref="GeminaProcessingException"/>. Exceeding the polling
         /// deadline throws <see cref="GeminaTimeoutException"/> carrying the
         /// correlation id so you can resume polling yourself.
+        /// A submit answered with the API's failed envelope, whatever its HTTP
+        /// status (a 409 conflict, a 401 or 429 among them) and with or without
+        /// <c>meta</c>, throws <see cref="GeminaProcessingException"/> as
+        /// <see cref="SubmitDocumentAsync"/> does, with
+        /// <see cref="GeminaException.HttpStatus"/>, <see cref="GeminaException.ResponseBody"/>
+        /// and the <c>ApiException</c> as <c>InnerException</c>; any other HTTP
+        /// error throws that <c>ApiException</c>.
         /// </remarks>
         /// <param name="source">The document: <see cref="GeminaDocumentSource.FromStream"/>, <see cref="GeminaDocumentSource.FromFile"/> or <see cref="GeminaDocumentSource.FromUrl"/>.</param>
         /// <param name="extractionTypes">Non-empty list of extractions to run.</param>
@@ -699,15 +706,7 @@ namespace Gemina.Sdk
             }
             catch (ApiException ex)
             {
-                // Terminal failed can arrive as an HTTP error whose body IS
-                // the result (contract §2.4a) — surface it as a processing
-                // failure; any other error passes through unchanged.
-                var failedResult = DocumentTransport.TryParseFailedResult(ex.ErrorContent as string);
-                if (failedResult != null)
-                {
-                    throw new GeminaProcessingException(failedResult);
-                }
-
+                ThrowIfFailedEnvelope(ex);
                 throw;
             }
 
@@ -742,12 +741,7 @@ namespace Gemina.Sdk
             }
             catch (ApiException ex)
             {
-                var failure = SubmitResponses.FailedEnvelopeException(ex.ErrorCode, ex.ErrorContent as string, ex);
-                if (failure != null)
-                {
-                    throw failure;
-                }
-
+                ThrowIfFailedEnvelope(ex);
                 throw;
             }
 
@@ -768,6 +762,23 @@ namespace Gemina.Sdk
             return SubmitResponses.Accept(
                 new SubmitResponse(status, response.RawContent, response.Headers),
                 SubmitWebOperation);
+        }
+
+        /// <summary>
+        /// A URL submit's HTTP error that is the API's failed envelope (contract
+        /// §2 rule 1, any status, <c>meta</c> null or not) throws
+        /// <see cref="GeminaProcessingException"/> with the response and
+        /// <paramref name="error"/> as its <c>InnerException</c>; for any other
+        /// error this returns and the caller rethrows it. Shared by both
+        /// submits' URL routes.
+        /// </summary>
+        private static void ThrowIfFailedEnvelope(ApiException error)
+        {
+            var failure = SubmitResponses.FailedEnvelopeException(error.ErrorCode, error.ErrorContent as string, error);
+            if (failure != null)
+            {
+                throw failure;
+            }
         }
 
         private static bool IsTerminal(ResponseStatus status)
