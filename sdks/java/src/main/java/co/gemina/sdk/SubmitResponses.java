@@ -13,6 +13,7 @@ import com.google.gson.JsonParser;
 
 import co.gemina.sdk.generated.ApiException;
 import co.gemina.sdk.generated.JSON;
+import co.gemina.sdk.generated.model.DocumentAddExtractionsOutDTO;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 import co.gemina.sdk.generated.model.ResponseStatus;
 
@@ -24,9 +25,14 @@ import okhttp3.ResponseBody;
  * {@link GeminaClient#submitDocument}'s rule for a submit response (contract
  * §2), read from the body as received, before the result model reads it.
  * {@link GeminaClient#processDocument} submits through it too, and its poll
- * reads an error body with {@link #failedPollResult}.
+ * reads an error body with {@link #isLookupFailure} and {@link #failedPollResult}.
+ * {@link GeminaClient#addExtractionsAndWait}'s add-on POST is read by
+ * {@link #acceptAddExtractions}.
  */
 final class SubmitResponses {
+
+    /** The API's error code for a correlation that is missing or not the caller's. */
+    private static final String CORRELATION_NOT_FOUND = "CORRELATION_NOT_FOUND_ERROR";
 
     private SubmitResponses() {
     }
@@ -80,9 +86,7 @@ final class SubmitResponses {
      * {@code meta.correlationId}.
      */
     static DocumentProcessingResultOutDTO accept(SubmitResponse response) throws ApiException {
-        ApiException httpError = response.status < 200 || response.status > 299
-                ? new ApiException(response.message, response.status, response.headers, response.body)
-                : null;
+        ApiException httpError = httpError(response);
         GeminaException failure = failedEnvelopeError(response.status, response.body, httpError);
         if (failure != null) {
             throw failure;
@@ -101,7 +105,7 @@ final class SubmitResponses {
 
         DocumentProcessingResultOutDTO result;
         try {
-            result = readResult(body);
+            result = read(body, DocumentProcessingResultOutDTO.class);
         } catch (JsonParseException modelRejected) {
             throw malformed("the result model can't read the submit response", response, modelRejected);
         }
@@ -115,6 +119,44 @@ final class SubmitResponses {
                     response, null);
         }
         return result;
+    }
+
+    /**
+     * The accepted result of the add-on POST ({@code POST
+     * /v1/documents/{documentId}/extractions}). It dispatches async work and
+     * never returns a processing result inline, so every status outside
+     * 200–299, a failed envelope included, raises the {@link ApiException} the
+     * generated client builds for the response (an endpoint rejection: 404,
+     * 409, 410, 422, 429). A 2xx body that is not a JSON object, can't be read
+     * by the response model, or has no {@code pollCorrelationId} raises the
+     * malformed-response {@link GeminaException} with the status and body.
+     */
+    static DocumentAddExtractionsOutDTO acceptAddExtractions(SubmitResponse response) throws ApiException {
+        ApiException rejected = httpError(response);
+        if (rejected != null) {
+            throw rejected;
+        }
+        JsonObject body = parseObject(response.body);
+        if (body == null) {
+            throw malformed("the add-extractions response body is not a JSON object", response, null);
+        }
+        DocumentAddExtractionsOutDTO accepted;
+        try {
+            accepted = read(body, DocumentAddExtractionsOutDTO.class);
+        } catch (JsonParseException modelRejected) {
+            throw malformed("the response model can't read the add-extractions response", response, modelRejected);
+        }
+        if (accepted.getPollCorrelationId() == null) {
+            throw malformed("the add-extractions response has no pollCorrelationId", response, null);
+        }
+        return accepted;
+    }
+
+    /** The generated client's error for a response outside 200–299, or {@code null} for a 2xx. */
+    private static ApiException httpError(SubmitResponse response) {
+        return response.status < 200 || response.status > 299
+                ? new ApiException(response.message, response.status, response.headers, response.body)
+                : null;
     }
 
     /**
@@ -148,11 +190,38 @@ final class SubmitResponses {
 
         DocumentProcessingResultOutDTO result;
         try {
-            result = readResult(readable);
+            result = read(readable, DocumentProcessingResultOutDTO.class);
         } catch (JsonParseException modelRejected) {
             return malformed("the result model can't read the failed submit response", status, body, modelRejected);
         }
         return new GeminaProcessingException(result, status, body, cause);
+    }
+
+    /**
+     * Whether a poll's error is the API's lookup failure (contract §2 step
+     * 4a): HTTP 404 whose body is a JSON object with an {@code errors} list
+     * holding an object with {@code error_code} {@code
+     * CORRELATION_NOT_FOUND_ERROR}, the answer for a correlation that is
+     * missing or not the caller's. It ends the poll at once as that
+     * {@link ApiException}. A failed result replayed with HTTP 404 carries its
+     * own error codes and stays the processing error; a 404 without the
+     * envelope (a proxy's) stays a transient failure.
+     */
+    static boolean isLookupFailure(ApiException error) {
+        if (error.getCode() != 404) {
+            return false;
+        }
+        JsonObject body = parseObject(error.getResponseBody());
+        JsonElement errors = body == null ? null : body.get("errors");
+        if (errors == null || !errors.isJsonArray()) {
+            return false;
+        }
+        for (JsonElement item : errors.getAsJsonArray()) {
+            if (item.isJsonObject() && isString(item.getAsJsonObject().get("error_code"), CORRELATION_NOT_FOUND)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -172,14 +241,14 @@ final class SubmitResponses {
             return null;
         }
         try {
-            return readResult(parsed);
+            return read(parsed, DocumentProcessingResultOutDTO.class);
         } catch (JsonParseException notAResult) {
             return null;
         }
     }
 
     /**
-     * {@code body} read with the result model. Every way the model rejects a
+     * {@code body} read with the response model {@code type}. Every way the model rejects a
      * body surfaces as one {@link JsonParseException}: Gson's own, or one
      * whose cause is what the generated validation threw (an
      * {@link IllegalArgumentException} for a missing or mistyped field, a
@@ -187,18 +256,22 @@ final class SubmitResponses {
      * a number where a list belongs) or the date parser's
      * {@link DateTimeException}.
      */
-    private static DocumentProcessingResultOutDTO readResult(JsonElement body) {
+    private static <T> T read(JsonElement body, Class<T> type) {
         try {
-            return JSON.getGson().fromJson(body, DocumentProcessingResultOutDTO.class);
+            return JSON.getGson().fromJson(body, type);
         } catch (IllegalArgumentException | ClassCastException | DateTimeException modelRejected) {
             throw new JsonParseException(modelRejected);
         }
     }
 
     private static boolean isFailed(JsonObject body) {
-        JsonElement status = body.get("status");
-        return status != null && status.isJsonPrimitive() && status.getAsJsonPrimitive().isString()
-                && "failed".equals(status.getAsString());
+        return isString(body.get("status"), "failed");
+    }
+
+    /** Whether {@code value} is the JSON string {@code expected}. */
+    private static boolean isString(JsonElement value, String expected) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                && expected.equals(value.getAsString());
     }
 
     private static boolean isListOfObjects(JsonElement value) {

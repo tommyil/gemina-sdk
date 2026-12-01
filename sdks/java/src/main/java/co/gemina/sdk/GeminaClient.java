@@ -429,9 +429,11 @@ public class GeminaClient {
      * whose body is not a terminal {@code failed} result counts as a failed
      * attempt but polling continues on the same backoff schedule and overall
      * deadline. After 3 consecutive such failures the last error is rethrown
-     * unchanged; any successful poll resets the counter. Submit errors are
-     * never retried (nothing was accepted yet) — they pass through
-     * unwrapped.</p>
+     * unchanged; any successful poll resets the counter. The API's lookup
+     * failure (HTTP 404 with {@code CORRELATION_NOT_FOUND_ERROR}: a
+     * correlation that is missing or not this API key's) is not transient:
+     * the first one is rethrown unchanged. Submit errors are never retried
+     * (nothing was accepted yet) — they pass through unwrapped.</p>
      *
      * <ul>
      *   <li>{@code success} / {@code partial} / {@code empty} — the result is
@@ -556,7 +558,11 @@ public class GeminaClient {
      * {@link GeminaTimeoutException}. The add-on request itself is never retried
      * — a rejected request (404 unknown document, 409 type already present, 410
      * content purged, 422 {@code custom_template} without a template, 429 out of
-     * credits / over quota) surfaces as {@link ApiException}.
+     * credits / over quota) surfaces as {@link ApiException}, and a 2xx response
+     * without a readable {@code pollCorrelationId} as the malformed-response
+     * {@link GeminaException} with its status and body. The add-on request is
+     * the document group's {@code addDocumentExtractionsCall}, read by this
+     * method itself.
      *
      * @param documentId      the stored document's id
      * @param extractionTypes non-empty list of types to add
@@ -586,17 +592,12 @@ public class GeminaClient {
                 .correction(opts.getCorrection())
                 .includeCoordinates(opts.getIncludeCoordinates());
 
-        // The add-on POST dispatches async work; it never returns a terminal
-        // failed processing result inline. Every ApiException here is an
-        // endpoint rejection (404/409/410/422/429) — propagate it unchanged
-        // rather than misreading a generic error envelope (which also carries
-        // status=failed) as a processing failure.
-        DocumentAddExtractionsOutDTO submitted = documents().addDocumentExtractions(documentId, body);
+        // A rejection is the ApiException as the generated client builds it,
+        // never a processing failure; a 2xx body that is not a result is malformed.
+        DocumentAddExtractionsOutDTO submitted = SubmitResponses.acceptAddExtractions(
+                SubmitResponses.execute(documents().addDocumentExtractionsCall(documentId, body, null)));
         // The add-on's pollCorrelationId is the document's owning correlation,
         // so the existing results endpoint and poll loop apply unchanged.
-        if (submitted.getPollCorrelationId() == null) {
-            throw SubmitResponses.malformed("the add-extractions response has no pollCorrelationId", null);
-        }
         return pollUntilTerminal(submitted.getPollCorrelationId(), null, opts, startNanos);
     }
 
@@ -623,7 +624,10 @@ public class GeminaClient {
      * @throws GeminaProcessingException the request ended {@code failed}
      * @throws GeminaTimeoutException    the deadline passed; carries the id and
      *                                   the last polled result ({@code null} if no poll succeeded)
-     * @throws ApiException              3 consecutive poll failures: the last one, unchanged
+     * @throws ApiException              3 consecutive poll failures: the last one, unchanged;
+     *                                   or the API's lookup failure (HTTP 404
+     *                                   {@code CORRELATION_NOT_FOUND_ERROR}: an id that is
+     *                                   missing or not this API key's), at once
      */
     public DocumentProcessingResultOutDTO waitForProcessingResult(
             UUID correlationId, ProcessDocumentOptions options) throws ApiException {
@@ -702,6 +706,7 @@ public class GeminaClient {
         String scope = indexingScope(externalId, endUserId);
         return pollUntil(
                 budgetNanos -> queryMeta(query, budgetNanos),
+                failure -> false,
                 meta -> isIndexingReady(meta, scope, externalId, endUserId),
                 null,
                 lastMeta -> new GeminaIndexingException(GeminaIndexingReason.TIMEOUT,
@@ -795,10 +800,13 @@ public class GeminaClient {
                         return executeWithin(api.getApiClient(), call, DocumentProcessingResultOutDTO.class,
                                 budgetNanos);
                     } catch (ApiException e) {
-                        throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
+                        if (!SubmitResponses.isLookupFailure(e)) {
+                            throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
+                        }
                         throw e;
                     }
                 },
+                SubmitResponses::isLookupFailure,
                 GeminaClient::isTerminal,
                 initialResult,
                 lastResult -> new GeminaTimeoutException(correlationId, lastResult),
@@ -833,13 +841,17 @@ public class GeminaClient {
 
     /**
      * Sends one request of a wait on {@code client}, as the generated typed
-     * method sends it, with OkHttp's whole-call timeout set to
+     * method sends it, with OkHttp's whole-call timeout cut to
      * {@code budgetNanos}: a request still running at the deadline is cut
      * off and fails with an {@link ApiException}, like any failed attempt.
+     * A shorter call timeout the client already set is kept; {@code 0} (none)
+     * takes the budget.
      */
     private static <T> T executeWithin(ApiClient client, okhttp3.Call call, Type returnType, long budgetNanos)
             throws ApiException {
-        call.timeout().timeout(budgetNanos, TimeUnit.NANOSECONDS);
+        long configuredNanos = call.timeout().timeoutNanos(); // the OkHttp client's callTimeout
+        call.timeout().timeout(configuredNanos > 0 ? Math.min(configuredNanos, budgetNanos) : budgetNanos,
+                TimeUnit.NANOSECONDS);
         return client.<T>execute(call, returnType).getData();
     }
 
@@ -854,7 +866,8 @@ public class GeminaClient {
      * [0.8, 1.2], cut to the time left; then, if the deadline has passed, the
      * timeout error, so nothing is sent after it; else one attempt, cut off by
      * OkHttp when the time left runs out. An {@link ApiException} from the
-     * attempt ends the wait as the timeout error (with the failure as its
+     * attempt that {@code isFinalFailure} accepts is rethrown unchanged at
+     * once. Any other one ends the wait as the timeout error (with the failure as its
      * cause) when the deadline has passed by then; otherwise it is a
      * transient failure: the wait goes on with the same schedule and
      * deadline, and the 3rd in a row is rethrown unchanged; any other
@@ -862,6 +875,7 @@ public class GeminaClient {
      * is returned when {@code isFinal} accepts it ({@code isFinal} may throw
      * to end the wait with an error).
      *
+     * @param isFinalFailure which attempt failures end the wait at once, unchanged
      * @param initial    the value the timeout carries if no attempt succeeds
      * @param timeout    builds the error for the deadline, from the last value
      * @param waitingFor what is awaited, for the interruption message
@@ -869,6 +883,7 @@ public class GeminaClient {
      */
     private <T> T pollUntil(
             PollAttempt<T> attempt,
+            Predicate<ApiException> isFinalFailure,
             Predicate<T> isFinal,
             T initial,
             Function<T, GeminaException> timeout,
@@ -912,6 +927,9 @@ public class GeminaClient {
             try {
                 polled = attempt.poll(remainingNanos);
             } catch (ApiException e) {
+                if (isFinalFailure.test(e)) {
+                    throw e; // not a transient failure, whenever it comes
+                }
                 // A failure at the deadline (the attempt cut off by its
                 // budget, say) ends the wait as the timeout, the failure its cause.
                 if (elapsedNanos(startNanos, unsleptNanos) >= timeoutNanos) {

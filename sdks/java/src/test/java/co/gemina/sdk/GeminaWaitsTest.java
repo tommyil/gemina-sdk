@@ -171,6 +171,97 @@ class GeminaWaitsTest {
         verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
     }
 
+    /** The API's answer to a poll for a correlation that is missing or not the caller's (production shape). */
+    private static String lookupFailure(UUID correlationId) {
+        return "{\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":\"" + correlationId
+                + "\",\"userId\":null},\"data\":null,\"errors\":[{\"error_code\":\"CORRELATION_NOT_FOUND_ERROR\","
+                + "\"description\":\"Unable to locate the requested correlation.\"}],"
+                + "\"servedAt\":\"2026-12-02T10:00:00.000000\",\"servedAtTimestamp\":1796205600.0}";
+    }
+
+    @Test
+    void processing_theLookup404IsTheNativeErrorAtOnce() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        ApiException notFound = http(404, lookupFailure(correlationId));
+        results.whenSent().thenThrow(notFound);
+
+        ApiException thrown = assertThrows(ApiException.class,
+                () -> client.waitForProcessingResult(correlationId, options().build()));
+
+        assertSame(notFound, thrown);
+        assertEquals(404, thrown.getCode());
+        assertEquals(lookupFailure(correlationId), thrown.getResponseBody());
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+        assertEquals(Collections.singletonList(2000L), sleeper.sleeps);
+    }
+
+    @Test
+    void processing_theLookup404OnTheWireEndsProcessDocumentAtOnce() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String pending = "{\"status\":\"pending\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        try (CaptureServer server = CaptureServer.start(request -> "POST".equals(request.method)
+                ? new CaptureServer.Response(202, pending)
+                : new CaptureServer.Response(404, lookupFailure(correlationId)))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            ApiException thrown = assertThrows(ApiException.class, () -> wired.processDocument(
+                    GeminaDocumentSource.fromUrl("https://files.example.test/invoice.png"),
+                    Collections.singletonList(UploadExtractionTypeEnum.INVOICE_HEADERS), options().build()));
+
+            assertSame(ApiException.class, thrown.getClass());
+            assertEquals(404, thrown.getCode());
+            assertEquals(lookupFailure(correlationId), thrown.getResponseBody());
+            assertEquals(2, server.requests().size(), "the submit, then one poll");
+            assertEquals(Collections.singletonList(2000L), sleeper.sleeps);
+        }
+    }
+
+    @Test
+    void processing_aLookup404PastTheDeadlineIsStillTheNativeError() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        ApiException notFound = http(404, lookupFailure(correlationId));
+        // A 2.1 s deadline: wait 2000 ms, then the poll answers 200 ms later, past it.
+        results.whenSent().thenAnswer(invocation -> {
+            Thread.sleep(200);
+            throw notFound;
+        });
+
+        ApiException thrown = assertThrows(ApiException.class,
+                () -> client.waitForProcessingResult(correlationId, options().timeoutSeconds(2.1).build()));
+
+        assertSame(notFound, thrown);
+    }
+
+    @Test
+    void processing_a404WithoutTheLookupErrorIsATransientFailure() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        ApiException third = http(404, "{\"detail\":\"Not Found\"}");
+        results.whenSent()
+                .thenThrow(http(404, "{\"detail\":\"Not Found\"}"))
+                .thenThrow(http(404, "{\"detail\":\"Not Found\"}"))
+                .thenThrow(third);
+
+        ApiException thrown = assertThrows(ApiException.class,
+                () -> client.waitForProcessingResult(correlationId, options().build()));
+
+        assertSame(third, thrown);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+    }
+
+    @Test
+    void processing_aFailedResultServedAs404IsStillTheProcessingError() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        results.whenSent()
+                .thenThrow(http(404, "{\"status\":\"failed\",\"data\":null,\"errors\":[{\"error_code\":\"FILE_NOT_FOUND\"}],"
+                        + "\"meta\":{\"correlationId\":\"" + correlationId + "\"}}"));
+
+        GeminaProcessingException error = assertThrows(GeminaProcessingException.class,
+                () -> client.waitForProcessingResult(correlationId, options().build()));
+
+        assertEquals(correlationId, error.getResult().getMeta().getCorrelationId());
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+    }
+
     @Test
     void processing_timeoutCarriesTheIdAndTheLastPolledResult() throws Exception {
         UUID correlationId = UUID.randomUUID();
@@ -287,6 +378,58 @@ class GeminaWaitsTest {
     }
 
     @Test
+    void processing_aShorterCallTimeoutTheClientSetIsKept() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        results.timeout.timeout(1, TimeUnit.SECONDS); // the OkHttp client's callTimeout
+        results.whenSent().thenReturn(MockedPolls.ok(result(ResponseStatus.SUCCESS, correlationId)));
+
+        client.waitForProcessingResult(correlationId, options().timeoutSeconds(300).build());
+
+        assertEquals(TimeUnit.SECONDS.toNanos(1), results.timeout.timeoutNanos());
+    }
+
+    @Test
+    void processing_aLongerCallTimeoutTheClientSetIsCutToTheTimeLeft() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        results.timeout.timeout(600, TimeUnit.SECONDS); // the OkHttp client's callTimeout
+        results.whenSent().thenReturn(MockedPolls.ok(result(ResponseStatus.SUCCESS, correlationId)));
+
+        client.waitForProcessingResult(correlationId, options().timeoutSeconds(10).build());
+
+        long boundMillis = TimeUnit.NANOSECONDS.toMillis(results.timeout.timeoutNanos());
+        assertTrue(boundMillis > 7_500 && boundMillis <= 8_000, "bound " + boundMillis + " ms");
+    }
+
+    @Test
+    void processing_theClientsCallTimeoutStillCutsAPollOnTheWire() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String success = "{\"status\":\"success\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        CountDownLatch release = new CountDownLatch(1);
+        try (CaptureServer server = CaptureServer.start(request -> {
+            awaitQuietly(release);
+            return new CaptureServer.Response(200, success);
+        })) {
+            GeminaApiClient apiClient = new GeminaApiClient();
+            apiClient.setBasePath(server.url());
+            apiClient.setApiKey("test-api-key");
+            apiClient.setHttpClient(apiClient.getHttpClient().newBuilder()
+                    .callTimeout(200, TimeUnit.MILLISECONDS).build());
+            GeminaClient wired = new GeminaClient(apiClient);
+            long started = System.nanoTime();
+
+            // A 300 s budget, but each poll is cut by the client's 200 ms call
+            // timeout: three cut-off polls in a row rethrow the last.
+            ApiException thrown = assertThrows(ApiException.class,
+                    () -> wired.waitForProcessingResult(correlationId, options().timeoutSeconds(300).build()));
+
+            long tookMillis = (System.nanoTime() - started) / 1_000_000L;
+            release.countDown();
+            assertInstanceOf(java.io.InterruptedIOException.class, thrown.getCause());
+            assertTrue(tookMillis < 4_000, "took " + tookMillis + " ms");
+        }
+    }
+
+    @Test
     void processing_aFailureThatEndsAfterTheDeadlineIsTheTimeoutNotTheApiException() throws Exception {
         UUID correlationId = UUID.randomUUID();
         ApiException late = http(504, "gateway timeout");
@@ -360,6 +503,73 @@ class GeminaWaitsTest {
     void processing_nullIdIsRejectedBeforeAnyRequest() {
         assertThrows(IllegalArgumentException.class, () -> client.waitForProcessingResult(null));
         verifyNoInteractions(documentApi);
+    }
+
+    // -- addExtractionsAndWait ---------------------------------------------------
+
+    /** The add-on POST's 202 for {@code documentId}, with {@code pollCorrelationId} or without it. */
+    private static String addOnAccepted(UUID documentId, UUID pollCorrelationId) {
+        return "{\"status\":\"in_process\",\"data\":{\"extractions\":[]},"
+                + "\"meta\":{\"documentId\":\"" + documentId + "\",\"createdAt\":\"2026-12-02T10:00:00Z\","
+                + "\"contentPurgedAt\":null}"
+                + (pollCorrelationId != null ? ",\"pollCorrelationId\":\"" + pollCorrelationId + "\"" : "") + "}";
+    }
+
+    @Test
+    void addOn_pollsThePollCorrelationIdUntilTerminal() throws Exception {
+        UUID documentId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        try (CaptureServer server = CaptureServer.start(request -> "POST".equals(request.method)
+                ? new CaptureServer.Response(202, addOnAccepted(documentId, correlationId))
+                : new CaptureServer.Response(200, CaptureServer.successResult(correlationId)))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            DocumentProcessingResultOutDTO returned = wired.addExtractionsAndWait(documentId,
+                    Collections.singletonList(UploadExtractionTypeEnum.INVOICE_LINE_ITEMS), options().build());
+
+            assertEquals(ResponseStatus.SUCCESS, returned.getStatus());
+            assertEquals(2, server.requests().size(), "the add-on POST, then one poll");
+            assertEquals("/api/v1/documents/" + documentId + "/extractions", server.requests().get(0).path);
+            assertEquals("/api/v1/documents/results/" + correlationId, server.requests().get(1).path);
+        }
+    }
+
+    @Test
+    void addOn_aResponseWithoutPollCorrelationIdIsMalformed() throws Exception {
+        UUID documentId = UUID.randomUUID();
+        String accepted = addOnAccepted(documentId, null);
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(202, accepted))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            GeminaException error = assertThrows(GeminaException.class, () -> wired.addExtractionsAndWait(documentId,
+                    Collections.singletonList(UploadExtractionTypeEnum.INVOICE_LINE_ITEMS), options().build()));
+
+            assertSame(GeminaException.class, error.getClass());
+            assertTrue(error.getMessage().startsWith("Malformed server response:"), error.getMessage());
+            assertEquals(Integer.valueOf(202), error.getHttpStatus());
+            assertEquals(accepted, error.getResponseBody());
+            assertTrue(error.getCause() != null, "the model's rejection is the cause");
+            assertEquals(1, server.requests().size(), "nothing is polled");
+        }
+    }
+
+    @Test
+    void addOn_aRejectedRequestIsTheApiExceptionUnchanged() throws Exception {
+        UUID documentId = UUID.randomUUID();
+        String conflict = "{\"status\":\"failed\",\"data\":null,\"meta\":null,"
+                + "\"errors\":[{\"error_code\":\"EXTRACTION_TYPE_ALREADY_PRESENT\"}]}";
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(409, conflict))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            ApiException error = assertThrows(ApiException.class, () -> wired.addExtractionsAndWait(documentId,
+                    Collections.singletonList(UploadExtractionTypeEnum.INVOICE_LINE_ITEMS), options().build()));
+
+            assertSame(ApiException.class, error.getClass());
+            assertEquals(409, error.getCode());
+            assertEquals(conflict, error.getResponseBody());
+            assertEquals(Collections.singletonList("application/json"), error.getResponseHeaders().get("content-type"));
+            assertEquals(1, server.requests().size());
+        }
     }
 
     // -- waitForIndexingReady ---------------------------------------------------
@@ -531,6 +741,20 @@ class GeminaWaitsTest {
 
             assertSame(GeminaException.class, error.getClass());
             assertTrue(error.getMessage().startsWith("Malformed server response:"), error.getMessage());
+            assertEquals(1, server.requests().size());
+        }
+    }
+
+    @Test
+    void indexing_aJsonNullResponseIsMalformedAtOnceLikeOneWithoutMeta() throws Exception {
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(200, "null"))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            GeminaException error = assertThrows(GeminaException.class,
+                    () -> wired.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build()));
+
+            assertSame(GeminaException.class, error.getClass());
+            assertEquals("Malformed server response: the retrieval query response has no meta", error.getMessage());
             assertEquals(1, server.requests().size());
         }
     }
