@@ -3,7 +3,10 @@ package co.gemina.sdk;
 /** The values of {@link GeminaIndexingException#getReason()}. */
 public final class GeminaIndexingReason {
 
-    /** The scope will not become searchable: a failed extraction, no indexable content, or indexing skipped. */
+    /**
+     * Readiness failed for the scope (a failed extraction, no indexable content, or indexing
+     * skipped). Ordinary search over results already indexed may still work.
+     */
     public static final String UNAVAILABLE = "unavailable";
 
     /**

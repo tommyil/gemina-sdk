@@ -2,9 +2,11 @@ package co.gemina.sdk;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
@@ -13,10 +15,13 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import co.gemina.sdk.generated.ApiException;
@@ -95,6 +100,42 @@ class GeminaProcessDocumentFailedSubmitTest {
         }
     }
 
+    /** Failed envelopes the result model can't read, sent with a 409. */
+    static Stream<Arguments> unreadableEnvelopes() {
+        String badData = "{\"status\":\"failed\",\"errors\":[{}],\"meta\":null,\"data\":{\"extractions\":1}}";
+        String badServedAt = "{\"status\":\"failed\",\"data\":null,\"meta\":null,"
+                + "\"errors\":[{\"error_code\":\"CONFLICT_ERROR\"}],\"servedAt\":\"yesterday\"}";
+        return Stream.of(
+                Arguments.of(badData, false, false), Arguments.of(badData, true, false),
+                Arguments.of(badData, false, true), Arguments.of(badData, true, true),
+                Arguments.of(badServedAt, false, false), Arguments.of(badServedAt, true, false),
+                Arguments.of(badServedAt, false, true), Arguments.of(badServedAt, true, true));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unreadableEnvelopes")
+    void guard_anEnvelopeTheModelCantReadIsMalformedWithTheResponse(String body, boolean url, boolean wait)
+            throws Exception {
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(409, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            GeminaException error = assertThrows(GeminaException.class, () -> {
+                if (wait) {
+                    client.processDocument(source(url), TYPES, noWaiting());
+                } else {
+                    client.submitDocument(source(url), TYPES);
+                }
+            });
+
+            assertSame(GeminaException.class, error.getClass());
+            assertTrue(error.getMessage().startsWith("Malformed server response:"), error.getMessage());
+            assertEquals(Integer.valueOf(409), error.getHttpStatus());
+            assertEquals(body, error.getResponseBody());
+            assertNotNull(error.getCause());
+            assertEquals(1, server.requests().size());
+        }
+    }
+
     @Test
     void guard_aSubmitBodyThatIsNotTheEnvelopeKeepsTheApiException() throws Exception {
         String body = "{\"detail\":[{\"loc\":[\"body\",\"external_id\"],\"msg\":\"field required\"}]}";
@@ -109,20 +150,22 @@ class GeminaProcessDocumentFailedSubmitTest {
         }
     }
 
-    @Test
-    void guard_anAuthEnvelopeWhilePollingStaysATransientFailure() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {401, 429})
+    void guard_anEnvelopeWithMetaNullWhilePollingStaysATransientFailure(int status) throws Exception {
         UUID correlationId = UUID.randomUUID();
         String pending = "{\"status\":\"pending\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
-        String body = failedEnvelope("AUTHENTICATION_ERROR", "Invalid API key");
+        String body = failedEnvelope(status == 401 ? "AUTHENTICATION_ERROR" : "RATE_LIMITED", "try again");
         try (CaptureServer server = CaptureServer.start(request -> "POST".equals(request.method)
                 ? new CaptureServer.Response(202, pending)
-                : new CaptureServer.Response(401, body))) {
+                : new CaptureServer.Response(status, body))) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
 
             ApiException error = assertThrows(ApiException.class,
                     () -> client.processDocument(source(false), TYPES, noWaiting()));
 
-            assertEquals(401, error.getCode());
+            assertEquals(status, error.getCode());
+            assertEquals(body, error.getResponseBody());
             assertEquals(4, server.requests().size(), "one submit, then three polls before giving up");
             assertSame(ApiException.class, error.getClass());
         }

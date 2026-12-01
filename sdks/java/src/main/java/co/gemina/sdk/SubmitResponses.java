@@ -24,7 +24,8 @@ import okhttp3.ResponseBody;
  * {@link GeminaClient#submitDocument}'s rule for a submit response (contract
  * §2), read from the body as received, before the result model reads it.
  * {@link GeminaClient#processDocument}'s submit reads a non-2xx response with
- * the same failed-envelope rule.
+ * the same failed-envelope rule, and its poll reads an error body with
+ * {@link #failedPollResult}.
  */
 final class SubmitResponses {
 
@@ -97,8 +98,8 @@ final class SubmitResponses {
 
         DocumentProcessingResultOutDTO result;
         try {
-            result = JSON.getGson().fromJson(body, DocumentProcessingResultOutDTO.class);
-        } catch (JsonParseException | IllegalArgumentException | DateTimeException modelRejected) {
+            result = readResult(body);
+        } catch (JsonParseException modelRejected) {
             throw malformed("the result model can't read the submit response", response, modelRejected);
         }
 
@@ -152,11 +153,51 @@ final class SubmitResponses {
 
         DocumentProcessingResultOutDTO result;
         try {
-            result = JSON.getGson().fromJson(readable, DocumentProcessingResultOutDTO.class);
-        } catch (JsonParseException | IllegalArgumentException | DateTimeException modelRejected) {
+            result = readResult(readable);
+        } catch (JsonParseException modelRejected) {
             return malformed("the result model can't read the failed submit response", status, body, modelRejected);
         }
         return new GeminaProcessingException(result, status, body, cause);
+    }
+
+    /**
+     * The poll's reading of an error body (contract §2 step 4a): the
+     * {@code failed} result it carries, or {@code null} when it is not one, so
+     * the poll keeps the generated client's error as a transient failure. The
+     * body is read with the result model as it is, and the model requires
+     * {@code meta}: the API's failed envelope with {@code meta: null} (a 401
+     * or 429 while polling) is not a result, and neither is a {@code failed}
+     * body the model can't read.
+     *
+     * @param body the error response's body, exactly as received, or {@code null}
+     */
+    static DocumentProcessingResultOutDTO failedPollResult(String body) {
+        JsonObject parsed = parseObject(body);
+        if (parsed == null || !isFailed(parsed)) {
+            return null;
+        }
+        try {
+            return readResult(parsed);
+        } catch (JsonParseException notAResult) {
+            return null;
+        }
+    }
+
+    /**
+     * {@code body} read with the result model. Every way the model rejects a
+     * body surfaces as one {@link JsonParseException}: Gson's own, or one
+     * whose cause is what the generated validation threw (an
+     * {@link IllegalArgumentException} for a missing or mistyped field, a
+     * {@link ClassCastException} for a value of the wrong JSON kind, such as
+     * a number where a list belongs) or the date parser's
+     * {@link DateTimeException}.
+     */
+    private static DocumentProcessingResultOutDTO readResult(JsonElement body) {
+        try {
+            return JSON.getGson().fromJson(body, DocumentProcessingResultOutDTO.class);
+        } catch (IllegalArgumentException | ClassCastException | DateTimeException modelRejected) {
+            throw new JsonParseException(modelRejected);
+        }
     }
 
     private static boolean isFailed(JsonObject body) {
@@ -189,6 +230,16 @@ final class SubmitResponses {
             return null;
         }
         return parsed.isJsonObject() ? parsed.getAsJsonObject() : null;
+    }
+
+    /**
+     * The malformed-response error for a response the generated client has
+     * already read, so its status and body are not at hand.
+     *
+     * @param cause the error the response's reading raised, or {@code null}
+     */
+    static GeminaException malformed(String reason, Throwable cause) {
+        return new GeminaException("Malformed server response: " + reason, cause);
     }
 
     private static GeminaException malformed(String reason, SubmitResponse response, Throwable cause) {

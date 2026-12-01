@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -20,9 +21,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import com.google.gson.JsonObject;
@@ -38,6 +44,7 @@ import co.gemina.sdk.generated.model.QueryMetaDTO.IndexingStateEnum;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.RetrievalQueryInDTO;
 import co.gemina.sdk.generated.model.RetrievalQueryOutDTO;
+import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 
 /**
  * {@link GeminaClient#waitForProcessingResult} and
@@ -54,6 +61,8 @@ class GeminaWaitsTest {
     private GeminaClient client;
     private DocumentApi documentApi;
     private RetrievalApi retrievalApi;
+    private MockedPolls results;
+    private MockedPolls queries;
     private RecordingSleeper sleeper;
 
     /** Records requested waits without sleeping. */
@@ -90,17 +99,38 @@ class GeminaWaitsTest {
         return new RetrievalQueryOutDTO().meta(new QueryMetaDTO().mode("structured").count(0).indexingState(state));
     }
 
+    /** Holds a server reply until the test lets it go (at most 5 s). */
+    private static void awaitQuietly(CountDownLatch release) {
+        try {
+            release.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static ApiException http(int status, String body) {
         return new ApiException("HTTP " + status, status, Collections.<String, List<String>>emptyMap(), body);
     }
 
+    /**
+     * Waits 2000 ms, then the rest of a 4.9 s deadline: 2900 ms less the real
+     * time the test spent, which counts too.
+     */
+    private static void assertCutSecondWait(List<Long> sleeps) {
+        assertEquals(2, sleeps.size(), sleeps.toString());
+        assertEquals(Long.valueOf(2000L), sleeps.get(0));
+        assertTrue(sleeps.get(1) > 2_500 && sleeps.get(1) <= 2_900, sleeps.toString());
+    }
+
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         client = new GeminaClient("test-api-key", "http://localhost:1");
         documentApi = mock(DocumentApi.class);
         retrievalApi = mock(RetrievalApi.class);
         client.setDocumentsApi(documentApi);
         client.setRetrievalApi(retrievalApi);
+        results = MockedPolls.results(documentApi);
+        queries = MockedPolls.queries(retrievalApi);
         sleeper = new RecordingSleeper();
     }
 
@@ -110,15 +140,15 @@ class GeminaWaitsTest {
     void processing_pollsTheSavedIdUntilSuccessWithoutSubmitting() throws Exception {
         UUID correlationId = UUID.randomUUID();
         DocumentProcessingResultOutDTO success = result(ResponseStatus.SUCCESS, correlationId);
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.IN_PROCESS, correlationId))
-                .thenReturn(success);
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.IN_PROCESS, correlationId)))
+                .thenReturn(MockedPolls.ok(success));
 
         DocumentProcessingResultOutDTO returned = client.waitForProcessingResult(correlationId, options().build());
 
         assertSame(success, returned);
-        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
         verify(documentApi, never()).createWebDocumentProcessingRequest(any());
         // The first GET comes after the first wait, as in processDocument.
         assertEquals(Arrays.asList(2000L, 3000L, 4500L), sleeper.sleeps);
@@ -127,7 +157,7 @@ class GeminaWaitsTest {
     @Test
     void processing_failedResultServedAs500RaisesTheProcessingError() throws Exception {
         UUID correlationId = UUID.randomUUID();
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        results.whenSent()
                 .thenThrow(http(500, "{\"status\":\"failed\",\"data\":null,\"errors\":[{\"error_code\":\"INTERNAL_ERROR\"}],"
                         + "\"meta\":{\"correlationId\":\"" + correlationId + "\"}}"));
 
@@ -135,25 +165,75 @@ class GeminaWaitsTest {
                 () -> client.waitForProcessingResult(correlationId, options().build()));
 
         assertEquals(correlationId, error.getResult().getMeta().getCorrelationId());
-        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
     }
 
     @Test
     void processing_timeoutCarriesTheIdAndTheLastPolledResult() throws Exception {
         UUID correlationId = UUID.randomUUID();
         DocumentProcessingResultOutDTO first = result(ResponseStatus.PENDING, correlationId);
-        DocumentProcessingResultOutDTO second = result(ResponseStatus.IN_PROCESS, correlationId);
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(first)
-                .thenReturn(second);
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(first))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.IN_PROCESS, correlationId)));
 
-        // Waits 2000 + 3000 = 5000 ms of a 4.9 s deadline: two polls, then the timeout.
+        // A 4.9 s deadline: wait 2000, poll, then the second wait is cut to the
+        // 2900 ms left, and nothing is polled after the deadline.
         GeminaTimeoutException timeout = assertThrows(GeminaTimeoutException.class,
                 () -> client.waitForProcessingResult(correlationId, options().timeoutSeconds(4.9).build()));
 
         assertEquals(correlationId, timeout.getCorrelationId());
-        assertSame(second, timeout.getLastResult());
-        assertEquals(Arrays.asList(2000L, 3000L), sleeper.sleeps);
+        assertSame(first, timeout.getLastResult());
+        assertCutSecondWait(sleeper.sleeps);
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+        assertTrue(timeout.getMessage().contains("waitForProcessingResult"), timeout.getMessage());
+    }
+
+    @Test
+    void processing_aFirstWaitLongerThanTheDeadlineIsCutAndNothingIsPolled() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+
+        GeminaTimeoutException timeout = assertThrows(GeminaTimeoutException.class,
+                () -> client.waitForProcessingResult(correlationId,
+                        options().timeoutSeconds(1.0).initialIntervalSeconds(2.0).build()));
+
+        assertNull(timeout.getLastResult());
+        // One wait, cut from 2000 ms to the time left of the 1 s deadline.
+        assertEquals(1, sleeper.sleeps.size(), sleeper.sleeps.toString());
+        assertTrue(sleeper.sleeps.get(0) > 900 && sleeper.sleeps.get(0) <= 1000, sleeper.sleeps.toString());
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationIdCall(any(), any());
+    }
+
+    @Test
+    void processing_aPollSlowerThanTheDeadlineIsCutAtTheDeadline() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String success = "{\"status\":\"success\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        CountDownLatch release = new CountDownLatch(1);
+        try (CaptureServer server = CaptureServer.start(request -> {
+            awaitQuietly(release);
+            return new CaptureServer.Response(200, success);
+        })) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+            long started = System.nanoTime();
+
+            // Real waits: 100 ms, then a poll the server holds; the poll is
+            // bounded by the ~900 ms left, so the deadline ends the wait.
+            assertThrows(GeminaTimeoutException.class, () -> wired.waitForProcessingResult(correlationId,
+                    ProcessDocumentOptions.builder().random(new MidpointRandom())
+                            .timeoutSeconds(1.0).initialIntervalSeconds(0.1).build()));
+
+            long tookMillis = (System.nanoTime() - started) / 1_000_000L;
+            release.countDown();
+            assertEquals(1, server.requests().size());
+            assertTrue(tookMillis >= 1000 && tookMillis < 4000, "took " + tookMillis + " ms");
+        }
+    }
+
+    @Test
+    void schedule_aFirstIntervalAboveTheCapIsRejected() {
+        // The first wait can't exceed maxIntervalSeconds: the options refuse an
+        // initial interval above the cap before any wait starts.
+        assertThrows(IllegalArgumentException.class,
+                () -> options().initialIntervalSeconds(60).maxIntervalSeconds(5).build());
     }
 
     @Test
@@ -165,15 +245,17 @@ class GeminaWaitsTest {
 
         assertEquals(correlationId, timeout.getCorrelationId());
         assertNull(timeout.getLastResult());
-        assertTrue(sleeper.sleeps.isEmpty());
-        verify(documentApi, never()).getDocumentProcessingResultByCorrelationId(any());
+        // At most one wait, cut to the 0.1 ms left (rounded up to 1 ms).
+        assertTrue(sleeper.sleeps.isEmpty() || sleeper.sleeps.equals(Collections.singletonList(1L)),
+                sleeper.sleeps.toString());
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationIdCall(any(), any());
     }
 
     @Test
     void processing_threeConsecutiveBlipsRethrowTheLastUnchanged() throws Exception {
         UUID correlationId = UUID.randomUUID();
         ApiException third = http(502, "lb blip 3");
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        results.whenSent()
                 .thenThrow(http(502, "lb blip 1"))
                 .thenThrow(http(502, "lb blip 2"))
                 .thenThrow(third);
@@ -182,7 +264,61 @@ class GeminaWaitsTest {
                 () -> client.waitForProcessingResult(correlationId, options().build()));
 
         assertSame(third, thrown);
-        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+    }
+
+    @Test
+    void processing_eachPollIsBoundedByTheTimeLeft() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        results.whenSent().thenReturn(MockedPolls.ok(result(ResponseStatus.SUCCESS, correlationId)));
+
+        client.waitForProcessingResult(correlationId, options().timeoutSeconds(10).build());
+
+        // 10 s less the 2 s first wait and the little real time spent.
+        long boundMillis = TimeUnit.NANOSECONDS.toMillis(results.timeout.timeoutNanos());
+        assertTrue(boundMillis > 7_500 && boundMillis <= 8_000, "bound " + boundMillis + " ms");
+    }
+
+    @Test
+    void processing_aFailureThatEndsAfterTheDeadlineIsTheTimeoutNotTheApiException() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        ApiException late = http(504, "gateway timeout");
+        // Waits 2000 + 3000 + 4500 of a 9.6 s deadline leave ~100 ms; the third
+        // poll fails 200 ms later, past the deadline.
+        results.whenSent()
+                .thenThrow(http(502, "blip 1"))
+                .thenThrow(http(502, "blip 2"))
+                .thenAnswer(invocation -> {
+                    Thread.sleep(200);
+                    throw late;
+                });
+
+        GeminaTimeoutException timeout = assertThrows(GeminaTimeoutException.class,
+                () -> client.waitForProcessingResult(correlationId, options().timeoutSeconds(9.6).build()));
+
+        assertSame(late, timeout.getCause());
+        assertEquals(Arrays.asList(2000L, 3000L, 4500L), sleeper.sleeps);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+    }
+
+    @Test
+    void processing_aStatusThisSdkDoesntKnowKeepsThePollGoing() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String reviewing = "{\"status\":\"reviewing\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        String success = "{\"status\":\"success\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        AtomicInteger polls = new AtomicInteger();
+        try (CaptureServer server = CaptureServer.start(request -> "POST".equals(request.method)
+                ? new CaptureServer.Response(202, reviewing)
+                : new CaptureServer.Response(200, polls.incrementAndGet() < 2 ? reviewing : success))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            DocumentProcessingResultOutDTO returned = wired.processDocument(
+                    GeminaDocumentSource.fromUrl("https://files.example.test/invoice.png"),
+                    Collections.singletonList(UploadExtractionTypeEnum.INVOICE_HEADERS), options().build());
+
+            assertEquals(ResponseStatus.SUCCESS, returned.getStatus());
+            assertEquals(3, server.requests().size(), "the submit, then two polls");
+        }
     }
 
     @Test
@@ -195,12 +331,12 @@ class GeminaWaitsTest {
 
     @Test
     void indexing_sendsAStructuredQueryForTheExactScope() throws Exception {
-        when(retrievalApi.retrievalQuery(any())).thenReturn(query(IndexingStateEnum.READY));
+        queries.whenSent().thenReturn(MockedPolls.ok(query(IndexingStateEnum.READY)));
 
         client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build());
 
         ArgumentCaptor<RetrievalQueryInDTO> captor = ArgumentCaptor.forClass(RetrievalQueryInDTO.class);
-        verify(retrievalApi).retrievalQuery(captor.capture());
+        verify(retrievalApi).retrievalQueryCall(captor.capture(), isNull());
         RetrievalQueryInDTO body = captor.getValue();
         assertEquals(RetrievalQueryInDTO.ModeEnum.STRUCTURED, body.getMode());
         assertEquals(Integer.valueOf(1), body.getLimit());
@@ -233,24 +369,37 @@ class GeminaWaitsTest {
     }
 
     @Test
+    void indexing_theExternalIdOnlyOverloadSendsNoEndUserForAPinnedToken() throws Exception {
+        queries.whenSent().thenReturn(MockedPolls.ok(query(IndexingStateEnum.READY)));
+
+        QueryMetaDTO meta = client.waitForIndexingReady(EXTERNAL_ID);
+
+        assertEquals(IndexingStateEnum.READY, meta.getIndexingState());
+        ArgumentCaptor<RetrievalQueryInDTO> captor = ArgumentCaptor.forClass(RetrievalQueryInDTO.class);
+        verify(retrievalApi).retrievalQueryCall(captor.capture(), isNull());
+        assertEquals(EXTERNAL_ID, captor.getValue().getFilters().getExternalId());
+        assertNull(captor.getValue().getFilters().getEndUserId());
+    }
+
+    @Test
     void indexing_preparingIsWaitedOutUntilReady() throws Exception {
         RetrievalQueryOutDTO ready = query(IndexingStateEnum.READY);
-        when(retrievalApi.retrievalQuery(any()))
-                .thenReturn(query(IndexingStateEnum.PREPARING))
-                .thenReturn(query(IndexingStateEnum.PREPARING))
-                .thenReturn(ready);
+        queries.whenSent()
+                .thenReturn(MockedPolls.ok(query(IndexingStateEnum.PREPARING)))
+                .thenReturn(MockedPolls.ok(query(IndexingStateEnum.PREPARING)))
+                .thenReturn(MockedPolls.ok(ready));
 
         QueryMetaDTO meta = client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build());
 
         assertSame(ready.getMeta(), meta);
-        verify(retrievalApi, times(3)).retrievalQuery(any());
+        verify(retrievalApi, times(3)).retrievalQueryCall(any(), any());
         assertEquals(Arrays.asList(2000L, 3000L, 4500L), sleeper.sleeps);
     }
 
     @Test
     void indexing_unavailableRaisesAtOnce() throws Exception {
         RetrievalQueryOutDTO unavailable = query(IndexingStateEnum.UNAVAILABLE);
-        when(retrievalApi.retrievalQuery(any())).thenReturn(unavailable);
+        queries.whenSent().thenReturn(MockedPolls.ok(unavailable));
 
         GeminaIndexingException error = assertThrows(GeminaIndexingException.class,
                 () -> client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build()));
@@ -260,13 +409,13 @@ class GeminaWaitsTest {
         assertEquals(END_USER_ID, error.getEndUserId());
         assertSame(unavailable.getMeta(), error.getLastMeta());
         assertTrue(error.getMessage().contains(EXTERNAL_ID), error.getMessage());
-        verify(retrievalApi, times(1)).retrievalQuery(any());
+        verify(retrievalApi, times(1)).retrievalQueryCall(any(), any());
     }
 
     @Test
     void indexing_noStateRaisesAtOnceAndSaysWhy() throws Exception {
         RetrievalQueryOutDTO noState = query(null);
-        when(retrievalApi.retrievalQuery(any())).thenReturn(noState);
+        queries.whenSent().thenReturn(MockedPolls.ok(noState));
 
         GeminaIndexingException error = assertThrows(GeminaIndexingException.class,
                 () -> client.waitForIndexingReady(EXTERNAL_ID, null, options().build()));
@@ -275,7 +424,7 @@ class GeminaWaitsTest {
         assertNull(error.getEndUserId());
         assertSame(noState.getMeta(), error.getLastMeta());
         assertTrue(error.getMessage().contains("endUserId"), error.getMessage());
-        verify(retrievalApi, times(1)).retrievalQuery(any());
+        verify(retrievalApi, times(1)).retrievalQueryCall(any(), any());
     }
 
     @Test
@@ -295,10 +444,10 @@ class GeminaWaitsTest {
 
     @Test
     void indexing_timeoutNamesTheScopeAndCarriesTheLastMeta() throws Exception {
-        RetrievalQueryOutDTO second = query(IndexingStateEnum.PREPARING);
-        when(retrievalApi.retrievalQuery(any()))
-                .thenReturn(query(IndexingStateEnum.PREPARING))
-                .thenReturn(second);
+        RetrievalQueryOutDTO first = query(IndexingStateEnum.PREPARING);
+        queries.whenSent()
+                .thenReturn(MockedPolls.ok(first))
+                .thenReturn(MockedPolls.ok(query(IndexingStateEnum.PREPARING)));
 
         GeminaIndexingException error = assertThrows(GeminaIndexingException.class,
                 () -> client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().timeoutSeconds(4.9).build()));
@@ -306,18 +455,67 @@ class GeminaWaitsTest {
         assertEquals(GeminaIndexingReason.TIMEOUT, error.getReason());
         assertEquals(EXTERNAL_ID, error.getExternalId());
         assertEquals(END_USER_ID, error.getEndUserId());
-        assertSame(second.getMeta(), error.getLastMeta());
+        assertSame(first.getMeta(), error.getLastMeta());
         assertTrue(error.getMessage().contains(EXTERNAL_ID) && error.getMessage().contains(END_USER_ID),
                 error.getMessage());
-        assertEquals(Arrays.asList(2000L, 3000L), sleeper.sleeps);
+        // The second wait is cut to the time left; no query after the deadline.
+        assertCutSecondWait(sleeper.sleeps);
+        verify(retrievalApi, times(1)).retrievalQueryCall(any(), any());
+    }
+
+    @Test
+    void indexing_aQuerySlowerThanTheDeadlineIsCutAtTheDeadline() throws Exception {
+        String ready = "{\"items\":[],\"meta\":{\"mode\":\"structured\",\"count\":1,\"indexingState\":\"ready\"}}";
+        CountDownLatch release = new CountDownLatch(1);
+        try (CaptureServer server = CaptureServer.start(request -> {
+            awaitQuietly(release);
+            return new CaptureServer.Response(200, ready);
+        })) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            GeminaIndexingException error = assertThrows(GeminaIndexingException.class,
+                    () -> wired.waitForIndexingReady(EXTERNAL_ID, END_USER_ID,
+                            ProcessDocumentOptions.builder().random(new MidpointRandom())
+                                    .timeoutSeconds(1.0).initialIntervalSeconds(0.1).build()));
+
+            release.countDown();
+            assertEquals(GeminaIndexingReason.TIMEOUT, error.getReason());
+            assertEquals(1, server.requests().size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"items\":[]}", "{\"items\":[],\"meta\":null}"})
+    void indexing_aResponseWithoutMetaIsMalformedAtOnce(String body) throws Exception {
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(200, body))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            GeminaException error = assertThrows(GeminaException.class,
+                    () -> wired.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build()));
+
+            assertSame(GeminaException.class, error.getClass());
+            assertTrue(error.getMessage().startsWith("Malformed server response:"), error.getMessage());
+            assertEquals(1, server.requests().size());
+        }
+    }
+
+    @Test
+    void indexing_aDecodedQueryWithoutMetaIsMalformed() throws Exception {
+        queries.whenSent().thenReturn(MockedPolls.ok(new RetrievalQueryOutDTO()));
+
+        GeminaException error = assertThrows(GeminaException.class,
+                () -> client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build()));
+
+        assertSame(GeminaException.class, error.getClass());
+        assertEquals("Malformed server response: the retrieval query response has no meta", error.getMessage());
     }
 
     @Test
     void indexing_aBlipIsRetriedOnTheSameSchedule() throws Exception {
         RetrievalQueryOutDTO ready = query(IndexingStateEnum.READY);
-        when(retrievalApi.retrievalQuery(any()))
+        queries.whenSent()
                 .thenThrow(http(503, "upstream connect error"))
-                .thenReturn(ready);
+                .thenReturn(MockedPolls.ok(ready));
 
         QueryMetaDTO meta = client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build());
 
@@ -328,7 +526,7 @@ class GeminaWaitsTest {
     @Test
     void indexing_threeConsecutiveFailuresRethrowTheLastUnchanged() throws Exception {
         ApiException third = http(429, "{\"status\":\"failed\",\"errors\":[{\"error_code\":\"RATE_LIMITED\"}]}");
-        when(retrievalApi.retrievalQuery(any()))
+        queries.whenSent()
                 .thenThrow(http(429, "first"))
                 .thenThrow(http(429, "second"))
                 .thenThrow(third);
@@ -337,7 +535,7 @@ class GeminaWaitsTest {
                 () -> client.waitForIndexingReady(EXTERNAL_ID, END_USER_ID, options().build()));
 
         assertSame(third, thrown);
-        verify(retrievalApi, times(3)).retrievalQuery(any());
+        verify(retrievalApi, times(3)).retrievalQueryCall(any(), any());
     }
 
     @Test
