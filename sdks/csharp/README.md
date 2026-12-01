@@ -36,7 +36,9 @@ Intelligence guide in the [docs](https://console.gemina.co/docs).
 
 `ProcessDocumentAsync` submits the document to the async endpoint, polls with
 exponential backoff until processing finishes, and returns the final typed
-result — one call, no plumbing:
+result — one call, no plumbing. It is a whole `Program.cs` for `dotnet run`, in
+top-level statements, so it needs C# 9 or later; on targets before .NET 5, set
+`<LangVersion>9.0</LangVersion>`:
 
 ```csharp
 // Process a document with Gemina and print the result: dotnet run

@@ -35,9 +35,9 @@ async function main(): Promise<void> {
   const apiKey = process.env.GEMINA_API_KEY;
   if (!apiKey) return fail("Set GEMINA_API_KEY to your Gemina API key.");
   const client = new GeminaClient(apiKey);
-  // Node: wrap a Buffer in a Blob. In the browser, pass a File from an
+  // Node: wrap the file's bytes in a Blob. In the browser, pass a File from an
   // <input type="file"> directly.
-  const file = new Blob([await readFile("invoice.pdf")], { type: "application/pdf" });
+  const file = new Blob([new Uint8Array(await readFile("invoice.pdf"))], { type: "application/pdf" });
   const result = await client.processDocument(file, ["invoice_headers", "invoice_line_items"]);
   console.log(JSON.stringify(result, null, 2));
 }
@@ -48,25 +48,24 @@ function fail(message: string): void {
   process.exitCode = 1;
 }
 
-// The descriptions in the API's errors, one per line.
-function descriptions(errors?: { description?: string }[]): string {
-  return (errors ?? []).map((item) => item.description).filter(Boolean).join("\n");
+// The descriptions in a body's errors, one per line.
+function descriptions(body: unknown): string {
+  const errors = typeof body === "object" && body !== null && "errors" in body ? body.errors : [];
+  return Array.isArray(errors) ? errors.map((item) => item?.description).filter(Boolean).join("\n") : "";
 }
 
-try {
-  await main();
-} catch (error) {
+main().catch(async (error: unknown) => {
   if (error instanceof ResponseError) { // Gemina refused the request: print why
-    const body = error.response.headers.get("content-type")?.includes("json") ? await error.response.json() : {};
-    fail(descriptions(body.errors) || `HTTP ${error.response.status}`);
+    const body: unknown = await error.response.json().catch(() => undefined); // not JSON: no body
+    fail(descriptions(body) || `HTTP ${error.response.status}`);
   } else if (error instanceof GeminaProcessingError) { // Gemina couldn't read the document
-    fail(descriptions(error.result.errors) || error.message);
+    fail(descriptions(error.result) || error.message);
   } else if (error instanceof GeminaTimeoutError) { // no result within the SDK's wait
     fail(error.message);
   } else {
     throw error;
   }
-}
+});
 ```
 
 The document is stored under the name of the `File` you pass. A bare `Blob` has none: on runtimes with a global `File` (browsers, Node 20 and later), the SDK names it `document.<ext>` when it recognises the format from its bytes; otherwise it is sent unnamed. Ordinary names arrive exactly as given: any letters and digits (Hebrew, Arabic, CJK, accents), spaces and `. - _ ( ) , ' & + # [ ] ;`. A name with `"`, `\` or a control character is sent as `FormData` encodes it, and may not arrive unchanged.
