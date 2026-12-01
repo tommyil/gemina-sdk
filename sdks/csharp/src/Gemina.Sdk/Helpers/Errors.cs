@@ -128,6 +128,69 @@ namespace Gemina.Sdk
     }
 
     /// <summary>
+    /// Thrown by <see cref="GeminaClient.WaitForIndexingReadyAsync"/> when a
+    /// document's search scope (its <see cref="ExternalId"/> and
+    /// <see cref="EndUserId"/>) will not become, or did not become, ready to
+    /// search. <see cref="Reason"/> says which, one of the
+    /// <see cref="GeminaIndexingReason"/> constants.
+    /// </summary>
+    public class GeminaIndexingException : GeminaException
+    {
+        /// <summary>
+        /// Why the wait stopped: <c>unavailable</c>, <c>no_state</c>,
+        /// <c>unknown_state</c> or <c>timeout</c>, the constants of
+        /// <see cref="GeminaIndexingReason"/>.
+        /// </summary>
+        public string Reason { get; }
+
+        /// <summary>The external id the wait was for.</summary>
+        public string ExternalId { get; }
+
+        /// <summary>The end-user id the wait was for; null when a session token pinned to an end user supplied it.</summary>
+        public string EndUserId { get; }
+
+        /// <summary>
+        /// The query metadata the exception was thrown for; for
+        /// <c>timeout</c>, the last one read, or null when no query succeeded.
+        /// </summary>
+        public QueryMetaDTO LastMeta { get; }
+
+        /// <summary>Initializes a new instance with a reason, a message, the scope and the last metadata.</summary>
+        /// <param name="reason">One of the <see cref="GeminaIndexingReason"/> constants.</param>
+        /// <param name="message">The error message.</param>
+        /// <param name="externalId">The external id the wait was for.</param>
+        /// <param name="endUserId">The end-user id the wait was for, or null.</param>
+        /// <param name="lastMeta">The query metadata the exception was thrown for, or null.</param>
+        public GeminaIndexingException(
+            string reason, string message, string externalId, string endUserId, QueryMetaDTO lastMeta)
+            : base(message)
+        {
+            Reason = reason;
+            ExternalId = externalId;
+            EndUserId = endUserId;
+            LastMeta = lastMeta;
+        }
+    }
+
+    /// <summary>
+    /// The values of <see cref="GeminaIndexingException.Reason"/> (contract §2b).
+    /// </summary>
+    public static class GeminaIndexingReason
+    {
+        /// <summary>The scope will not become searchable: a failed extraction, no indexable content, or indexing skipped.</summary>
+        public const string Unavailable = "unavailable";
+
+        /// <summary>The query reported no indexing state: it had no end-user id, from the call or a pinned session token.</summary>
+        public const string NoState = "no_state";
+
+        /// <summary>The query reported an indexing state this SDK does not know.</summary>
+        public const string UnknownState = "unknown_state";
+
+        /// <summary>The scope was still preparing when the deadline passed.</summary>
+        public const string Timeout = "timeout";
+    }
+
+    /// <summary>
     /// Thrown by <see cref="GeminaWebhooks.Unwrap(string, System.Collections.Generic.IEnumerable{System.Collections.Generic.KeyValuePair{string, string}}, string, WebhookOptions)"/>
     /// when an incoming webhook cannot be verified or parsed (contract §6).
     /// No other exception type leaves the helper.

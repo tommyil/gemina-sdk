@@ -539,6 +539,120 @@ namespace Gemina.Sdk
         }
 
         /// <summary>
+        /// Waits until one document can be searched and asked about, and
+        /// returns the query metadata that says so (<c>IndexingState</c> is
+        /// <c>Ready</c>). Readiness is per exact scope: every document with
+        /// this <paramref name="externalId"/> and end-user id.
+        /// </summary>
+        /// <remarks>
+        /// Each attempt is one structured retrieval query
+        /// (<c>Retrieval.RetrievalQueryAsync</c>, <c>limit: 1</c>, filters
+        /// <c>externalId</c> and <c>endUserId</c>), on the same schedule as
+        /// <see cref="WaitForProcessingResultAsync"/>, and counts against the
+        /// retrieval rate limit. The API reports readiness only for a scope with
+        /// an end-user id: pass <paramref name="endUserId"/>, or leave it null
+        /// on a client whose session token is pinned to an end user. A document
+        /// uploaded without an end-user id never matches, and a pair that
+        /// matches no document reads <c>preparing</c> until the deadline.
+        /// <list type="bullet">
+        /// <item><c>preparing</c>: waits and queries again.</item>
+        /// <item><c>unavailable</c> (a failed extraction, no indexable content,
+        /// or indexing skipped) throws <see cref="GeminaIndexingException"/> at
+        /// once, reason <c>unavailable</c>.</item>
+        /// <item>No state (the query had no end-user id) throws at once, reason
+        /// <c>no_state</c>; a state this SDK doesn't know, reason
+        /// <c>unknown_state</c>.</item>
+        /// <item>The deadline throws reason <c>timeout</c>, with the last
+        /// metadata read.</item>
+        /// </list>
+        /// A failing query (a 429, a 5xx, no response) is retried like a poll;
+        /// after 3 in a row the last error is rethrown unchanged. Reuses
+        /// <see cref="ProcessDocumentOptions"/>: only its polling knobs apply.
+        /// </remarks>
+        /// <param name="externalId">The document's external id, as it was submitted.</param>
+        /// <param name="endUserId">The end-user id it was submitted with; null to use the session token's pinned end user.</param>
+        /// <param name="options">Polling options; the form fields are ignored.</param>
+        /// <param name="cancellationToken">Cancels both the HTTP calls and the waits.</param>
+        public Task<QueryMetaDTO> WaitForIndexingReadyAsync(
+            string externalId,
+            string endUserId = null,
+            ProcessDocumentOptions options = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrEmpty(externalId))
+            {
+                throw new ArgumentException("externalId must be a non-empty string.", nameof(externalId));
+            }
+
+            options = options ?? new ProcessDocumentOptions();
+            var query = new RetrievalQueryInDTO(
+                filters: new RetrievalFiltersDTO(endUserId: endUserId, externalId: externalId),
+                limit: 1,
+                mode: RetrievalQueryInDTO.ModeEnum.Structured);
+            var scope = endUserId == null
+                ? $"externalId \"{externalId}\" (end user from the pinned session token)"
+                : $"externalId \"{externalId}\", endUserId \"{endUserId}\"";
+
+            return PollAsync(
+                async token => (await Retrieval
+                    .RetrievalQueryAsync(query, cancellationToken: token)
+                    .ConfigureAwait(false)).Meta,
+                meta => IsIndexingReady(meta, scope, externalId, endUserId),
+                meta => new GeminaIndexingException(
+                    GeminaIndexingReason.Timeout,
+                    $"Timed out after {options.TimeoutSeconds}s waiting for {scope} to be ready to search "
+                    + $"(last indexingState: {meta?.IndexingState?.ToString() ?? "none"}). A scope that matches "
+                    + "no document reads preparing until the deadline.",
+                    externalId,
+                    endUserId,
+                    meta),
+                null,
+                options,
+                Stopwatch.StartNew(),
+                cancellationToken);
+        }
+
+        /// <summary>
+        /// <see cref="WaitForIndexingReadyAsync"/>'s decision on one query's
+        /// metadata: true when ready, false while preparing; any state that
+        /// can't become ready throws <see cref="GeminaIndexingException"/>.
+        /// </summary>
+        private static bool IsIndexingReady(QueryMetaDTO meta, string scope, string externalId, string endUserId)
+        {
+            switch (meta?.IndexingState)
+            {
+                case QueryMetaDTO.IndexingStateEnum.Ready:
+                    return true;
+                case QueryMetaDTO.IndexingStateEnum.Preparing:
+                    return false;
+                case QueryMetaDTO.IndexingStateEnum.Unavailable:
+                    throw new GeminaIndexingException(
+                        GeminaIndexingReason.Unavailable,
+                        $"{scope} will not become searchable: a failed extraction, no indexable content, "
+                        + "or indexing skipped.",
+                        externalId,
+                        endUserId,
+                        meta);
+                case null:
+                    throw new GeminaIndexingException(
+                        GeminaIndexingReason.NoState,
+                        $"The query for {scope} reported no indexingState: the API reports it only for an "
+                        + "exact externalId with an endUserId. Pass endUserId, or use a session token pinned "
+                        + "to an end user.",
+                        externalId,
+                        endUserId,
+                        meta);
+                default:
+                    throw new GeminaIndexingException(
+                        GeminaIndexingReason.UnknownState,
+                        $"The query for {scope} reported an indexingState this SDK does not know.",
+                        externalId,
+                        endUserId,
+                        meta);
+            }
+        }
+
+        /// <summary>
         /// Polls <c>GET /v1/documents/results/{correlationId}</c> until a
         /// terminal status, on <see cref="PollAsync{T}"/>'s schedule. Shared by
         /// <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>,

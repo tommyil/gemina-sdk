@@ -1,12 +1,13 @@
 using System;
 using System.Threading.Tasks;
 using Gemina.Sdk.Model;
+using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace Gemina.Sdk.Tests
 {
     /// <summary>
-    /// The waits (0.19.0) on the wire, through the real generated stack.
+    /// The two waits (0.19.0) on the wire, through the real generated stack.
     /// New: the methods did not exist on 0.18.0.
     /// </summary>
     public partial class MultipartWireTests
@@ -14,6 +15,13 @@ namespace Gemina.Sdk.Tests
         private static ProcessDocumentOptions NoWait()
         {
             return new ProcessDocumentOptions { Delay = (wait, ct) => Task.CompletedTask, Random = () => 0.5 };
+        }
+
+        private static string QueryBody(string indexingState)
+        {
+            return "{\"items\":[],\"meta\":{\"mode\":\"structured\",\"count\":0,\"skip\":0,\"limit\":1,"
+                + "\"indexingReady\":" + (indexingState == "ready" ? "true" : "false")
+                + ",\"indexingState\":\"" + indexingState + "\"}}";
         }
 
         [Fact]
@@ -30,6 +38,41 @@ namespace Gemina.Sdk.Tests
 
             Assert.Equal(ResponseStatus.Success, result.Status);
             Assert.All(requests, r => Assert.Equal(("GET", $"/api/v1/documents/results/{AcceptedCorrelationId}"), (r.Method, r.Path)));
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_New_PostsTheExactScopeAndReadsTheReadyMeta()
+        {
+            QueryMetaDTO meta = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => meta = await new GeminaClient("probe-key", baseUrl)
+                    .WaitForIndexingReadyAsync("invoice-42", "end-user-7", NoWait()),
+                new Reply(200, QueryBody("preparing")),
+                new Reply(200, QueryBody("ready")));
+
+            Assert.Equal(QueryMetaDTO.IndexingStateEnum.Ready, meta.IndexingState);
+            Assert.Equal(2, requests.Count);
+            foreach (var request in requests)
+            {
+                Assert.Equal(("POST", "/api/v1/retrieval/query"), (request.Method, request.Path));
+                var body = JObject.Parse(request.Body);
+                Assert.Equal("structured", (string)body["mode"]);
+                Assert.Equal(1, (int)body["limit"]);
+                Assert.Equal("invoice-42", (string)body["filters"]["externalId"]);
+                Assert.Equal("end-user-7", (string)body["filters"]["endUserId"]);
+            }
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_New_AStateThisSdkDoesntKnowThrowsUnknownState()
+        {
+            GeminaIndexingException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<GeminaIndexingException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForIndexingReadyAsync("invoice-42", "end-user-7", NoWait())),
+                new Reply(200, QueryBody("archived")));
+
+            Assert.Equal(GeminaIndexingReason.UnknownState, error.Reason);
         }
     }
 }

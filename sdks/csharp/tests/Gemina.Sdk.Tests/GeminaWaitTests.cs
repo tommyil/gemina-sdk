@@ -11,17 +11,33 @@ using Xunit;
 namespace Gemina.Sdk.Tests
 {
     /// <summary>
-    /// <see cref="GeminaClient.WaitForProcessingResultAsync"/> (0.19.0, contract
-    /// §2). Both are new: every test here failed to compile on 0.18.0.
+    /// <see cref="GeminaClient.WaitForProcessingResultAsync"/> and
+    /// <see cref="GeminaClient.WaitForIndexingReadyAsync"/> (0.19.0, contract
+    /// §2 and §2b). Both are new: every test here failed to compile on 0.18.0.
     /// </summary>
     public class GeminaWaitTests
     {
+        private const string ExternalId = "invoice-42";
+        private const string EndUserId = "end-user-7";
+
         private static DocumentProcessingResultOutDTO Result(ResponseStatus status, Guid correlationId)
         {
             return new DocumentProcessingResultOutDTO(
                 data: new DocumentDataOutDTO(new List<ExtractionProcessingResultOutDTO>()),
                 meta: new DocumentProcessingMetaOutDTO(correlationId: correlationId),
                 status: status);
+        }
+
+        private static RetrievalQueryOutDTO Query(QueryMetaDTO.IndexingStateEnum? state)
+        {
+            return new RetrievalQueryOutDTO(
+                items: new List<QueryResultItemDTO>(),
+                meta: new QueryMetaDTO(
+                    count: 0,
+                    indexingReady: state.HasValue ? state == QueryMetaDTO.IndexingStateEnum.Ready : (bool?)null,
+                    indexingState: state,
+                    limit: 1,
+                    mode: "structured"));
         }
 
         private static ProcessDocumentOptions FakeDelayOptions(List<TimeSpan> delays)
@@ -48,12 +64,20 @@ namespace Gemina.Sdk.Tests
             };
         }
 
-        private static GeminaClient ClientWith(Mock<IDocumentTransport> transport = null)
+        private static GeminaClient ClientWith(Mock<IDocumentTransport> transport = null, Mock<IRetrievalApi> retrieval = null)
         {
             var client = new GeminaClient("test-api-key", "https://api.example.test");
             client.Transport = (transport ?? new Mock<IDocumentTransport>(MockBehavior.Strict)).Object;
             client.Documents = new Mock<IDocumentApi>(MockBehavior.Strict).Object;
+            client.Retrieval = (retrieval ?? new Mock<IRetrievalApi>(MockBehavior.Strict)).Object;
             return client;
+        }
+
+        private static Moq.Language.ISetupSequentialResult<Task<RetrievalQueryOutDTO>> SetupQueries(
+            Mock<IRetrievalApi> retrieval)
+        {
+            return retrieval.SetupSequence(r => r.RetrievalQueryAsync(
+                It.IsAny<RetrievalQueryInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()));
         }
 
         // ---- WaitForProcessingResultAsync ----
@@ -150,6 +174,143 @@ namespace Gemina.Sdk.Tests
                 () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, FakeDelayOptions(new List<TimeSpan>())));
 
             Assert.Same(last, error);
+        }
+
+        // ---- WaitForIndexingReadyAsync ----
+
+        [Fact]
+        public async Task WaitForIndexingReady_SendsAnExactStructuredQueryForOneDocument()
+        {
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            var sent = new List<RetrievalQueryInDTO>();
+            retrieval.Setup(r => r.RetrievalQueryAsync(It.IsAny<RetrievalQueryInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .Callback<RetrievalQueryInDTO, int, CancellationToken>((body, index, ct) => sent.Add(body))
+                .ReturnsAsync(Query(QueryMetaDTO.IndexingStateEnum.Ready));
+
+            await ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(new List<TimeSpan>()));
+            await ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, options: FakeDelayOptions(new List<TimeSpan>()));
+
+            Assert.Equal(2, sent.Count);
+            Assert.All(sent, body =>
+            {
+                Assert.Equal(RetrievalQueryInDTO.ModeEnum.Structured, body.Mode);
+                Assert.Equal(1, body.Limit);
+                Assert.Equal(ExternalId, body.Filters.ExternalId);
+            });
+            Assert.Equal(EndUserId, sent[0].Filters.EndUserId);
+            Assert.Null(sent[1].Filters.EndUserId); // a pinned session token supplies it
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_ReturnsTheReadyMetaAfterPreparing()
+        {
+            var ready = Query(QueryMetaDTO.IndexingStateEnum.Ready);
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            SetupQueries(retrieval)
+                .ReturnsAsync(Query(QueryMetaDTO.IndexingStateEnum.Preparing))
+                .ReturnsAsync(Query(QueryMetaDTO.IndexingStateEnum.Preparing))
+                .ReturnsAsync(ready);
+            var delays = new List<TimeSpan>();
+
+            var meta = await ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(delays));
+
+            Assert.Same(ready.Meta, meta);
+            Assert.Equal(new[] { 2.0, 3.0, 4.5 }, delays.ConvertAll(d => d.TotalSeconds));
+        }
+
+        [Theory]
+        [InlineData(QueryMetaDTO.IndexingStateEnum.Unavailable, GeminaIndexingReason.Unavailable)]
+        [InlineData(QueryMetaDTO.IndexingStateEnum.UnknownDefaultOpenApi, GeminaIndexingReason.UnknownState)]
+        [InlineData(null, GeminaIndexingReason.NoState)]
+        public async Task WaitForIndexingReady_AStateThatCantBecomeReadyThrowsAtOnce(
+            QueryMetaDTO.IndexingStateEnum? state, string reason)
+        {
+            var answer = Query(state);
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            SetupQueries(retrieval).ReturnsAsync(answer);
+
+            var error = await Assert.ThrowsAsync<GeminaIndexingException>(
+                () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(new List<TimeSpan>())));
+
+            Assert.Equal(reason, error.Reason);
+            Assert.Equal(ExternalId, error.ExternalId);
+            Assert.Equal(EndUserId, error.EndUserId);
+            Assert.Same(answer.Meta, error.LastMeta);
+            Assert.Contains(ExternalId, error.Message);
+            retrieval.Verify(
+                r => r.RetrievalQueryAsync(It.IsAny<RetrievalQueryInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+                Times.Once);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_NoStateSaysHowToGetOne()
+        {
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            SetupQueries(retrieval).ReturnsAsync(Query(null));
+
+            var error = await Assert.ThrowsAsync<GeminaIndexingException>(
+                () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, options: FakeDelayOptions(new List<TimeSpan>())));
+
+            Assert.Equal(GeminaIndexingReason.NoState, error.Reason);
+            Assert.Null(error.EndUserId);
+            Assert.Contains("endUserId", error.Message);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_TimeoutNamesTheScopeAndCarriesTheLastMeta()
+        {
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            retrieval.Setup(r => r.RetrievalQueryAsync(It.IsAny<RetrievalQueryInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(() => Query(QueryMetaDTO.IndexingStateEnum.Preparing));
+
+            var error = await Assert.ThrowsAsync<GeminaIndexingException>(
+                () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, ShortDeadlineOptions()));
+
+            Assert.Equal(GeminaIndexingReason.Timeout, error.Reason);
+            Assert.Equal(QueryMetaDTO.IndexingStateEnum.Preparing, error.LastMeta.IndexingState);
+            Assert.Contains(ExternalId, error.Message);
+            Assert.Contains(EndUserId, error.Message);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_ABlipIsRetriedOnTheSameSchedule()
+        {
+            var ready = Query(QueryMetaDTO.IndexingStateEnum.Ready);
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            SetupQueries(retrieval)
+                .ThrowsAsync(new ApiException(503, "upstream connect error"))
+                .ReturnsAsync(ready);
+            var delays = new List<TimeSpan>();
+
+            var meta = await ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(delays));
+
+            Assert.Same(ready.Meta, meta);
+            Assert.Equal(new[] { 2.0, 3.0 }, delays.ConvertAll(d => d.TotalSeconds));
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_ThreeFailuresInARowRethrowTheLastUnchanged()
+        {
+            var last = new ApiException(429, "fair use");
+            var retrieval = new Mock<IRetrievalApi>(MockBehavior.Strict);
+            SetupQueries(retrieval)
+                .ThrowsAsync(new ApiException(503, "first"))
+                .ThrowsAsync(new ApiException(503, "second"))
+                .ThrowsAsync(last);
+
+            var error = await Assert.ThrowsAsync<ApiException>(
+                () => ClientWith(retrieval: retrieval).WaitForIndexingReadyAsync(ExternalId, EndUserId, FakeDelayOptions(new List<TimeSpan>())));
+
+            Assert.Same(last, error);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        public async Task WaitForIndexingReady_AnEmptyExternalIdSendsNothing(string externalId)
+        {
+            await Assert.ThrowsAsync<ArgumentException>(
+                () => ClientWith().WaitForIndexingReadyAsync(externalId, EndUserId)); // strict mocks: no request
         }
     }
 }
