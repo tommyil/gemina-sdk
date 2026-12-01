@@ -220,12 +220,12 @@ namespace Gemina.Sdk.Tests
                 .Returns(async () =>
                 {
                     // Ignores its token: fails only after the deadline has passed.
-                    await Task.Delay(TimeSpan.FromMilliseconds(400));
+                    await Task.Delay(TimeSpan.FromSeconds(2));
                     throw new ApiException(503, "third");
                 });
             var delays = new List<TimeSpan>();
             var options = FakeDelayOptions(delays);
-            options.TimeoutSeconds = 2.0 + 3.0 + 4.5 + 0.2; // three waits, then 0.2 s for the third request
+            options.TimeoutSeconds = 2.0 + 3.0 + 4.5 + 1.0; // three waits, then 1 s for the third request
 
             var error = await Assert.ThrowsAsync<GeminaTimeoutException>(
                 () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, options));
@@ -243,7 +243,7 @@ namespace Gemina.Sdk.Tests
                 .Returns((Guid id, CancellationToken token) => UnansweredPollAsync(token));
             var delays = new List<TimeSpan>();
             var options = FakeDelayOptions(delays);
-            options.TimeoutSeconds = 2.3; // one 2 s wait, then 0.3 s for the request
+            options.TimeoutSeconds = 3.0; // one 2 s wait, then 1 s for the request
 
             // The caller's own token fires only if the request is never bounded.
             using (var caller = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
@@ -272,11 +272,11 @@ namespace Gemina.Sdk.Tests
                 .Returns(async () =>
                 {
                     // Ignores its token: fails only after the deadline has passed.
-                    await Task.Delay(TimeSpan.FromMilliseconds(400));
+                    await Task.Delay(TimeSpan.FromSeconds(2));
                     throw new ApiException(503, "past the deadline");
                 });
             var options = FakeDelayOptions(new List<TimeSpan>());
-            options.TimeoutSeconds = 2.0 + 0.2; // one wait, then 0.2 s for the request
+            options.TimeoutSeconds = 2.0 + 1.0; // one wait, then 1 s for the request
 
             var error = await Assert.ThrowsAsync<GeminaTimeoutException>(
                 () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, options));

@@ -18,12 +18,9 @@ namespace Gemina.Sdk
     {
         /// <summary>
         /// Submits the document to <c>POST /api/v1/documents/requests</c>
-        /// (multipart) for <c>ProcessDocumentAsync</c>. A status outside
-        /// 200–299 that is the API's failed envelope throws
-        /// <see cref="GeminaProcessingException"/>; any other throws
-        /// <see cref="ApiException"/> (<see cref="SubmitResponses.ThrowIfFailed"/>).
-        /// A 2xx body the result model can't read throws the malformed-response
-        /// <see cref="GeminaException"/> (<see cref="SubmitResponses.ReadResult"/>).
+        /// (multipart) for <c>ProcessDocumentAsync</c> and reads the response
+        /// with <c>SubmitDocumentAsync</c>'s rule
+        /// (<see cref="SubmitResponses.Accept(SubmitResponse, string)"/>).
         /// </summary>
         Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
@@ -121,14 +118,13 @@ namespace Gemina.Sdk
             var response = await SendMultipartAsync(file, fileName, externalId, extractionTypes, options, cancellationToken)
                 .ConfigureAwait(false);
 
-            // Any status outside 200–299 (a 3xx included) is an error, read as
-            // SubmitDocumentAsync reads it (contract §2 rule 1): a failed
-            // envelope, meta or not, is the processing error. A 2xx body the
-            // result model can't read is the malformed-response error, as on the
-            // URL route. The poll keeps HandleResponse's reading, so a 401/429
-            // envelope while polling stays transient.
-            SubmitResponses.ThrowIfFailed(response, SubmitMultipartOperation);
-            return SubmitResponses.ReadResult(response);
+            // The submit reads the response as SubmitDocumentAsync does (contract
+            // §2 rules 1-4): any status outside 200-299 is an error, a failed
+            // envelope (meta or not) the processing error, and a 2xx body that is
+            // not a result the malformed-response error. The poll keeps
+            // HandleResponse's reading, so a 401/429 envelope while polling stays
+            // transient.
+            return SubmitResponses.Accept(response, SubmitMultipartOperation);
         }
 
         /// <inheritdoc />

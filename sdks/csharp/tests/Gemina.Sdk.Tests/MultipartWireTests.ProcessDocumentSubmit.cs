@@ -123,12 +123,11 @@ namespace Gemina.Sdk.Tests
         public async Task ProcessDocument_New_AnUndecodable2xxUrlSubmitIsTheMalformedResponseError()
         {
             // 0.18.0 raised GeminaException for this; 0.19.0's typed-call check
-            // made it an ApiException until the facade translated it back.
+            // made it an ApiException until the submit read it as
+            // SubmitDocumentAsync does.
             var outcome = await ProcessAgainstAsync(new Reply(200, HtmlBody), url: true);
 
-            var error = AssertMalformed(outcome, 200, HtmlBody);
-            var native = Assert.IsType<ApiException>(error.InnerException);
-            Assert.Equal(200, native.ErrorCode);
+            AssertMalformed(outcome, 200, HtmlBody);
         }
 
         public static readonly TheoryData<bool, string> UnreadableEnvelopes = new TheoryData<bool, string>
@@ -164,9 +163,34 @@ namespace Gemina.Sdk.Tests
         {
             // Regression: the file submit decoded with JsonConvert and let its
             // JsonException out; the URL route already raised the malformed error.
-            var error = AssertMalformed(await ProcessAgainstAsync(new Reply(202, body), url), 202, body);
+            AssertMalformed(await ProcessAgainstAsync(new Reply(202, body), url), 202, body);
+        }
 
-            Assert.NotNull(error.InnerException);
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ProcessDocument_New_A200FailedWithoutAnErrorsListOfObjectsIsMalformed(bool url)
+        {
+            // The submit reads a 2xx as SubmitDocumentAsync does (contract §2 rules 1-4).
+            const string body = "{\"status\":\"failed\",\"data\":null,\"meta\":{},\"errors\":[\"upstream unavailable\"]}";
+
+            AssertMalformed(await ProcessAgainstAsync(new Reply(200, body), url), 200, body);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ProcessDocument_New_A200FailedEnvelopeCarriesTheResponse(bool url)
+        {
+            // Regression: the processing exception from a 2xx submit had no
+            // HttpStatus or ResponseBody (SubmitDocumentAsync's has both).
+            var body = FailedEnvelope("PROCESSING_ERROR", "unreadable document", AcceptedMeta);
+
+            var error = Assert.IsType<GeminaProcessingException>(await ProcessAgainstAsync(new Reply(200, body), url));
+
+            Assert.Equal(200, error.HttpStatus);
+            Assert.Equal(body, error.ResponseBody);
+            Assert.Equal(AcceptedCorrelationId, error.Result.Meta.CorrelationId);
         }
     }
 }

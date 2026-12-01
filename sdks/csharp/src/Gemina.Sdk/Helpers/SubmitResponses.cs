@@ -26,9 +26,10 @@ namespace Gemina.Sdk
     }
 
     /// <summary>
-    /// <see cref="GeminaClient.SubmitDocumentAsync"/>'s rule for a submit
-    /// response (contract §2), read from the body as received, before any
-    /// model reads it.
+    /// The submit rule (contract §2 rules 1–4) both
+    /// <see cref="GeminaClient.SubmitDocumentAsync"/> and
+    /// <c>ProcessDocumentAsync</c> read a submit response with, from the body
+    /// as received, before any model reads it.
     /// </summary>
     internal static class SubmitResponses
     {
@@ -66,36 +67,18 @@ namespace Gemina.Sdk
                     "a failed submit response without an errors list of objects", response.StatusCode, response.Content, null);
             }
 
-            return Accept(ReadResult(response), response);
-        }
-
-        /// <summary>
-        /// A 2xx submit body read as a result, or the malformed-response
-        /// <see cref="GeminaException"/> with the status and body as received:
-        /// for a body that is not JSON, that the result model rejects, or that
-        /// reads as no result (empty, <c>null</c>). Shared by
-        /// <see cref="Accept(SubmitResponse, string)"/> and
-        /// <c>ProcessDocumentAsync</c>'s file submit.
-        /// </summary>
-        internal static DocumentProcessingResultOutDTO ReadResult(SubmitResponse response)
-        {
             DocumentProcessingResultOutDTO result;
             try
             {
                 result = JsonConvert.DeserializeObject<DocumentProcessingResultOutDTO>(
-                    response.Content ?? string.Empty, DocumentTransport.SerializerSettings);
+                    response.Content, DocumentTransport.SerializerSettings);
             }
             catch (JsonException ex)
             {
                 throw Malformed("the result model can't read the submit response", response.StatusCode, response.Content, ex);
             }
 
-            if (result == null)
-            {
-                throw Malformed("the submit response carried no result", response);
-            }
-
-            return result;
+            return Accept(result, response);
         }
 
         /// <summary>

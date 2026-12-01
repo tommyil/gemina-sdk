@@ -342,13 +342,17 @@ namespace Gemina.Sdk
         /// the polling deadline throws <see cref="GeminaTimeoutException"/>
         /// carrying the correlation id: resume with
         /// <see cref="WaitForProcessingResultAsync"/>.
-        /// A submit answered with the API's failed envelope, whatever its HTTP
-        /// status (a 409 conflict, a 401 or 429 among them) and with or without
-        /// <c>meta</c>, throws <see cref="GeminaProcessingException"/> as
-        /// <see cref="SubmitDocumentAsync"/> does, with
-        /// <see cref="GeminaException.HttpStatus"/>, <see cref="GeminaException.ResponseBody"/>
-        /// and the <c>ApiException</c> as <c>InnerException</c>; any other HTTP
-        /// error throws that <c>ApiException</c>.
+        /// The submit response is read exactly as <see cref="SubmitDocumentAsync"/>
+        /// reads it, then a non-terminal result is polled: the API's failed
+        /// envelope, whatever its HTTP status (a 409 conflict, a 401 or 429
+        /// among them, a 200) and with or without <c>meta</c>, throws
+        /// <see cref="GeminaProcessingException"/> with
+        /// <see cref="GeminaException.HttpStatus"/> and <see cref="GeminaException.ResponseBody"/>
+        /// (for a non-2xx, the <c>ApiException</c> as <c>InnerException</c>);
+        /// any other status outside 200–299 throws that <c>ApiException</c>;
+        /// a 2xx body that is not a result throws the malformed-response
+        /// <see cref="GeminaException"/>. The URL submit calls the generated
+        /// <c>CreateWebDocumentProcessingRequestWithHttpInfoAsync</c>.
         /// </remarks>
         /// <param name="source">The document: <see cref="GeminaDocumentSource.FromStream"/>, <see cref="GeminaDocumentSource.FromFile"/> or <see cref="GeminaDocumentSource.FromUrl"/>.</param>
         /// <param name="extractionTypes">Non-empty list of extractions to run.</param>
@@ -438,7 +442,7 @@ namespace Gemina.Sdk
                 source,
                 extractionTypes,
                 options,
-                body => SubmitWebOnceAsync(body, cancellationToken),
+                body => SubmitWebAsync(body, cancellationToken),
                 async (stream, fileName, externalId) => SubmitResponses.Accept(
                     await Transport
                         .SendMultipartAsync(stream, fileName, externalId, extractionTypes, options, cancellationToken)
@@ -977,52 +981,17 @@ namespace Gemina.Sdk
             }
         }
 
-        /// <summary><see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>'s URL submit.</summary>
-        private async Task<DocumentProcessingResultOutDTO> SubmitWebAsync(
-            WebDocumentUploadInDTO body, CancellationToken cancellationToken)
-        {
-            DocumentProcessingResultOutDTO webResult;
-            try
-            {
-                webResult = await Documents
-                    .CreateWebDocumentProcessingRequestAsync(body, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (ApiException ex)
-            {
-                ThrowIfFailedEnvelope(ex);
-                if (ex.ErrorCode >= 200 && ex.ErrorCode <= 299)
-                {
-                    // A 2xx error comes from the typed call's check: the body is
-                    // not a result. The helper's malformed-response error, as in
-                    // 0.18.0; a direct generated call keeps the ApiException.
-                    throw SubmitResponses.Malformed(
-                        "the web submit response can't be read as a result", ex.ErrorCode, ex.ErrorContent as string, ex);
-                }
-
-                throw;
-            }
-
-            if (webResult == null)
-            {
-                // The generated call throws for a body it can't read; only an
-                // injected IDocumentApi can return null here.
-                throw new GeminaException(
-                    "The generated client could not deserialize the web submit response.");
-            }
-
-            return webResult;
-        }
-
         /// <summary>
-        /// <see cref="SubmitDocumentAsync"/>'s URL submit: the typed generated
-        /// call, read through its status and raw content. A 2xx with no raw
+        /// The URL submit of <see cref="ProcessDocumentAsync(GeminaDocumentSource, List{UploadExtractionTypeEnum}, ProcessDocumentOptions, CancellationToken)"/>
+        /// and <see cref="SubmitDocumentAsync"/>: the generated
+        /// <c>CreateWebDocumentProcessingRequestWithHttpInfoAsync</c>, read
+        /// through its status and raw content with the submit rule. A 2xx with no raw
         /// content (an injected <see cref="IDocumentApi"/> or
         /// <see cref="IAsynchronousClient"/> returned only a result) is read
         /// without response details; any other status keeps its status and
         /// headers, raw content or not.
         /// </summary>
-        private async Task<DocumentProcessingResultOutDTO> SubmitWebOnceAsync(
+        private async Task<DocumentProcessingResultOutDTO> SubmitWebAsync(
             WebDocumentUploadInDTO body, CancellationToken cancellationToken)
         {
             ApiResponse<DocumentProcessingResultOutDTO> response;
