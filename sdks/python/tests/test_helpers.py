@@ -569,16 +569,17 @@ async def test_timeout_raises_with_correlation_id_and_last_result(
         await client.process_document(
             b"data",
             [UploadExtractionTypeEnum.INVOICE_HEADERS],
-            timeout_seconds=4.0,
+            timeout_seconds=6.0,
             _sleep=recorder.sleep,
             _random=lambda: 0.5,
         )
 
-    # waits 2.0 (t=2.0), poll; wait 3.0 (t=5.0 >= 4.0) -> timeout at loop top
+    # wait 2.0 (t=2), poll; wait 3.0 (t=5), poll; the third wait is cut to the
+    # 1.0 left (t=6) and the deadline ends it: no request after the deadline
     assert excinfo.value.correlation_id == CORRELATION_ID
     assert excinfo.value.last_result.model_dump() == last.model_dump()
     assert fake.polled == [POLL_URL] * 2
-    assert recorder.waits == pytest.approx([2.0, 3.0])
+    assert recorder.waits == pytest.approx([2.0, 3.0, 1.0])
 
 
 # -- 4. backoff schedule -------------------------------------------------------
@@ -1347,13 +1348,17 @@ class FakeAddOnDocumentsApi:
         self.poll_results = list(poll_results)
         self.add_on_calls = []
         self.poll_calls = []
+        self.request_timeouts = []
 
     async def add_document_extractions(self, document_id, dto):
         self.add_on_calls.append((document_id, dto))
         return self.submit_result
 
-    async def get_document_processing_result_by_correlation_id(self, correlation_id):
+    async def get_document_processing_result_by_correlation_id(
+        self, correlation_id, _request_timeout=None
+    ):
         self.poll_calls.append(correlation_id)
+        self.request_timeouts.append(_request_timeout)
         item = self.poll_results.pop(0) if len(self.poll_results) > 1 else self.poll_results[0]
         if isinstance(item, Exception):
             raise item
@@ -1467,16 +1472,19 @@ async def test_add_extractions_and_wait_timeout_carries_pollcorrelation(
         await client.add_extractions_and_wait(
             DOCUMENT_ID,
             [UploadExtractionTypeEnum.INVOICE_HEADERS],
-            timeout_seconds=4.0,
+            timeout_seconds=6.0,
             _sleep=recorder.sleep,
             _random=lambda: 0.5,
         )
 
     # timeout carries the add-on's pollCorrelationId (not the upload one) and
-    # the last polled result; polled twice before the deadline passed
+    # the last polled result; polled twice before the deadline passed (t=2,
+    # t=5), each poll bounded by the budget left then, and never after it
     assert excinfo.value.correlation_id == POLL_CORRELATION_ID
     assert excinfo.value.last_result is in_process
     assert fake.poll_calls == [POLL_CORRELATION_ID] * 2
+    assert fake.request_timeouts == pytest.approx([4.0, 1.0])
+    assert recorder.waits == pytest.approx([2.0, 3.0, 1.0])
 
 
 # -- 9. submit_document (contract §4 #9) ---------------------------------------
@@ -1944,14 +1952,14 @@ async def test_new_wait_for_processing_result_timeout_carries_the_id_and_last_po
     with pytest.raises(GeminaTimeoutError) as excinfo:
         await client.wait_for_processing_result(
             CORRELATION_ID,
-            timeout_seconds=4.0,
+            timeout_seconds=6.0,
             _sleep=Recorder(clock).sleep,
             _random=lambda: 0.5,
         )
 
     assert excinfo.value.correlation_id == CORRELATION_ID
     assert excinfo.value.last_result.model_dump() == last.model_dump()
-    assert fake.polled == [POLL_URL] * 2
+    assert fake.polled == [POLL_URL] * 2  # t=2 and t=5; the deadline is t=6
 
 
 async def test_new_wait_for_processing_result_deadline_before_any_poll_has_no_last_result(
@@ -2111,7 +2119,7 @@ async def test_new_wait_for_indexing_ready_timeout_names_the_scope_and_last_meta
     monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
 
     outcome, fake, waits = await wait_ready(
-        client, [query_meta("preparing")], "inv-42", "user-7", timeout_seconds=4.0, clock=clock
+        client, [query_meta("preparing")], "inv-42", "user-7", timeout_seconds=6.0, clock=clock
     )
 
     assert isinstance(outcome, GeminaIndexingError)
@@ -2119,8 +2127,8 @@ async def test_new_wait_for_indexing_ready_timeout_names_the_scope_and_last_meta
     assert (outcome.external_id, outcome.end_user_id) == ("inv-42", "user-7")
     assert outcome.last_meta.indexing_state == "preparing"
     assert "inv-42" in str(outcome)
-    assert len(fake.requests) == 2
-    assert waits == pytest.approx([2.0, 3.0])
+    assert len(fake.requests) == 2  # t=2 and t=5; the last wait is cut to the deadline
+    assert waits == pytest.approx([2.0, 3.0, 1.0])
 
 
 async def test_new_wait_for_indexing_ready_retries_a_blip(client):
@@ -2218,3 +2226,311 @@ async def test_guard_process_document_non_envelope_409_keeps_the_http_error(
     assert isinstance(outcome, ApiException)
     assert outcome is raised_api_errors[0]
     assert outcome.status == 409
+
+
+# -- 13. 0.19.0 review round 1: one deadline rule, failed bodies, saved ids ---
+
+
+def request_budget(request: httpx.Request) -> float:
+    """The timeout the generated client gave this request (httpx applies the
+    one number to every phase: connect, read, write and pool)."""
+    timeout = request.extensions["timeout"]
+    assert len(set(timeout.values())) == 1, timeout
+    return timeout["read"]
+
+
+def serve_slow(client, fake, clock, seconds, raises=None):
+    """Serve ``fake`` with every GET (or query) taking ``seconds`` on the fake
+    clock; with ``raises``, the request then fails with it, as httpx does
+    when the request's own timeout expires."""
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        clock.advance(seconds)
+        response = fake.handle(request)
+        if raises is not None:
+            raise raises
+        return response
+
+    client.api_client.rest_client.pool_manager = httpx.AsyncClient(
+        transport=httpx.MockTransport(slow)
+    )
+
+
+async def test_r1_oversized_first_wait_is_cut_to_the_deadline_and_nothing_is_polled(
+    client, monkeypatch
+):
+    """Regression: the first wait (2.0) outlived a 1-second timeout and the
+    poll after it returned success at t=2."""
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+    recorder = Recorder(clock)
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, timeout_seconds=1.0, _sleep=recorder.sleep, _random=lambda: 0.5
+        )
+
+    assert recorder.waits == pytest.approx([1.0])
+    assert fake.polled == []
+    assert excinfo.value.last_result is None
+
+
+async def test_r1_oversized_first_wait_on_readiness_sends_no_query(client, monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+
+    outcome, fake, waits = await wait_ready(
+        client, [query_meta("ready")], "inv-42", "user-7", timeout_seconds=1.0, clock=clock
+    )
+
+    assert isinstance(outcome, GeminaIndexingError)
+    assert outcome.reason == "timeout"
+    assert outcome.last_meta is None
+    assert waits == pytest.approx([1.0])
+    assert fake.requests == []
+
+
+async def test_r1_slow_poll_past_the_deadline_ends_the_wait_without_another_request(
+    client, monkeypatch
+):
+    """A poll that outlives the deadline: its result is kept as the last one,
+    and the deadline check after it raises; each poll carries the budget left."""
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    in_process = make_result(ResponseStatus.IN_PROCESS)
+    fake = FakeGeminaApi(polls=[in_process])
+    serve_slow(client, fake, clock, seconds=10.0)
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, timeout_seconds=5.0, _sleep=Recorder(clock).sleep, _random=lambda: 0.5
+        )
+
+    assert fake.polled == [POLL_URL]
+    assert request_budget(fake.requests[0]) == pytest.approx(3.0)  # 5.0 - the 2.0 wait
+    assert excinfo.value.last_result.model_dump() == in_process.model_dump()
+
+
+async def test_r1_poll_cut_off_by_its_budget_is_a_failure_then_the_timeout(client, monkeypatch):
+    """httpx raises ``ReadTimeout`` when the request's budget runs out: a poll
+    failure like any other, after which the deadline check raises the
+    timeout error, not the httpx error."""
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve_slow(client, fake, clock, seconds=3.0, raises=httpx.ReadTimeout("budget spent"))
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, timeout_seconds=5.0, _sleep=Recorder(clock).sleep, _random=lambda: 0.5
+        )
+
+    assert fake.polled == [POLL_URL]
+    assert request_budget(fake.requests[0]) == pytest.approx(3.0)
+    assert excinfo.value.correlation_id == CORRELATION_ID
+
+
+async def test_r1_slow_readiness_query_is_bounded_by_the_budget_left(client, monkeypatch):
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    fake = FakeRetrievalApi([query_meta("preparing")])
+    serve_slow(client, fake, clock, seconds=10.0)
+
+    with pytest.raises(GeminaIndexingError) as excinfo:
+        await client.wait_for_indexing_ready(
+            "inv-42",
+            "user-7",
+            timeout_seconds=5.0,
+            _sleep=Recorder(clock).sleep,
+            _random=lambda: 0.5,
+        )
+
+    assert excinfo.value.reason == "timeout"
+    assert excinfo.value.last_meta.indexing_state == "preparing"
+    assert len(fake.requests) == 1
+    assert request_budget(fake.requests[0]) == pytest.approx(3.0)
+
+
+async def test_r1_first_wait_is_capped_by_the_max_interval(client):
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+    recorder = Recorder()
+
+    await client.wait_for_processing_result(
+        CORRELATION_ID,
+        initial_interval_seconds=60.0,
+        max_interval_seconds=5.0,
+        _sleep=recorder.sleep,
+        _random=lambda: 0.5,
+    )
+
+    assert recorder.waits == pytest.approx([5.0])
+
+
+@pytest.mark.parametrize("status", [401, 429])
+async def test_r3_poll_auth_or_rate_limit_envelope_with_meta_null_is_retried(client, status):
+    envelope = failed_envelope("RATE_LIMIT_ERROR", "Slow down", meta=None)
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[Reply(status, envelope), make_result(ResponseStatus.SUCCESS)],
+    )
+
+    outcome = await process_outcome(client, fake)
+
+    assert outcome.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL] * 2
+
+
+@pytest.mark.parametrize("status", [401, 429])
+@pytest.mark.parametrize("helper", ["process_document", "wait_for_processing_result"])
+async def test_r3_three_envelopes_with_meta_null_in_a_row_rethrow_the_generated_error(
+    client, raised_api_errors, status, helper
+):
+    envelope = failed_envelope("UNAUTHORIZED_ERROR", "Token expired", meta=None)
+    fake = FakeGeminaApi(submit=make_result(ResponseStatus.IN_PROCESS), polls=[Reply(status, envelope)])
+    serve(client, fake)
+    options = dict(_sleep=Recorder().sleep, _random=lambda: 0.5)
+
+    with pytest.raises(ApiException) as excinfo:
+        if helper == "process_document":
+            await client.process_document(PNG_BYTES, TYPES, **options)
+        else:
+            await client.wait_for_processing_result(CORRELATION_ID, **options)
+
+    assert excinfo.value is raised_api_errors[-1]
+    assert (excinfo.value.status, excinfo.value.body) == (status, envelope)
+    assert fake.polled == [POLL_URL] * 3
+
+
+async def test_r3_poll_failed_body_the_model_cannot_read_stays_transient(client):
+    unreadable = json.dumps(
+        {
+            "status": "failed",
+            "errors": [{}],
+            "meta": {"correlationId": str(CORRELATION_ID)},
+            "data": {"extractions": 1},
+        }
+    )
+    fake = FakeGeminaApi(polls=[Reply(500, unreadable), make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    result = await client.wait_for_processing_result(
+        CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL] * 2
+
+
+async def test_r5_readiness_query_without_meta_is_malformed(client):
+    """Regression: the generated model's ``ValidationError`` escaped."""
+    outcome, fake, _ = await wait_ready(client, [Reply(200, '{"items": []}')], "inv-42", "user-7")
+
+    assert isinstance(outcome, GeminaError)
+    assert not isinstance(outcome, GeminaIndexingError)
+    assert str(outcome) == "Malformed server response: the retrieval query response has no meta"
+    assert isinstance(outcome.__cause__, pydantic.ValidationError)
+    assert len(fake.requests) == 1
+
+
+_UNREADABLE_ENVELOPES = [
+    '{"status":"failed","errors":[{}],"meta":null,"data":{"extractions":1}}',
+    '{"status":"failed","errors":[{}],"meta":null,"data":null,"servedAt":"not-a-date"}',
+]
+
+
+@pytest.mark.parametrize("body", _UNREADABLE_ENVELOPES)
+async def test_r6_submit_failed_envelope_the_model_cannot_read_is_malformed(client, body):
+    """Regression: the first body leaked the generated decoder's ``TypeError``."""
+    outcome, _ = await submit_outcome(client, Reply(409, body))
+
+    assert_malformed(outcome, 409, body)
+    assert isinstance(outcome.__cause__, pydantic.ValidationError)
+
+
+@pytest.mark.parametrize("body", _UNREADABLE_ENVELOPES)
+async def test_r6_process_document_failed_envelope_the_model_cannot_read_is_malformed(
+    client, body
+):
+    fake = FakeGeminaApi(submit=Reply(409, body))
+
+    outcome = await process_outcome(client, fake)
+
+    assert_malformed(outcome, 409, body)
+    assert isinstance(outcome.__cause__, pydantic.ValidationError)
+    assert fake.polled == []
+
+
+def test_r7_timeout_error_says_to_resume_with_wait_for_processing_result():
+    message = str(GeminaTimeoutError(CORRELATION_ID))
+
+    assert "wait_for_processing_result" in message
+    assert str(CORRELATION_ID) in message
+
+
+async def test_r8_wait_for_processing_result_rejects_a_malformed_id_before_any_request(client):
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+    recorder = Recorder()
+
+    with pytest.raises(ValueError) as excinfo:
+        await client.wait_for_processing_result(
+            "not-a-uuid", _sleep=recorder.sleep, _random=lambda: 0.5
+        )
+
+    assert not isinstance(excinfo.value, pydantic.ValidationError)
+    assert recorder.waits == []
+    assert fake.requests == []
+
+
+async def test_r8_timeout_for_a_saved_text_id_carries_a_uuid(client):
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            str(CORRELATION_ID), timeout_seconds=0, _sleep=None, _random=None
+        )
+
+    assert excinfo.value.correlation_id == CORRELATION_ID
+    assert isinstance(excinfo.value.correlation_id, uuid.UUID)
+
+
+async def test_readiness_errors_name_the_scope_with_the_python_argument_names(client):
+    outcome, _, _ = await wait_ready(client, [query_meta("unavailable")], "inv-42", "user-7")
+
+    message = str(outcome)
+    assert "external_id 'inv-42'" in message and "end_user_id 'user-7'" in message
+    assert "externalId" not in message and "endUserId" not in message
+    assert "will not become ready" in message
+
+
+async def test_r4_process_document_keeps_polling_through_an_unknown_status(client):
+    """A status this SDK doesn't know is not terminal: on the submit (with a
+    correlation id) and on a poll, the wait goes on."""
+    unknown = json.dumps(
+        {"status": "queued_for_review", "data": None, "meta": {"correlationId": str(CORRELATION_ID)}}
+    )
+    fake = FakeGeminaApi(
+        submit=Reply(202, unknown),
+        polls=[Reply(202, unknown), make_result(ResponseStatus.SUCCESS)],
+    )
+
+    outcome = await process_outcome(client, fake)
+
+    assert outcome.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL] * 2
+
+
+async def test_r4_process_document_unknown_status_without_correlation_id_is_malformed(client):
+    fake = FakeGeminaApi(
+        submit=Reply(202, json.dumps({"status": "queued_for_review", "data": None, "meta": {}}))
+    )
+
+    outcome = await process_outcome(client, fake)
+
+    assert isinstance(outcome, GeminaError)
+    assert str(outcome).startswith("Malformed server response")
+    assert fake.polled == []
