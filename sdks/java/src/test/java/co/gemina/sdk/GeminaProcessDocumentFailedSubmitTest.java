@@ -163,6 +163,44 @@ class GeminaProcessDocumentFailedSubmitTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pin_a200FailedBodyWhoseErrorsAreNotObjectsIsMalformed(boolean url) throws Exception {
+        String body = "{\"status\":\"failed\",\"data\":null,\"meta\":{},\"errors\":[\"upstream unavailable\"]}";
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(200, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            GeminaException error = assertThrows(GeminaException.class,
+                    () -> client.processDocument(source(url), TYPES, noWaiting()));
+
+            assertSame(GeminaException.class, error.getClass());
+            assertTrue(error.getMessage().startsWith("Malformed server response:"), error.getMessage());
+            assertEquals(Integer.valueOf(200), error.getHttpStatus());
+            assertEquals(body, error.getResponseBody());
+            assertEquals(1, server.requests().size(), "nothing is polled");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void pin_a200FailedEnvelopeIsTheProcessingErrorWithoutACause(boolean url) throws Exception {
+        String body = "{\"status\":\"failed\",\"data\":null,\"meta\":{},"
+                + "\"errors\":[{\"error_code\":\"EXTRACTION_FAILED\",\"description\":\"could not read\"}]}";
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(200, body))) {
+            GeminaClient client = new GeminaClient("test-api-key", server.url());
+
+            GeminaProcessingException error = assertThrows(GeminaProcessingException.class,
+                    () -> client.processDocument(source(url), TYPES, noWaiting()));
+
+            assertEquals(Integer.valueOf(200), error.getHttpStatus());
+            assertEquals(body, error.getResponseBody());
+            assertNull(error.getCause());
+            assertEquals(ResponseStatus.FAILED, error.getResult().getStatus());
+            assertEquals("EXTRACTION_FAILED", error.getResult().getErrors().get(0).get("error_code"));
+            assertEquals(1, server.requests().size(), "nothing is polled");
+        }
+    }
+
     @Test
     void guard_aSubmitBodyThatIsNotTheEnvelopeKeepsTheApiException() throws Exception {
         String body = "{\"detail\":[{\"loc\":[\"body\",\"external_id\"],\"msg\":\"field required\"}]}";
