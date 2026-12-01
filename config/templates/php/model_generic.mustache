@@ -366,13 +366,16 @@ class {{classname}} {{#parentSchema}}extends {{{parent}}}{{/parentSchema}}{{^par
         the enum's string value (ObjectSerializer passes the matched string, or the
         unknown sentinel), so its accessors document string, not the constants class.
         openAPITypes above keeps the class, so the serializer still checks values. The
-        getter of one adds |null as every other getter does (optional or nullable); the
-        getter of an array of them is always string[]|null, since a model built without
-        it holds null (a fresh AddExtractionsInDTO), and in_array() refuses null. }}
+        getter of one adds |null as every other getter does (optional or nullable), and
+        also for a required one without a default: the constructor sets it to its default,
+        so a model built without it holds null (a fresh DocumentProcessingResultOutDTO's
+        status). Setters keep the input type. The getter of an array of them is always
+        string[]|null, since a model built without it holds null (a fresh
+        AddExtractionsInDTO), and in_array() refuses null. }}
     /**
      * Gets {{name}}
      *
-     * @return {{#isEnumRef}}string{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/isEnumRef}}{{^isEnumRef}}{{#isArray}}{{#items.isEnumRef}}string[]|null{{/items.isEnumRef}}{{^items.isEnumRef}}{{{dataType}}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/items.isEnumRef}}{{/isArray}}{{^isArray}}{{{dataType}}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/isArray}}{{/isEnumRef}}
+     * @return {{#isEnumRef}}string{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{^notRequiredOrIsNullable}}{{^defaultValue}}|null{{/defaultValue}}{{/notRequiredOrIsNullable}}{{/isEnumRef}}{{^isEnumRef}}{{#isArray}}{{#items.isEnumRef}}string[]|null{{/items.isEnumRef}}{{^items.isEnumRef}}{{{dataType}}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/items.isEnumRef}}{{/isArray}}{{^isArray}}{{{dataType}}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/isArray}}{{/isEnumRef}}
     {{#deprecated}}
      * @deprecated
     {{/deprecated}}
