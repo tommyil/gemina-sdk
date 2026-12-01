@@ -365,11 +365,14 @@ class {{classname}} {{#parentSchema}}extends {{{parent}}}{{/parentSchema}}{{^par
     {{! Gemina override (config/templates/php): a string enum reference reads and takes
         the enum's string value (ObjectSerializer passes the matched string, or the
         unknown sentinel), so its accessors document string, not the constants class.
-        openAPITypes above keeps the class, so the serializer still checks values. }}
+        openAPITypes above keeps the class, so the serializer still checks values. The
+        getter of one adds |null as every other getter does (optional or nullable); the
+        getter of an array of them is always string[]|null, since a model built without
+        it holds null (a fresh AddExtractionsInDTO), and in_array() refuses null. }}
     /**
      * Gets {{name}}
      *
-     * @return {{#isEnumRef}}string|null{{/isEnumRef}}{{^isEnumRef}}{{#isArray}}{{#items.isEnumRef}}string[]{{/items.isEnumRef}}{{^items.isEnumRef}}{{{dataType}}}{{/items.isEnumRef}}{{/isArray}}{{^isArray}}{{{dataType}}}{{/isArray}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/isEnumRef}}
+     * @return {{#isEnumRef}}string{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/isEnumRef}}{{^isEnumRef}}{{#isArray}}{{#items.isEnumRef}}string[]|null{{/items.isEnumRef}}{{^items.isEnumRef}}{{{dataType}}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/items.isEnumRef}}{{/isArray}}{{^isArray}}{{{dataType}}}{{#notRequiredOrIsNullable}}|null{{/notRequiredOrIsNullable}}{{/isArray}}{{/isEnumRef}}
     {{#deprecated}}
      * @deprecated
     {{/deprecated}}
