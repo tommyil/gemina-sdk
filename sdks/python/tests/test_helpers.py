@@ -2618,3 +2618,37 @@ async def test_process_document_2xx_submit_body_it_cannot_read_is_malformed(clie
 
     assert_malformed(excinfo.value, 202, body)
     assert [request.method for request in fake.requests] == ["POST"]
+
+
+@pytest.mark.parametrize("source", [PNG_BYTES, UrlSource("https://example.com/a.pdf")])
+async def test_process_document_200_failed_body_without_an_errors_list_is_malformed(client, source):
+    """``process_document``'s submit follows ``submit_document``'s rule 3:
+    a 2xx ``failed`` body that isn't the API's envelope is malformed, not
+    the processing error, in all five SDKs."""
+    body = '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}'
+    fake = FakeGeminaApi(submit=Reply(200, body))
+    serve(client, fake)
+
+    with pytest.raises(GeminaError) as excinfo:
+        await client.process_document(source, TYPES, _sleep=Recorder().sleep, _random=lambda: 0.5)
+
+    assert_malformed(excinfo.value, 200, body)
+
+
+@pytest.mark.parametrize("source", [PNG_BYTES, UrlSource("https://example.com/a.pdf")])
+async def test_process_document_200_failed_envelope_is_the_processing_error_with_its_response(
+    client, source
+):
+    body = (
+        '{"status":"failed","data":null,"meta":{},'
+        '"errors":[{"error_code":"PROCESSING_ERROR","description":"unreadable"}]}'
+    )
+    fake = FakeGeminaApi(submit=Reply(200, body))
+    serve(client, fake)
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.process_document(source, TYPES, _sleep=Recorder().sleep, _random=lambda: 0.5)
+
+    assert (excinfo.value.http_status, excinfo.value.response_body) == (200, body)
+    assert excinfo.value.__cause__ is None
+    assert [request.method for request in fake.requests] == ["POST"]
