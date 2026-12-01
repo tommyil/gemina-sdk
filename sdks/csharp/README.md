@@ -497,14 +497,36 @@ var result = await client.GetProcessingResultAsync(correlationId);
 ```
 
 The API's failure envelope throws `GeminaProcessingException`, and any other
-HTTP error the generated `ApiException`. That differs from
-`ProcessDocumentAsync`, which maps a failed HTTP response only when it has a
-`meta` object: the API's 409 for a guided upload with the wrong types
-(`meta: null`) is a `GeminaProcessingException` here and an `ApiException`
-there. For a non-2xx, the processing exception's `InnerException` is the
-`ApiException`, with the response's headers. The SDK's own exceptions from a
-submit also carry `HttpStatus` and `ResponseBody`, the response exactly as
-received.
+HTTP error the generated `ApiException`. `ProcessDocumentAsync`'s submit reads
+it the same way, whatever the status and with `meta` or not: the API's 409 for
+a guided upload with the wrong types (`meta: null`) is a
+`GeminaProcessingException` from both; only polling keeps its own reading. For
+a non-2xx, the processing exception's `InnerException` is the `ApiException`,
+with the response's headers. The SDK's own exceptions from a submit also carry
+`HttpStatus` and `ResponseBody`, the response exactly as received.
+
+**Waiting on a saved request and on search readiness.**
+`WaitForProcessingResultAsync` waits on a correlation id you saved, with
+`ProcessDocumentAsync`'s polling knobs and errors, and submits nothing:
+
+```csharp
+var result = await client.WaitForProcessingResultAsync(correlationId);
+```
+
+`WaitForIndexingReadyAsync` waits until a document can be searched and asked
+about. Readiness is per exact scope, the external id and end-user id the
+document was submitted with (leave the end-user id out on a session token
+pinned to one), and each attempt is one rate-limited retrieval query. A
+document that will not become searchable throws `GeminaIndexingException`
+at once; its `Reason` is one of the `GeminaIndexingReason` constants
+(`unavailable`, `no_state`, `unknown_state`, or `timeout` after the deadline).
+A pair that matches no document reads as preparing until the deadline.
+
+```csharp
+var meta = await client.WaitForIndexingReadyAsync("invoice-2026-042", "customer-17");
+var found = await client.Retrieval.RetrievalQueryAsync(new RetrievalQueryInDTO(
+    filters: new RetrievalFiltersDTO(endUserId: "customer-17", externalId: "invoice-2026-042")));
+```
 
 **Polling knobs.** The submit-and-poll flow is tunable per call:
 
