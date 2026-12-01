@@ -533,12 +533,11 @@ result = await client.documents.get_document_processing_result_by_correlation_id
 ```
 
 The API's failure envelope raises `GeminaProcessingError`, and any other HTTP
-error the generated `ApiException`. That differs from `process_document`,
-which maps a failed HTTP response only when it has a `meta` object: the API's
-409 for a guided upload with the wrong types (`meta: null`) is a
-`GeminaProcessingError` here and an `ApiException` there. The SDK's own errors
-from a submit also carry `http_status` and `response_body`, the response
-exactly as received.
+error the generated `ApiException`. `process_document` reads its submit the
+same way: the API's 409 for a guided upload with the wrong types (`meta:
+null`) is a `GeminaProcessingError` from both. The SDK's own errors from a
+submit also carry `http_status` and `response_body`, the response exactly as
+received.
 
 **Polling knobs.** `process_document` accepts `timeout_seconds` (default 300),
 `initial_interval_seconds` (default 2.0) and `max_interval_seconds` (default
@@ -566,6 +565,37 @@ async def robust():
             result = await client.documents.\
                 get_document_processing_result_by_correlation_id(exc.correlation_id)
 ```
+
+**Waiting on a saved request.** `wait_for_processing_result` polls a
+correlation id you saved (from `submit_document`, or a `GeminaTimeoutError`)
+until it finishes, on the same schedule and knobs as `process_document`, and
+submits nothing:
+
+```python
+result = await client.wait_for_processing_result(correlation_id, timeout_seconds=120)
+```
+
+**Waiting until a document is searchable.** Processing finishing is not the
+same as search finding the document. `wait_for_indexing_ready` waits until
+every document uploaded with one `external_id` for one `end_user_id` is
+searchable, then a query or chat question sees it. It only works for
+documents uploaded with an `end_user_id` (leave the argument out only when
+the client's session token is pinned to that end user), and a pair that
+matches no document keeps waiting until the timeout. Each attempt is one
+retrieval query, which counts against the retrieval rate limit.
+
+```python
+from gemina import GeminaIndexingError
+
+try:
+    await client.wait_for_indexing_ready("inv-42", "customer-7", timeout_seconds=120)
+except GeminaIndexingError as exc:
+    print(exc.reason)  # unavailable | no_state | unknown_state | timeout
+```
+
+`reason` is `unavailable` when the API says the documents will never be
+searchable (a failed extraction, or nothing indexable), and `no_state` when
+the query carried no end user.
 
 **Error handling.** Terminal `failed` results raise `GeminaProcessingError`
 (`.result.errors` has the details). Transport and HTTP errors from the
