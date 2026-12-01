@@ -1993,6 +1993,37 @@ async def test_new_wait_for_processing_result_retries_a_blip(client):
     assert fake.polled == [POLL_URL] * 2
 
 
+async def test_known_difference_wait_for_processing_result_unreadable_200_poll_body_ends_the_wait(
+    client,
+):
+    """Pins a known cross-SDK difference (HELPER_CONTRACT.md "One wait schedule").
+
+    A poll failure is each SDK's own: here a generated ``ApiException`` or an
+    httpx error. A 200 poll the result model can't read raises the generated
+    decoder's error (a ``TypeError`` for this body), which is neither, so it
+    ends the wait after one poll. C# (any error but the processing error)
+    retries the same body as a transient failure.
+    """
+    unreadable = json.dumps(
+        {
+            "status": "success",
+            "errors": [],
+            "meta": {"correlationId": str(CORRELATION_ID)},
+            "data": {"extractions": 1},
+        }
+    )
+    fake = FakeGeminaApi(polls=[Reply(200, unreadable), make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    with pytest.raises(TypeError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert not isinstance(excinfo.value, (ApiException, httpx.HTTPError, GeminaError))
+    assert fake.polled == [POLL_URL]  # the queued success is never polled
+
+
 # -- 11. wait_for_indexing_ready: one exact scope becomes searchable ----------
 
 QUERY_URL = f"{BASE_URL}/api/v1/retrieval/query"

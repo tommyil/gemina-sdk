@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using Gemina.Sdk.Client;
 using Gemina.Sdk.Model;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -60,6 +61,30 @@ namespace Gemina.Sdk.Tests
 
             Assert.Equal(status, error.ErrorCode);
             Assert.Equal(body, error.ErrorContent);
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_KnownDifference_AnUnreadable200PollBodyIsRetriedThenRethrown()
+        {
+            // Pins a known cross-SDK difference (contract §2 "One wait schedule"):
+            // a poll failure is each SDK's own, and in C# that is any error but the
+            // processing error and cancellation. So a 200 the result model can't
+            // read is a transient failure here: polled 3 times, the 3rd rethrown
+            // (DocumentTransport's own read: Newtonsoft's error, not an ApiException).
+            // Python, Java and PHP end the wait at once with the decoder's error.
+            var unreadable = "{\"status\":\"success\",\"errors\":[],\"meta\":{\"correlationId\":\""
+                + AcceptedCorrelationId + "\"},\"data\":{\"extractions\":1}}";
+            JsonSerializationException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<JsonSerializationException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(200, unreadable),
+                new Reply(200, unreadable),
+                new Reply(200, unreadable));
+
+            Assert.NotNull(error);
+            Assert.Equal(3, requests.Count); // CaptureRequestsAsync also fails on a 4th
+            Assert.All(requests, r => Assert.Equal(("GET", $"/api/v1/documents/results/{AcceptedCorrelationId}"), (r.Method, r.Path)));
         }
 
         [Fact]

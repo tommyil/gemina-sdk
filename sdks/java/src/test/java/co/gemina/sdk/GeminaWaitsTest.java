@@ -321,6 +321,34 @@ class GeminaWaitsTest {
         }
     }
 
+    /**
+     * Pins a known cross-SDK difference (contract §2 "One wait schedule"): a
+     * poll failure is each SDK's own, in Java the generated ApiException. A 200
+     * the result model can't read raises the decoder's error, which is not one,
+     * so it ends the wait after one poll. For this body that is Gson's
+     * ClassCastException from the generated model's validation, unwrapped. C#
+     * retries the same body as a transient failure.
+     */
+    @Test
+    void processing_knownDifference_anUnreadable200PollBodyEndsTheWaitAtOnce() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String unreadable = "{\"status\":\"success\",\"errors\":[],\"meta\":{\"correlationId\":\"" + correlationId
+                + "\"},\"data\":{\"extractions\":1}}";
+        String success = "{\"status\":\"success\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        AtomicInteger polls = new AtomicInteger();
+        try (CaptureServer server = CaptureServer.start(request ->
+                new CaptureServer.Response(200, polls.incrementAndGet() == 1 ? unreadable : success))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            ClassCastException error = assertThrows(ClassCastException.class,
+                    () -> wired.waitForProcessingResult(correlationId, options().build()));
+
+            assertNull(error.getCause());
+            assertEquals(1, server.requests().size(), "one poll; the queued success is never fetched");
+            assertEquals(Collections.singletonList(2000L), sleeper.sleeps);
+        }
+    }
+
     @Test
     void processing_nullIdIsRejectedBeforeAnyRequest() {
         assertThrows(IllegalArgumentException.class, () -> client.waitForProcessingResult(null));
