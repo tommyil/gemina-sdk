@@ -1862,3 +1862,48 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   });
   return { promise, resolve };
 }
+
+// ---------------------------------------------------------------------------
+// processDocument reads a failed submit as submitDocument does (0.19.0)
+// ---------------------------------------------------------------------------
+
+describe('GeminaClient.processDocument — failed submit envelope', () => {
+  async function processAgainst(replies: ScriptedReply[]): Promise<{ outcome: unknown; requests: CapturedRequest[] }> {
+    return withScriptedServer(replies, (baseUrl) =>
+      new GeminaClient('test-api-key', baseUrl)
+        .processDocument(BLOB_SOURCE, EXTRACTION_TYPES)
+        .catch((error: unknown) => error),
+    );
+  }
+
+  it('new: the backend 409 with data and meta null raises the processing error with its status and body', async () => {
+    const body = failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+    const { outcome, requests } = await processAgainst([{ status: 409, body }]);
+    const error = processingError(outcome);
+
+    expect(error.httpStatus).toBe(409);
+    expect(error.responseBody).toBe(body);
+    expect(error.result.meta.correlationId).toBeUndefined();
+    expect(error.result.errors).toEqual([
+      { error_code: 'CONFLICT_ERROR', description: 'extraction types do not match the guide' },
+    ]);
+    expect(requests).toHaveLength(1); // never polled
+  });
+
+  it('new: a 401 envelope on the submit raises the processing error with its status', async () => {
+    const body = failedEnvelope('AUTHENTICATION_ERROR', 'Invalid API key', null);
+    const error = processingError((await processAgainst([{ status: 401, body }])).outcome);
+    expect([error.httpStatus, error.responseBody]).toEqual([401, body]);
+  });
+
+  it('new: a 500 failed body whose errors is not a list of objects keeps the native ResponseError', async () => {
+    for (const body of [
+      '{"status":"failed","data":null,"meta":{},"errors":{}}',
+      '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}',
+    ]) {
+      const error = nativeError((await processAgainst([{ status: 500, body }])).outcome);
+      expect(error.response.status).toBe(500);
+      expect(await error.response.text()).toBe(body);
+    }
+  });
+});

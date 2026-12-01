@@ -17,7 +17,7 @@ export class GeminaError extends Error {
   /**
    * The HTTP status of the response this error was raised for, when the
    * helper read one (`submitDocument`'s processing and malformed-response
-   * errors). `undefined` otherwise, including when an injected `DocumentApi`
+   * errors, and the processing error from `processDocument`'s submit). `undefined` otherwise, including when an injected `DocumentApi`
    * returned only a result.
    */
   readonly httpStatus?: number;

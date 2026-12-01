@@ -480,6 +480,10 @@ export class GeminaClient {
    *
    * - `success`, `partial`, `empty` → returns the result (check `status`).
    * - `failed` → throws {@link GeminaProcessingError} (carries the result).
+   *   A submit answered with the API's failed envelope (`status: "failed"`
+   *   with an `errors` list of objects, any HTTP status: a 409 conflict, a
+   *   401, a 429) throws it too, with the response's `httpStatus` and
+   *   `responseBody`, as `submitDocument` does.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} (carries
    *   `correlationId` so you can resume polling yourself).
    * - Transient poll errors (connection blips, 5xx without a result body)
@@ -503,7 +507,7 @@ export class GeminaClient {
     try {
       submitted = await this.postDocument(this.documents, source, extractionTypes, options);
     } catch (error) {
-      throw await asProcessingErrorIfFailedResult(error);
+      throw await submitFailure(error);
     }
 
     if (isTerminal(submitted.status)) {
@@ -565,11 +569,7 @@ export class GeminaClient {
     try {
       submitted = await this.postDocument(documents, source, extractionTypes, options);
     } catch (error) {
-      if (error instanceof ResponseError) {
-        const body = await readErrorBody(error);
-        throw (body === undefined ? undefined : failedEnvelopeError({ status: error.response.status, body })) ?? error;
-      }
-      throw error;
+      throw await submitFailure(error);
     }
     return acceptSubmission(submitted, capture?.response);
   }
@@ -803,10 +803,26 @@ function isFormDataLike(body: unknown): body is Pick<FormData, 'append' | 'delet
 }
 
 /**
- * The API reports a terminally-failed document as an HTTP 500 whose body IS
- * a `DocumentProcessingResultOutDTO` with `status: "failed"` — so the
- * generated client throws `ResponseError` before terminal handling can see
- * it. If `error` is that specific shape, return the contract-mandated
+ * The error a failed submit stands for, shared by `processDocument` and
+ * `submitDocument` (contract §2 rule 1): a `ResponseError` whose body is the
+ * API's failed envelope becomes {@link GeminaProcessingError}, with the
+ * response's status and body; any other error is returned as it is (a
+ * `ResponseError` with its `response` now the buffered copy `readErrorBody`
+ * leaves). Callers `throw` whatever comes back.
+ */
+async function submitFailure(error: unknown): Promise<unknown> {
+  if (!(error instanceof ResponseError)) {
+    return error;
+  }
+  const body = await readErrorBody(error);
+  return (body === undefined ? undefined : failedEnvelopeError({ status: error.response.status, body })) ?? error;
+}
+
+/**
+ * The poll's reading of an error: the API reports a terminally-failed
+ * document as an HTTP 500 whose body IS a `DocumentProcessingResultOutDTO`
+ * with `status: "failed"` — so the generated client throws `ResponseError`
+ * before terminal handling can see it. If `error` is that specific shape, return the contract-mandated
  * `GeminaProcessingError` carrying the parsed result; otherwise return the
  * original error, whose `response` is now the buffered copy `readErrorBody`
  * leaves. Callers `throw` whatever comes back.
