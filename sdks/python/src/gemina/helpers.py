@@ -601,7 +601,9 @@ class GeminaClient:
         not carry a terminal ``failed`` result) are retried on the same
         backoff schedule and overall deadline; after 3 consecutive failures
         the last error is rethrown unchanged. Submit errors are never
-        retried.
+        retried. A poll the API answers with its lookup 404 (the
+        correlation is missing or not this API key's) ends the wait at once
+        with that generated ``ApiException``, unchanged.
         """
         # The submit is submit_document's, rules and all: a failed
         # envelope (any status) is the processing error, a body it can't
@@ -817,7 +819,8 @@ class GeminaClient:
 
         Polling uses the response's ``poll_correlation_id`` (the document's
         owning correlation), so a transient blip during polling is retried on
-        the same schedule as ``process_document``.
+        the same schedule as ``process_document``, and the poll's lookup 404
+        ends the wait at once with its ``ApiException``, as there.
         """
         if not extraction_types:
             raise ValueError("extraction_types must be a non-empty list")
@@ -880,6 +883,8 @@ class GeminaClient:
             GeminaTimeoutError: ``timeout_seconds`` exceeded;
                 ``.correlation_id`` is the id as a ``UUID``, ``.last_result``
                 the last result polled, or ``None``.
+            ApiException: The API's lookup 404 (the correlation is missing
+                or not this API key's), at once and unchanged.
             ApiException / httpx.HTTPError: The last of 3 consecutive poll
                 failures, unchanged.
         """
@@ -942,7 +947,8 @@ class GeminaClient:
                 ``unknown_state``, or ``timeout``. Each carries the scope and
                 the last meta.
             GeminaError: Malformed server response: a query response the
-                model can't read, such as one without ``meta``.
+                model can't read, such as one without ``meta`` or a body of
+                JSON ``null``.
             ApiException / httpx.HTTPError: The last of 3 consecutive query
                 failures, unchanged.
         """
@@ -964,6 +970,9 @@ class GeminaClient:
                 # The arguments are valid by construction, so the generated
                 # decoder refused the response body.
                 raise _malformed(_unreadable_query_reason(exc), None) from exc
+            if response is None:
+                # A body of JSON null decodes to no response at all.
+                raise _malformed(_QUERY_WITHOUT_META, None)
             return response.meta
 
         def indexing_error(
@@ -1047,8 +1056,10 @@ class GeminaClient:
                 )
             except ApiException as exc:
                 # Terminal `failed` served as an HTTP error: the contract
-                # error at once, never retried as a blip.
-                _raise_if_failed_result(exc)
+                # error at once, never retried as a blip. The lookup 404 is
+                # no result: the poll rethrows it as it is.
+                if not _is_lookup_failure(exc):
+                    _raise_if_failed_result(exc)
                 raise
 
         result = await self._poll(
@@ -1061,6 +1072,7 @@ class GeminaClient:
             _sleep=_sleep,
             _random=_random,
             last=last_result,
+            is_final_failure=_is_lookup_failure,
         )
         return _finish(result)
 
@@ -1076,6 +1088,7 @@ class GeminaClient:
         _sleep: Any,
         _random: Any,
         last: Optional[_Polled] = None,
+        is_final_failure: Callable[[Exception], bool] = lambda exc: False,
     ) -> _Polled:
         """The one wait schedule behind every helper that waits: wait with
         jittered exponential backoff, then ``poll``, until ``is_done`` says
@@ -1086,9 +1099,13 @@ class GeminaClient:
         capped at ``max_interval_seconds`` (the first one too), times a
         jitter factor in [0.8, 1.2], and is cut to the time left. The
         deadline is checked before each wait and again before each poll, so
-        no poll starts after it; ``poll`` gets the seconds left, its HTTP
-        timeout. A transport or HTTP error from ``poll`` once the deadline
-        has passed (the ``httpx.TimeoutException`` that budget raises, say)
+        no poll starts after it, and each poll is cut off when it passes (a
+        response that keeps trickling in would otherwise keep the wait):
+        ``poll`` gets the seconds left, its HTTP timeout, and is cancelled
+        once they run out, which raises the timeout error. A transport or
+        HTTP error from ``poll`` that ``is_final_failure`` picks out is
+        rethrown at once, unchanged. Any other one once the deadline has
+        passed (the ``httpx.TimeoutException`` that budget raises, say)
         raises the timeout error, chained to it. Before the deadline it is a
         transient failure: the schedule continues, and after
         ``_MAX_CONSECUTIVE_POLL_FAILURES`` in a row the last is rethrown
@@ -1110,8 +1127,14 @@ class GeminaClient:
                 raise timeout_error(last)
             try:
                 # float(): the generated calls accept only a float timeout.
-                polled = await poll(float(remaining))
+                # The HTTP timeout restarts with every chunk received, so the
+                # whole poll is bounded by the time left as well.
+                polled = await asyncio.wait_for(poll(float(remaining)), remaining)
+            except asyncio.TimeoutError as exc:
+                raise timeout_error(last) from exc
             except (ApiException, httpx.HTTPError) as exc:
+                if is_final_failure(exc):
+                    raise
                 # A poll that fails once the deadline has passed (one cut off
                 # by its budget, say) ends the wait as the timeout.
                 if _monotonic() >= deadline:
@@ -1143,6 +1166,29 @@ def _finish(result: DocumentProcessingResultOutDTO) -> DocumentProcessingResultO
     if result.status == ResponseStatus.FAILED:
         raise GeminaProcessingError(result)
     return result
+
+
+def _is_lookup_failure(exc: Exception) -> bool:
+    """Whether a poll failure is the API's lookup 404, for a correlation that
+    is missing or not the caller's (a wrong id or API key).
+
+    It is a 404 whose body is a JSON object with an ``errors`` entry whose
+    ``error_code`` is ``CORRELATION_NOT_FOUND_ERROR``: the API's failed
+    envelope with a non-null ``meta``, which would otherwise read as a
+    failed result. Not any 404: a processing failure replayed with its own
+    status can be a 404 (a real failed result), and a 404 without the
+    envelope (a proxy, say) is a blip.
+    """
+    if not isinstance(exc, ApiException) or exc.status != 404 or exc.body is None:
+        return False
+    envelope = _json_object(exc.body)
+    if envelope is None:
+        return False
+    errors = envelope.get("errors")
+    return isinstance(errors, list) and any(
+        isinstance(error, dict) and error.get("error_code") == "CORRELATION_NOT_FOUND_ERROR"
+        for error in errors
+    )
 
 
 def _raise_if_failed_result(exc: ApiException) -> None:
@@ -1262,12 +1308,15 @@ def _read_result(value: Any) -> DocumentProcessingResultOutDTO:
     return DocumentProcessingResultOutDTO.model_validate(value)
 
 
+_QUERY_WITHOUT_META = "the retrieval query response has no meta"
+
+
 def _unreadable_query_reason(exc: pydantic.ValidationError) -> str:
     """Why the generated client couldn't read a retrieval query response: no
     ``meta`` (the model requires it; missing and null read alike), or another
     shape the model refuses."""
     if any(error["loc"] == ("meta",) and error["input"] is None for error in exc.errors()):
-        return "the retrieval query response has no meta"
+        return _QUERY_WITHOUT_META
     return "the result model can't read the retrieval query response"
 
 

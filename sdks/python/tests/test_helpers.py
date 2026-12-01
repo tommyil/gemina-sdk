@@ -2652,3 +2652,193 @@ async def test_process_document_200_failed_envelope_is_the_processing_error_with
     assert (excinfo.value.http_status, excinfo.value.response_body) == (200, body)
     assert excinfo.value.__cause__ is None
     assert [request.method for request in fake.requests] == ["POST"]
+
+
+# -- 14. 0.19.0 review round 2: the lookup 404, a null query body, one deadline --
+
+#: The API's answer to a poll for a correlation that is missing or not the
+#: caller's (wrong id, wrong API key), as production sends it.
+LOOKUP_404 = json.dumps(
+    {
+        "status": "failed",
+        "meta": {"externalId": None, "correlationId": str(CORRELATION_ID), "userId": None},
+        "data": None,
+        "errors": [
+            {
+                "error_code": "CORRELATION_NOT_FOUND_ERROR",
+                "description": "Unable to locate the requested correlation.",
+            }
+        ],
+        "servedAt": "2026-12-02T10:00:00.000000",
+        "servedAtTimestamp": 1796205600.0,
+    }
+)
+
+
+def assert_lookup_404(outcome, raised_api_errors):
+    """The generated call's own 404, unconverted: not the processing error."""
+    assert isinstance(outcome, ApiException)
+    assert outcome is raised_api_errors[-1]
+    assert (outcome.status, outcome.body) == (404, LOOKUP_404)
+
+
+async def test_review2_wait_for_processing_result_lookup_404_is_the_native_error_at_once(
+    client, raised_api_errors
+):
+    """Regression: the envelope's non-null ``meta`` made it the processing
+    error, as if the document had failed."""
+    fake = FakeGeminaApi(polls=[Reply(404, LOOKUP_404), make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    with pytest.raises(ApiException) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert_lookup_404(excinfo.value, raised_api_errors)
+    assert fake.polled == [POLL_URL]
+
+
+async def test_review2_process_document_lookup_404_on_the_first_poll_is_the_native_error(
+    client, raised_api_errors
+):
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[Reply(404, LOOKUP_404), make_result(ResponseStatus.SUCCESS)],
+    )
+
+    outcome = await process_outcome(client, fake)
+
+    assert_lookup_404(outcome, raised_api_errors)
+    assert len(fake.submits) == 1
+    assert fake.polled == [POLL_URL]
+
+
+async def test_review2_lookup_404_after_the_deadline_is_not_the_timeout(
+    client, raised_api_errors, monkeypatch
+):
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    fake = FakeGeminaApi(polls=[Reply(404, LOOKUP_404)])
+    serve_slow(client, fake, clock, seconds=10.0)
+
+    with pytest.raises(ApiException) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, timeout_seconds=5.0, _sleep=Recorder(clock).sleep, _random=lambda: 0.5
+        )
+
+    assert_lookup_404(excinfo.value, raised_api_errors)
+
+
+async def test_review2_guard_a_404_failed_result_stays_the_processing_error(client):
+    """A cached processing failure is replayed with its own mapped status,
+    which can be 404: a real failed result, not a lookup failure."""
+    body = failed_envelope("DOCUMENT_NOT_FOUND_ERROR", "The document was purged", meta={
+        "correlationId": str(CORRELATION_ID)
+    })
+    fake = FakeGeminaApi(polls=[Reply(404, body)])
+    serve(client, fake)
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value.result.errors[0]["error_code"] == "DOCUMENT_NOT_FOUND_ERROR"
+    assert fake.polled == [POLL_URL]
+
+
+async def test_review2_guard_a_404_without_the_envelope_stays_transient(client):
+    """A 404 from a proxy, say: retried as before."""
+    fake = FakeGeminaApi(polls=[Reply(404, "Not Found"), make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    result = await client.wait_for_processing_result(
+        CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL] * 2
+
+
+async def test_review2_readiness_query_answering_json_null_is_malformed(client):
+    """Regression: ``None.meta`` leaked an ``AttributeError``."""
+    outcome, fake, _ = await wait_ready(client, [Reply(200, "null")], "inv-42", "user-7")
+
+    assert isinstance(outcome, GeminaError)
+    assert not isinstance(outcome, GeminaIndexingError)
+    assert str(outcome) == "Malformed server response: the retrieval query response has no meta"
+    assert len(fake.requests) == 1
+
+
+async def trickling_server(final_body: bytes, chunks: int, every: float):
+    """A real HTTP server that answers every request with 200 headers at once,
+    then one space every ``every`` seconds, ``chunks`` times, then
+    ``final_body``. httpx's read timeout restarts with each chunk, so the
+    request's own timeout never fires. Returns the server, its handlers and
+    the number of spaces sent so far (a one-item list)."""
+    handlers: List[asyncio.Task] = []
+    sent = [0]
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        handlers.append(asyncio.current_task())
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
+            for _ in range(chunks):
+                writer.write(b"1\r\n \r\n")
+                await writer.drain()
+                sent[0] += 1
+                await asyncio.sleep(every)
+            writer.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(final_body), final_body))
+            await writer.drain()
+        except ConnectionError:
+            pass  # the client hung up, as the wait does at its deadline
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    return server, handlers, sent
+
+
+@pytest.mark.parametrize("helper", ["wait_for_indexing_ready", "wait_for_processing_result"])
+async def test_review2_a_trickling_response_ends_the_wait_at_the_deadline(helper):
+    """Regression: with a 300 ms deadline and a chunk every 20 ms, the wait
+    returned the response's result two seconds later. The real clock:
+    nothing is patched. (The deadline leaves room for the first request to
+    connect, so the trickle is under way when it passes.)"""
+    if helper == "wait_for_indexing_ready":
+        final = json.dumps({"items": [], "meta": query_meta("ready")})
+    else:
+        final = make_result(ResponseStatus.SUCCESS).to_json()
+    server, handlers, sent = await trickling_server(final.encode(), chunks=100, every=0.02)
+    port = server.sockets[0].getsockname()[1]
+    client = GeminaClient("test-api-key", base_url=f"http://127.0.0.1:{port}")
+    options = dict(timeout_seconds=0.3, _sleep=Recorder().sleep, _random=lambda: 0.5)
+    started = asyncio.get_running_loop().time()
+    try:
+        if helper == "wait_for_indexing_ready":
+            with pytest.raises(GeminaIndexingError) as excinfo:
+                await client.wait_for_indexing_ready("inv-42", "user-7", **options)
+            assert excinfo.value.reason == "timeout"
+            assert excinfo.value.last_meta is None
+        else:
+            with pytest.raises(GeminaTimeoutError) as excinfo:
+                await client.wait_for_processing_result(CORRELATION_ID, **options)
+            assert excinfo.value.last_result is None
+        elapsed = asyncio.get_running_loop().time() - started
+    finally:
+        await client.close()
+        for handler in handlers:
+            handler.cancel()
+        await asyncio.gather(*handlers, return_exceptions=True)
+        server.close()
+        await server.wait_closed()
+
+    assert isinstance(excinfo.value.__cause__, asyncio.TimeoutError)
+    assert 0.3 <= elapsed < 1.5  # unbounded, it runs past 2 s
+    assert len(handlers) == 1
+    assert 2 <= sent[0] < 100  # it was trickling, and stopped short of the body
