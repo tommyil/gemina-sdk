@@ -124,7 +124,7 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   trickling in can't keep it past the deadline), TypeScript an
   `AbortSignal`, C# a cancellation token linked to yours, Java OkHttp's call
   timeout (a shorter `callTimeout` on your client is kept), PHP
-  Guzzle's `timeout` on the requests the facade sends (an API group you
+  Guzzle's `timeout` on the requests the facade sends (a PHP API group you
   inject is called as it is, unbounded). Until now the five differed: Python,
   Java and PHP could poll once after the deadline and return success,
   PHP's deadline counted only its sleeps, TypeScript gave up before a wait
