@@ -713,8 +713,8 @@ namespace Gemina.Sdk
 
             if (webResult == null)
             {
-                // RestSharp leaves the response's data null when it can't
-                // deserialize the body, and the generated client returns it.
+                // The generated call throws for a body it can't read; only an
+                // injected IDocumentApi can return null here.
                 throw new GeminaException(
                     "The generated client could not deserialize the web submit response.");
             }
@@ -753,8 +753,9 @@ namespace Gemina.Sdk
 
             if ((int)response.StatusCode == 0)
             {
-                // No response arrived: the generated client reports a transport
-                // failure as status 0 instead of throwing.
+                // No response arrived. The default ApiClient rethrows such a
+                // failure itself; an injected IAsynchronousClient can still
+                // return status 0, which is not a response to classify.
                 throw new ApiException(0, $"Error calling {SubmitWebOperation}: {response.ErrorText}");
             }
 

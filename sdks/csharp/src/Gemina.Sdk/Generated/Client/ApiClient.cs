@@ -496,6 +496,11 @@ namespace Gemina.Sdk.Client
 
                 RestResponse<T> response = await getResponse(client).ConfigureAwait(false);
 
+                // Gemina override (config/templates/csharp): a request that got no response
+                // throws its own exception here, before any conversion, instead of becoming a
+                // status-0 ApiResponse with null data.
+                global::Gemina.Sdk.Client.GeneratedResponses.ThrowIfNoResponse(response);
+
                 // if the response type is oneOf/anyOf, call FromJSON to deserialize the data
                 if (typeof(AbstractOpenAPISchema).IsAssignableFrom(typeof(T)))
                 {

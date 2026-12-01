@@ -482,7 +482,7 @@ namespace Gemina.Sdk.Api
         public ChatQueryOutDTO ChatQuery(ChatQueryInDTO chatQueryInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ChatQueryOutDTO> localVarResponse = ChatQueryWithHttpInfo(chatQueryInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ChatQuery");
         }
 
         /// <summary>
@@ -576,7 +576,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ChatQueryOutDTO> ChatQueryAsync(ChatQueryInDTO chatQueryInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ChatQueryOutDTO> localVarResponse = await ChatQueryWithHttpInfoAsync(chatQueryInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ChatQuery");
         }
 
         /// <summary>
@@ -847,7 +847,7 @@ namespace Gemina.Sdk.Api
         public ChatTranscriptOutDTO GetChatSession(Guid sessionId, int? skip = default, int? limit = default, bool? withPurged = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ChatTranscriptOutDTO> localVarResponse = GetChatSessionWithHttpInfo(sessionId, skip, limit, withPurged);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetChatSession");
         }
 
         /// <summary>
@@ -952,7 +952,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ChatTranscriptOutDTO> GetChatSessionAsync(Guid sessionId, int? skip = default, int? limit = default, bool? withPurged = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ChatTranscriptOutDTO> localVarResponse = await GetChatSessionWithHttpInfoAsync(sessionId, skip, limit, withPurged, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetChatSession");
         }
 
         /// <summary>
@@ -1059,7 +1059,7 @@ namespace Gemina.Sdk.Api
         public ChatSessionListOutDTO ListChatSessions(int? skip = default, int? limit = default, string sortField = default, SortMethodModel? sortMethod = default, bool? withPurged = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ChatSessionListOutDTO> localVarResponse = ListChatSessionsWithHttpInfo(skip, limit, sortField, sortMethod, withPurged);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListChatSessions");
         }
 
         /// <summary>
@@ -1173,7 +1173,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ChatSessionListOutDTO> ListChatSessionsAsync(int? skip = default, int? limit = default, string sortField = default, SortMethodModel? sortMethod = default, bool? withPurged = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ChatSessionListOutDTO> localVarResponse = await ListChatSessionsWithHttpInfoAsync(skip, limit, sortField, sortMethod, withPurged, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListChatSessions");
         }
 
         /// <summary>

@@ -394,7 +394,7 @@ namespace Gemina.Sdk.Api
         public ContractOutDTO GetMyContract(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ContractOutDTO> localVarResponse = GetMyContractWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyContract");
         }
 
         /// <summary>
@@ -473,7 +473,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ContractOutDTO> GetMyContractAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ContractOutDTO> localVarResponse = await GetMyContractWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyContract");
         }
 
         /// <summary>
@@ -553,7 +553,7 @@ namespace Gemina.Sdk.Api
         public SpendLimitOutDTO GetMySpendLimit(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<SpendLimitOutDTO> localVarResponse = GetMySpendLimitWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMySpendLimit");
         }
 
         /// <summary>
@@ -632,7 +632,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<SpendLimitOutDTO> GetMySpendLimitAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<SpendLimitOutDTO> localVarResponse = await GetMySpendLimitWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMySpendLimit");
         }
 
         /// <summary>
@@ -714,7 +714,7 @@ namespace Gemina.Sdk.Api
         public EnterpriseTransactionListOutDTO GetMyTransactions(int? skip = default, int? limit = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<EnterpriseTransactionListOutDTO> localVarResponse = GetMyTransactionsWithHttpInfo(skip, limit);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyTransactions");
         }
 
         /// <summary>
@@ -805,7 +805,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<EnterpriseTransactionListOutDTO> GetMyTransactionsAsync(int? skip = default, int? limit = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<EnterpriseTransactionListOutDTO> localVarResponse = await GetMyTransactionsWithHttpInfoAsync(skip, limit, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyTransactions");
         }
 
         /// <summary>
@@ -898,7 +898,7 @@ namespace Gemina.Sdk.Api
         public UsageSummaryOutDTO GetMyUsage(DateTime? fromDate = default, DateTime? toDate = default, PeriodPresetModel? period = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<UsageSummaryOutDTO> localVarResponse = GetMyUsageWithHttpInfo(fromDate, toDate, period);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyUsage");
         }
 
         /// <summary>
@@ -995,7 +995,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<UsageSummaryOutDTO> GetMyUsageAsync(DateTime? fromDate = default, DateTime? toDate = default, PeriodPresetModel? period = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<UsageSummaryOutDTO> localVarResponse = await GetMyUsageWithHttpInfoAsync(fromDate, toDate, period, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyUsage");
         }
 
         /// <summary>
@@ -1091,7 +1091,7 @@ namespace Gemina.Sdk.Api
         public SpendLimitOutDTO SetMySpendLimit(SpendLimitUpdateInDTO spendLimitUpdateInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<SpendLimitOutDTO> localVarResponse = SetMySpendLimitWithHttpInfo(spendLimitUpdateInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SetMySpendLimit");
         }
 
         /// <summary>
@@ -1180,7 +1180,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<SpendLimitOutDTO> SetMySpendLimitAsync(SpendLimitUpdateInDTO spendLimitUpdateInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<SpendLimitOutDTO> localVarResponse = await SetMySpendLimitWithHttpInfoAsync(spendLimitUpdateInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SetMySpendLimit");
         }
 
         /// <summary>

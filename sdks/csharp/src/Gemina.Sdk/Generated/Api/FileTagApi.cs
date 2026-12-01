@@ -455,7 +455,7 @@ namespace Gemina.Sdk.Api
         public FileTagBalanceOutDTO GetMyFiletagBalance(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagBalanceOutDTO> localVarResponse = GetMyFiletagBalanceWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyFiletagBalance");
         }
 
         /// <summary>
@@ -534,7 +534,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagBalanceOutDTO> GetMyFiletagBalanceAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagBalanceOutDTO> localVarResponse = await GetMyFiletagBalanceWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyFiletagBalance");
         }
 
         /// <summary>
@@ -616,7 +616,7 @@ namespace Gemina.Sdk.Api
         public CreditTransactionListOutDTO GetMyFiletagCreditHistory(int? skip = default, int? limit = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<CreditTransactionListOutDTO> localVarResponse = GetMyFiletagCreditHistoryWithHttpInfo(skip, limit);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyFiletagCreditHistory");
         }
 
         /// <summary>
@@ -707,7 +707,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<CreditTransactionListOutDTO> GetMyFiletagCreditHistoryAsync(int? skip = default, int? limit = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<CreditTransactionListOutDTO> localVarResponse = await GetMyFiletagCreditHistoryWithHttpInfoAsync(skip, limit, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetMyFiletagCreditHistory");
         }
 
         /// <summary>
@@ -798,7 +798,7 @@ namespace Gemina.Sdk.Api
         public FileTagResultOutDTO SavedFiletagResult(Guid documentId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = SavedFiletagResultWithHttpInfo(documentId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SavedFiletagResult");
         }
 
         /// <summary>
@@ -869,7 +869,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagResultOutDTO> SavedFiletagResultAsync(Guid documentId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = await SavedFiletagResultWithHttpInfoAsync(documentId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SavedFiletagResult");
         }
 
         /// <summary>
@@ -941,7 +941,7 @@ namespace Gemina.Sdk.Api
         public FileTagResultOutDTO SavedFiletagResultUser(Guid documentId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = SavedFiletagResultUserWithHttpInfo(documentId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SavedFiletagResultUser");
         }
 
         /// <summary>
@@ -1028,7 +1028,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagResultOutDTO> SavedFiletagResultUserAsync(Guid documentId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = await SavedFiletagResultUserWithHttpInfoAsync(documentId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SavedFiletagResultUser");
         }
 
         /// <summary>
@@ -1117,7 +1117,7 @@ namespace Gemina.Sdk.Api
         public FileTagResultOutDTO TagDocument(System.IO.Stream file, string externalId = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = TagDocumentWithHttpInfo(file, externalId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagDocument");
         }
 
         /// <summary>
@@ -1201,7 +1201,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagResultOutDTO> TagDocumentAsync(System.IO.Stream file, string externalId = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = await TagDocumentWithHttpInfoAsync(file, externalId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagDocument");
         }
 
         /// <summary>
@@ -1286,7 +1286,7 @@ namespace Gemina.Sdk.Api
         public FileTagResultOutDTO TagDocumentByUser(System.IO.Stream file, string externalId = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = TagDocumentByUserWithHttpInfo(file, externalId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagDocumentByUser");
         }
 
         /// <summary>
@@ -1386,7 +1386,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagResultOutDTO> TagDocumentByUserAsync(System.IO.Stream file, string externalId = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = await TagDocumentByUserWithHttpInfoAsync(file, externalId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagDocumentByUser");
         }
 
         /// <summary>
