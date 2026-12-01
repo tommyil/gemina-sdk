@@ -49,6 +49,14 @@ jobs:
       # vector through dist/index.js and dist/index.cjs. On Node 18 both use
       # the node:crypto fallback, which proves the dynamic import survives tsup.
       - run: node test/dist-entry-check.mjs && node test/dist-entry-check.cjs
+      # The published types (dist/index.d.ts and index.d.cts) as a consumer
+      # compiles them, with skipLibCheck off: a Node project without the DOM
+      # lib, on this Node's @types/node (installed outside the package), and
+      # a browser project with the DOM lib and no Node types.
+      - run: |
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/types-node" "@types/node@${{ matrix.node-version }}"
+          npx tsc -p test/types-consumer/tsconfig.node.json --typeRoots "$RUNNER_TEMP/types-node/node_modules/@types"
+          npx tsc -p test/types-consumer/tsconfig.browser.json
 
   python:
     runs-on: ubuntu-latest
