@@ -2618,6 +2618,54 @@ describe('GeminaClient.processDocument — a 202 submit body without a readable 
   }
 });
 
+describe('GeminaClient.processDocument — a 2xx submit read with submitDocument\'s rules', () => {
+  const routes: Array<[string, DocumentSource]> = [
+    ['file', BLOB_SOURCE],
+    ['URL', { url: 'https://files.example.test/invoice.pdf' }],
+  ];
+  const processAgainst = (source: DocumentSource, replies: ScriptedReply[]) =>
+    withScriptedServer(replies, (baseUrl) =>
+      new GeminaClient('test-api-key', baseUrl)
+        .processDocument(source, EXTRACTION_TYPES, { sleepFn: async () => undefined })
+        .catch((e: unknown) => e),
+    );
+
+  for (const [route, source] of routes) {
+    it(`new: ${route} route, a 200 failed envelope is the processing error with the status and body, never polled`, async () => {
+      const body = failedEnvelope('PROCESSING_ERROR', 'unreadable document');
+      const { outcome, requests } = await processAgainst(source, [{ status: 200, body }]);
+
+      const error = processingError(outcome);
+      expect([error.httpStatus, error.responseBody]).toEqual([200, body]);
+      expect(error.result.errors).toEqual([{ error_code: 'PROCESSING_ERROR', description: 'unreadable document' }]);
+      expect(requests.map((request) => request.method)).toEqual(['POST']);
+    });
+
+    it(`new: ${route} route, a 200 failed body whose errors are strings is malformed, not the processing error`, async () => {
+      const body = '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}';
+      const { outcome, requests } = await processAgainst(source, [{ status: 200, body }]);
+
+      const error = malformedError(outcome);
+      expect([error.httpStatus, error.responseBody]).toEqual([200, body]);
+      expect(requests.map((request) => request.method)).toEqual(['POST']);
+    });
+  }
+
+  it('guard: an accepted 202 is polled to the terminal result', async () => {
+    const success = JSON.stringify({ status: 'success', data: null, errors: [], meta: { correlationId: ACCEPTED_CORRELATION_ID } });
+    const { outcome, requests } = await processAgainst(BLOB_SOURCE, [
+      { status: 202, body: ACCEPTED_BODY },
+      { status: 200, body: success },
+    ]);
+
+    expect((outcome as DocumentProcessingResultOutDTO).status).toBe(ResponseStatus.Success);
+    expect(requests.map((request) => [request.method, request.url])).toEqual([
+      ['POST', '/api/v1/documents/requests'],
+      ['GET', `/api/v1/documents/results/${ACCEPTED_CORRELATION_ID}`],
+    ]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // An unknown processing status is not terminal (contract §2, 0.19.0)
 // ---------------------------------------------------------------------------

@@ -483,15 +483,17 @@ export class GeminaClient {
    * backoff until processing reaches a terminal status, and return the
    * typed result.
    *
+   * The submit is {@link GeminaClient.submitDocument}, with its rules for
+   * the response: the API's failed envelope (`status: "failed"` with an
+   * `errors` list of objects, any HTTP status: a 409 conflict, a 401, a 429,
+   * a 200) throws {@link GeminaProcessingError} with the response's
+   * `httpStatus` and `responseBody`; a 2xx body that is not a JSON object,
+   * says `failed` without that list, can't be read by the result model, or
+   * is non-terminal without `meta.correlationId` throws {@link GeminaError}
+   * (malformed). A non-terminal result is then polled:
+   *
    * - `success`, `partial`, `empty` → returns the result (check `status`).
    * - `failed` → throws {@link GeminaProcessingError} (carries the result).
-   *   A submit answered with the API's failed envelope (`status: "failed"`
-   *   with an `errors` list of objects, any HTTP status: a 409 conflict, a
-   *   401, a 429) throws it too, with the response's `httpStatus` and
-   *   `responseBody`, as `submitDocument` does.
-   * - A 2xx submit body that is not a JSON object, or that the result model
-   *   can't read → throws {@link GeminaError} (malformed), with
-   *   `httpStatus` and `responseBody`.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} (carries
    *   `correlationId` so you can resume polling yourself, with
    *   {@link GeminaClient.waitForProcessingResult}).
@@ -513,23 +515,12 @@ export class GeminaClient {
     extractionTypes: UploadExtractionTypeEnum[],
     options: ProcessDocumentOptions = {},
   ): Promise<DocumentProcessingResultOutDTO> {
-    let submitted: DocumentProcessingResultOutDTO;
-    try {
-      submitted = await this.postDocument(this.submitCapture() ?? this.documents, source, extractionTypes, options);
-    } catch (error) {
-      throw await submitFailure(error);
-    }
-
+    const submitted = await this.submitDocument(source, extractionTypes, options);
     if (isTerminal(submitted.status)) {
-      return finalizeTerminal(submitted);
+      return submitted; // success, partial or empty: submitDocument threw for failed
     }
-    const correlationId = submitted.meta?.correlationId;
-    if (correlationId == null || correlationId === '') {
-      throw new GeminaError(
-        'Malformed server response: non-terminal submit response is missing meta.correlationId',
-      );
-    }
-    return this.pollUntilTerminal(correlationId, options, submitted);
+    // submitDocument returns a non-terminal result only with a correlation id.
+    return this.pollUntilTerminal(submitted.meta.correlationId!, options, submitted);
   }
 
   /**
@@ -573,7 +564,9 @@ export class GeminaClient {
     extractionTypes: UploadExtractionTypeEnum[],
     options: SubmitDocumentOptions = {},
   ): Promise<DocumentProcessingResultOutDTO> {
-    const capture = this.submitCapture();
+    // On the SDK's own transport each submit gets its own capture of the
+    // response, so the rules below read the body exactly as received.
+    const capture = this.apiOverrides.documents === undefined ? new SubmitResponseCapture(this.configuration) : undefined;
     const documents = capture ?? this.documents;
 
     let submitted: DocumentProcessingResultOutDTO;
@@ -586,19 +579,10 @@ export class GeminaClient {
   }
 
   /**
-   * A fresh capture of one submit's response on the SDK's own transport, so
-   * the submit's rules read the body exactly as received; `undefined` when
-   * a `DocumentApi` was injected, which is then called as it is.
-   */
-  private submitCapture(): SubmitResponseCapture | undefined {
-    return this.apiOverrides.documents === undefined ? new SubmitResponseCapture(this.configuration) : undefined;
-  }
-
-  /**
-   * The one submit POST, shared by `processDocument` and `submitDocument`:
-   * checks the arguments and sends the document through the typed generated
-   * method of `documents`, with the helper's encoding. Errors pass through as
-   * the generated client raised them; each caller maps the response itself.
+   * `submitDocument`'s one POST (and so `processDocument`'s): checks the
+   * arguments and sends the document through the typed generated method of
+   * `documents`, with the helper's encoding. Errors pass through as the
+   * generated client raised them; `submitDocument` maps the response.
    */
   private async postDocument(
     documents: DocumentApi,
@@ -1043,8 +1027,8 @@ function isFormDataLike(body: unknown): body is Pick<FormData, 'append' | 'delet
 }
 
 /**
- * The error a failed submit stands for, shared by `processDocument` and
- * `submitDocument` (contract §2 rule 1): a `ResponseError` whose body is the
+ * The error a failed submit stands for, in `submitDocument` and so in
+ * `processDocument` (contract §2 rule 1): a `ResponseError` whose body is the
  * API's failed envelope becomes {@link GeminaProcessingError}, with the
  * response's status and body; any other error is returned as it is (a
  * `ResponseError` with its `response` now the buffered copy `readErrorBody`
@@ -1160,18 +1144,18 @@ function keepOrigin(copy: Response, original: Response): Response {
 }
 
 /**
- * The SDK's own `DocumentApi` for one `submitDocument` or `processDocument`
- * submit: the generated submit calls, which also record the 2xx response
- * they read. The status is known before anything is read. A non-2xx never
- * gets here: the generated client raises its `ResponseError` with the body
- * untouched, and the helper reads it. A 2xx body is read once
+ * The SDK's own `DocumentApi` for one `submitDocument` submit (and so one
+ * `processDocument` submit): the generated submit calls, which also record
+ * the 2xx response they read. The status is known before anything is read.
+ * A non-2xx never gets here: the generated client raises its `ResponseError`
+ * with the body untouched, and the helper reads it. A 2xx body is read once
  * (`readBodyOnce`) and the generated reader parses the buffered copy. A body
  * that is not a JSON object is refused before that reader runs, as the
  * malformed-response `GeminaError`, since there is no result in it; so is
  * one the reader can't read (its `TypeError` the `cause`): no model error
- * leaves the helper. A 2xx body that can't be read
- * raises the generated `ResponseError` for the response, its `cause` the
- * read failure, so the status and headers stay with the caller.
+ * leaves the helper. A 2xx body that can't be read raises the generated
+ * `ResponseError` for the response, its `cause` the read failure, so the
+ * status and headers stay with the caller.
  */
 class SubmitResponseCapture extends DocumentApi {
   response: GeminaErrorResponse | undefined;
