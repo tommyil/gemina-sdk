@@ -24,13 +24,16 @@ import {
   type InitOverrideFunction,
   type Middleware,
   type ModelType,
+  type QueryMetaDTO,
   type UploadExtractionTypeEnum,
 } from './generated';
 import {
   GeminaError,
+  GeminaIndexingError,
   GeminaProcessingError,
   GeminaTimeoutError,
   type GeminaErrorResponse,
+  type GeminaIndexingReason,
 } from './errors';
 
 /** Default Gemina API base URL. */
@@ -117,7 +120,7 @@ export interface SubmitDocumentOptions {
 
 /**
  * The polling knobs every wait takes (`processDocument`,
- * `addExtractionsAndWait`, `waitForProcessingResult`).
+ * `addExtractionsAndWait`, `waitForProcessingResult`, `waitForIndexingReady`).
  */
 export interface PollingOptions {
   /** Overall deadline in seconds (default 300). */
@@ -136,6 +139,15 @@ export interface PollingOptions {
 
 /** Options for `GeminaClient.processDocument`: the form fields plus polling knobs. */
 export interface ProcessDocumentOptions extends SubmitDocumentOptions, PollingOptions {}
+
+/** Options for `GeminaClient.waitForIndexingReady`: the scope's end user plus polling knobs. */
+export interface IndexingWaitOptions extends PollingOptions {
+  /**
+   * The end user the document was submitted for. Leave it out only on a
+   * client built with a session token pinned to an end user, which supplies it.
+   */
+  endUserId?: string;
+}
 
 /** Options for `GeminaClient.addExtractionsAndWait`. */
 export interface AddExtractionsOptions extends PollingOptions {
@@ -707,6 +719,97 @@ export class GeminaClient {
   }
 
   /**
+   * Wait until one document is searchable, and return the query meta that
+   * says so. The scope is exact: the document's `externalId` and the end user
+   * it was submitted for (`options.endUserId`, or the end user a session
+   * token is pinned to). A document submitted without an end user is never
+   * reported ready, and a scope that matches no document reads `preparing`
+   * until the timeout.
+   *
+   * Each poll is one `retrieval.retrievalQuery` with
+   * `{ mode: 'structured', limit: 1, filters: { externalId, endUserId } }`,
+   * counted against the retrieval rate limit, on the same schedule as
+   * {@link GeminaClient.waitForProcessingResult} (first query after the first
+   * wait). On `meta.indexingState`:
+   * - `ready` → returns the meta;
+   * - `preparing` → waits and queries again;
+   * - `unavailable` → throws {@link GeminaIndexingError} (`unavailable`) at
+   *   once: a failed extraction, no indexable content, or indexing skipped;
+   * - missing → throws it (`no_state`) at once: the query wasn't an exact
+   *   scope, so pass `endUserId` or use a pinned session token;
+   * - any other value → throws it (`unknown_state`) at once.
+   * Deadline exceeded → throws it (`timeout`) with the last meta. Query
+   * errors are retried like poll errors: after 3 consecutive failures (a
+   * 429, say) the last is rethrown unchanged.
+   *
+   * @param externalId The document's `externalId`, exactly as submitted.
+   * @param options    `endUserId` and polling knobs.
+   * @throws GeminaError on an empty `externalId`, before any request.
+   */
+  async waitForIndexingReady(
+    externalId: string,
+    options: IndexingWaitOptions = {},
+  ): Promise<QueryMetaDTO> {
+    if (typeof externalId !== 'string' || externalId === '') {
+      throw new GeminaError('externalId must be a non-empty string');
+    }
+    const { endUserId } = options;
+    const scope = indexingScope(externalId, endUserId);
+    const fail = (reason: GeminaIndexingReason, message: string, meta?: QueryMetaDTO) =>
+      new GeminaIndexingError(reason, message, externalId, endUserId, meta);
+    const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS;
+
+    return pollUntil<QueryMetaDTO>(options, {
+      poll: async () =>
+        (
+          await this.retrieval.retrievalQuery({
+            retrievalQueryInDTO: {
+              mode: 'structured',
+              limit: 1,
+              filters: endUserId === undefined ? { externalId } : { externalId, endUserId },
+            },
+          })
+        ).meta,
+      isDone: (meta) => {
+        switch (meta.indexingState) {
+          case 'ready':
+            return true;
+          case 'preparing':
+            return false;
+          case 'unavailable':
+            throw fail(
+              'unavailable',
+              `Indexing is unavailable for ${scope}: its extraction failed, it has no indexable content, ` +
+                'or indexing was skipped. It will not become ready.',
+              meta,
+            );
+          case undefined:
+          case null:
+            throw fail(
+              'no_state',
+              `The API reported no indexing state for ${scope}. Readiness is reported only for an exact ` +
+                'externalId with an end user: pass endUserId, or use a session token pinned to an end user.',
+              meta,
+            );
+          default:
+            throw fail(
+              'unknown_state',
+              `Unknown indexing state "${String(meta.indexingState)}" for ${scope}; this SDK version does not know it.`,
+              meta,
+            );
+        }
+      },
+      timeoutError: (lastMeta) =>
+        fail(
+          'timeout',
+          `Timed out after ${timeoutSeconds}s waiting for ${scope} to be ready to search ` +
+            `(last state: ${lastMeta?.indexingState ?? 'none'}). A scope that matches no document stays "preparing".`,
+          lastMeta,
+        ),
+    });
+  }
+
+  /**
    * Polls `GET /v1/documents/results/{correlationId}` until a terminal
    * status. Shared by `processDocument`, `addExtractionsAndWait` and
    * `waitForProcessingResult`. `initialResult` seeds the timeout error's
@@ -809,6 +912,13 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
 
     nominalInterval = Math.min(nominalInterval * BACKOFF_MULTIPLIER, maxIntervalSeconds);
   }
+}
+
+/** The scope a readiness wait names in its errors. */
+function indexingScope(externalId: string, endUserId: string | undefined): string {
+  return endUserId === undefined
+    ? `externalId "${externalId}" (end user from the pinned session token)`
+    : `externalId "${externalId}", endUserId "${endUserId}"`;
 }
 
 function finalizeTerminal(

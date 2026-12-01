@@ -7,15 +7,19 @@ import {
   DocumentApi,
   GeminaClient,
   GeminaError,
+  GeminaIndexingError,
   GeminaProcessingError,
   GeminaTimeoutError,
   ResponseError,
+  RetrievalApi,
   ResponseStatus,
   type DocumentProcessingResultOutDTO,
   type DocumentSource,
   type GeminaClientOptions,
   type InitOverrideFunction,
   type ProcessDocumentOptions,
+  type QueryMetaDTO,
+  type RetrievalQueryRequest,
   type UploadExtractionTypeEnum,
   WebhooksApi,
 } from '../src/index';
@@ -2021,6 +2025,222 @@ describe('GeminaClient.waitForProcessingResult', () => {
       .catch((e: unknown) => e);
     expect(error).toBe(last);
     expect(failing.polls).toHaveLength(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// waitForIndexingReady — wait until one document is searchable (0.19.0)
+// ---------------------------------------------------------------------------
+
+/** A RetrievalApi fake: records each query and answers with `script` (the last step repeats). */
+function makeFakeRetrieval(script: Array<Error | QueryMetaDTO>): {
+  retrieval: RetrievalApi;
+  queries: RetrievalQueryRequest[];
+} {
+  const queries: RetrievalQueryRequest[] = [];
+  const fake = {
+    async retrievalQuery(params: RetrievalQueryRequest) {
+      queries.push(params);
+      const step = script[Math.min(queries.length, script.length) - 1];
+      if (step instanceof Error) {
+        throw step;
+      }
+      return { items: [], meta: step };
+    },
+  };
+  return { retrieval: fake as unknown as RetrievalApi, queries };
+}
+
+function indexingMeta(indexingState: string | undefined): QueryMetaDTO {
+  return {
+    mode: 'structured',
+    count: 1,
+    limit: 1,
+    indexingReady: indexingState === undefined ? undefined : indexingState === 'ready',
+    indexingState: indexingState as QueryMetaDTO['indexingState'],
+  };
+}
+
+function indexingClient(retrieval: RetrievalApi): GeminaClient {
+  return new GeminaClient('test-api-key', 'https://api.example.test', { apis: { retrieval } });
+}
+
+function indexingError(outcome: unknown): GeminaIndexingError {
+  expect(outcome).toBeInstanceOf(GeminaIndexingError);
+  return outcome as GeminaIndexingError;
+}
+
+describe('GeminaClient.waitForIndexingReady', () => {
+  it('new: sends one structured query with limit 1 and the exact externalId and endUserId', async () => {
+    const ready = indexingMeta('ready');
+    const { retrieval, queries } = makeFakeRetrieval([ready]);
+    const { sleepFn } = makeFakeSleep();
+
+    const meta = await indexingClient(retrieval).waitForIndexingReady('inv-42', {
+      endUserId: 'user-7',
+      sleepFn,
+    });
+
+    expect(meta).toBe(ready);
+    expect(queries).toEqual([
+      {
+        retrievalQueryInDTO: {
+          mode: 'structured',
+          limit: 1,
+          filters: { externalId: 'inv-42', endUserId: 'user-7' },
+        },
+      },
+    ]);
+  });
+
+  it('new: without an endUserId the filters carry no endUserId key (a pinned token supplies it)', async () => {
+    const { retrieval, queries } = makeFakeRetrieval([indexingMeta('ready')]);
+    const { sleepFn } = makeFakeSleep();
+
+    await indexingClient(retrieval).waitForIndexingReady('inv-42', { sleepFn });
+
+    expect(queries[0].retrievalQueryInDTO.filters).toEqual({ externalId: 'inv-42' });
+    expect('endUserId' in (queries[0].retrievalQueryInDTO.filters ?? {})).toBe(false);
+  });
+
+  it('new: on the wire, POST /api/v1/retrieval/query carries exactly the structured query', async () => {
+    const reply = JSON.stringify({ items: [], meta: { mode: 'structured', count: 1, indexingReady: true, indexingState: 'ready' } });
+    const { outcome, requests } = await withScriptedServer([{ status: 200, body: reply }], (baseUrl) =>
+      new GeminaClient('test-api-key', baseUrl).waitForIndexingReady('inv-42', {
+        endUserId: 'user-7',
+        sleepFn: async () => undefined,
+      }),
+    );
+
+    expect(outcome.indexingState).toBe('ready');
+    expect(requests).toHaveLength(1);
+    expect(requests[0].method).toBe('POST');
+    expect(requests[0].url).toBe('/api/v1/retrieval/query');
+    expect(JSON.parse(requests[0].raw)).toEqual({
+      mode: 'structured',
+      limit: 1,
+      filters: { externalId: 'inv-42', endUserId: 'user-7' },
+    });
+  });
+
+  it('new: preparing, preparing, then ready returns the ready meta on the backoff schedule', async () => {
+    const ready = indexingMeta('ready');
+    const { retrieval, queries } = makeFakeRetrieval([indexingMeta('preparing'), indexingMeta('preparing'), ready]);
+    const { sleepFn, waits } = makeFakeSleep();
+
+    const meta = await indexingClient(retrieval).waitForIndexingReady('inv-42', {
+      endUserId: 'user-7',
+      sleepFn,
+      random: () => 0.5,
+    });
+
+    expect(meta).toBe(ready);
+    expect(queries).toHaveLength(3);
+    expect(waits).toHaveLength(3);
+    expect(waits[0]).toBeCloseTo(2.0, 9);
+    expect(waits[1]).toBeCloseTo(3.0, 9);
+    expect(waits[2]).toBeCloseTo(4.5, 9);
+  });
+
+  it('new: unavailable raises at once, with the scope and the meta', async () => {
+    const unavailable = indexingMeta('unavailable');
+    const { retrieval, queries } = makeFakeRetrieval([unavailable, indexingMeta('ready')]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = indexingError(
+      await indexingClient(retrieval)
+        .waitForIndexingReady('inv-42', { endUserId: 'user-7', sleepFn })
+        .catch((e: unknown) => e),
+    );
+
+    expect(error.reason).toBe('unavailable');
+    expect(error.externalId).toBe('inv-42');
+    expect(error.endUserId).toBe('user-7');
+    expect(error.lastMeta).toBe(unavailable);
+    expect(error.message).toContain('inv-42');
+    expect(error).toBeInstanceOf(GeminaError);
+    expect(queries).toHaveLength(1);
+  });
+
+  it('new: no indexingState raises no_state at once and says to pass endUserId', async () => {
+    const stateless = indexingMeta(undefined);
+    const { retrieval, queries } = makeFakeRetrieval([stateless]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = indexingError(
+      await indexingClient(retrieval).waitForIndexingReady('inv-42', { sleepFn }).catch((e: unknown) => e),
+    );
+
+    expect(error.reason).toBe('no_state');
+    expect(error.endUserId).toBeUndefined();
+    expect(error.lastMeta).toBe(stateless);
+    expect(error.message).toContain('endUserId');
+    expect(queries).toHaveLength(1);
+  });
+
+  it('new: an indexingState this SDK does not know raises unknown_state at once', async () => {
+    const unknown = indexingMeta('archived');
+    const { retrieval, queries } = makeFakeRetrieval([unknown]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = indexingError(
+      await indexingClient(retrieval)
+        .waitForIndexingReady('inv-42', { endUserId: 'user-7', sleepFn })
+        .catch((e: unknown) => e),
+    );
+
+    expect(error.reason).toBe('unknown_state');
+    expect(error.lastMeta).toBe(unknown);
+    expect(error.message).toContain('archived');
+    expect(queries).toHaveLength(1);
+  });
+
+  it('new: the timeout names the scope and carries the last meta', async () => {
+    const preparing = indexingMeta('preparing');
+    const { retrieval, queries } = makeFakeRetrieval([indexingMeta('preparing'), preparing]);
+    const { sleepFn } = makeFakeSleep();
+
+    const error = indexingError(
+      await indexingClient(retrieval)
+        .waitForIndexingReady('inv-42', { endUserId: 'user-7', timeoutSeconds: 7, sleepFn, random: () => 0.5 })
+        .catch((e: unknown) => e),
+    );
+
+    expect(error.reason).toBe('timeout');
+    expect(error.externalId).toBe('inv-42');
+    expect(error.endUserId).toBe('user-7');
+    expect(error.lastMeta).toBe(preparing);
+    expect(error.message).toContain('inv-42');
+    expect(error.message).toContain('user-7');
+    expect(queries).toHaveLength(2);
+  });
+
+  it('new: a 503 blip is retried, and three failures in a row rethrow the last unchanged', async () => {
+    const ready = indexingMeta('ready');
+    const blip = () => httpErrorWithBody('upstream connect error', 503);
+    const recovered = makeFakeRetrieval([blip(), ready]);
+    const { sleepFn } = makeFakeSleep();
+    expect(
+      await indexingClient(recovered.retrieval).waitForIndexingReady('inv-42', { endUserId: 'user-7', sleepFn }),
+    ).toBe(ready);
+
+    const last = httpErrorWithBody('{"detail":"rate limited"}', 429);
+    const failing = makeFakeRetrieval([blip(), blip(), last]);
+    const error = await indexingClient(failing.retrieval)
+      .waitForIndexingReady('inv-42', { endUserId: 'user-7', sleepFn })
+      .catch((e: unknown) => e);
+    expect(error).toBe(last);
+    expect(failing.queries).toHaveLength(3);
+  });
+
+  it('new: an empty externalId is rejected before any request', async () => {
+    const { retrieval, queries } = makeFakeRetrieval([indexingMeta('ready')]);
+
+    const error = await indexingClient(retrieval).waitForIndexingReady('').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GeminaError);
+    expect(error).not.toBeInstanceOf(GeminaIndexingError);
+    expect(queries).toHaveLength(0);
   });
 });
 

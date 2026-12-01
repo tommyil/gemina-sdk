@@ -1,4 +1,4 @@
-import type { DocumentProcessingResultOutDTO } from './generated';
+import type { DocumentProcessingResultOutDTO, QueryMetaDTO } from './generated';
 
 /** The HTTP response an error was raised for: its status and its body exactly as received. */
 export interface GeminaErrorResponse {
@@ -83,6 +83,48 @@ export class GeminaTimeoutError extends GeminaError {
     );
     this.correlationId = correlationId;
     this.lastResult = lastResult;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Why `waitForIndexingReady` stopped without a `ready` scope:
+ * - `unavailable`: the API reports the scope will not become ready (a failed
+ *   extraction, no indexable content, or indexing skipped);
+ * - `no_state`: the query carried no `indexingState`, so the scope isn't
+ *   exact: pass `endUserId`, or use a session token pinned to an end user;
+ * - `unknown_state`: a state this SDK version doesn't know;
+ * - `timeout`: still `preparing` when `timeoutSeconds` ran out.
+ */
+export type GeminaIndexingReason = 'unavailable' | 'no_state' | 'unknown_state' | 'timeout';
+
+/**
+ * Thrown by `GeminaClient.waitForIndexingReady` when the scope (`externalId`
+ * plus `endUserId`, or the session token's pinned end user) isn't ready and
+ * the wait stops. `reason` says why; `lastMeta` is the query meta the error
+ * was raised for (for a `timeout`, the last one polled, if any).
+ */
+export class GeminaIndexingError extends GeminaError {
+  readonly reason: GeminaIndexingReason;
+  /** The `externalId` the wait was scoped to. */
+  readonly externalId: string;
+  /** The `endUserId` the wait was scoped to; `undefined` when a pinned session token supplied it. */
+  readonly endUserId?: string;
+  /** The query meta the error was raised for; `undefined` on a timeout before any query succeeded. */
+  readonly lastMeta?: QueryMetaDTO;
+
+  constructor(
+    reason: GeminaIndexingReason,
+    message: string,
+    externalId: string,
+    endUserId?: string,
+    lastMeta?: QueryMetaDTO,
+  ) {
+    super(message);
+    this.reason = reason;
+    this.externalId = externalId;
+    this.endUserId = endUserId;
+    this.lastMeta = lastMeta;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
