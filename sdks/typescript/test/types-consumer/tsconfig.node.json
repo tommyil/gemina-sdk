@@ -1,5 +1,6 @@
 {
   // A Node project without the DOM lib: only Node's own globals (@types/node).
+  // check.mjs also compiles it with module/moduleResolution Node16.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022"],

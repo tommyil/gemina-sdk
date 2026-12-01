@@ -1,5 +1,6 @@
-// A consumer of the published CommonJS types (dist/index.d.cts).
-import sdk = require('../../dist/index.cjs');
+// A CommonJS consumer of the published package, by name: its `require`
+// condition (dist/index.d.cts). Compiled by check.mjs, like consumer.ts.
+import sdk = require('@gemina/sdk');
 
 const client = new sdk.GeminaClient('key');
 export const credentials: sdk.Configuration['credentials'] = client.configuration.credentials;

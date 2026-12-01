@@ -1,5 +1,6 @@
-// A consumer of the published ESM types (dist/index.d.ts). Compiled by
-// test/dist-types-check.mjs; see the tsconfig files beside it.
+// An ESM consumer of the published package, by name: its `import` condition
+// (dist/index.d.ts). Compiled by check.mjs in a temp project that installs
+// the packed tarball; see the tsconfig files beside it.
 import {
   GeminaClient,
   GeminaError,
@@ -10,7 +11,7 @@ import {
   type DocumentProcessingResultOutDTO,
   type FetchAPI,
   type QueryMetaDTO,
-} from '../../dist/index.js';
+} from '@gemina/sdk';
 
 const fetchApi: FetchAPI = (input, init) => fetch(input, init);
 const parameters: ConfigurationParameters = { basePath: 'https://api.example.test', fetchApi, credentials: 'include' };
