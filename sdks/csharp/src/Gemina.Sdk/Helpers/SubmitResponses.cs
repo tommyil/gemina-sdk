@@ -193,8 +193,31 @@ namespace Gemina.Sdk
             return status != null && status.Type == JTokenType.String && (string)status == "failed";
         }
 
+        /// <summary>
+        /// Whether an HTTP error response is the poll's lookup failure: a 404
+        /// whose body is a JSON object with an <c>errors</c> entry of
+        /// <c>error_code</c> <c>CORRELATION_NOT_FOUND_ERROR</c>, the API's answer
+        /// for a correlation that is missing or not the caller's. A failed
+        /// result replayed as a 404 carries another code, and a 404 from a
+        /// proxy no envelope.
+        /// </summary>
+        internal static bool IsCorrelationNotFound(int statusCode, string content)
+        {
+            return statusCode == 404
+                && ParseObject(content)?["errors"] is JArray errors
+                && errors.Any(item => item is JObject error
+                    && error["error_code"]?.Type == JTokenType.String
+                    && (string)error["error_code"] == "CORRELATION_NOT_FOUND_ERROR");
+        }
+
         /// <summary>The body as a JSON object, or null when it is not JSON or not an object.</summary>
         internal static JObject ParseObject(string content)
+        {
+            return ParseToken(content) as JObject;
+        }
+
+        /// <summary>The body as JSON (a JSON <c>null</c> is a token of type <c>Null</c>), or null when it is not JSON.</summary>
+        internal static JToken ParseToken(string content)
         {
             if (string.IsNullOrEmpty(content))
             {
@@ -207,7 +230,7 @@ namespace Gemina.Sdk
             {
                 try
                 {
-                    return JToken.ReadFrom(reader) as JObject;
+                    return JToken.ReadFrom(reader);
                 }
                 catch (JsonReaderException)
                 {

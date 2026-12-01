@@ -529,7 +529,10 @@ namespace Gemina.Sdk
         /// keeps polling; <c>failed</c> (also when served as an HTTP 500) throws
         /// <see cref="GeminaProcessingException"/>; the deadline throws
         /// <see cref="GeminaTimeoutException"/> carrying the id and the last
-        /// result polled (null when no poll succeeded). Transient failures are
+        /// result polled (null when no poll succeeded). A correlation that is
+        /// missing or not this API key's (the API's 404 with error code
+        /// <c>CORRELATION_NOT_FOUND_ERROR</c>) throws that
+        /// <see cref="ApiException"/> at once, unretried. Transient failures are
         /// retried; after 3 in a row the last is rethrown unchanged.
         /// Reuses <see cref="ProcessDocumentOptions"/>: only its polling knobs
         /// (<c>TimeoutSeconds</c>, the intervals, <c>Delay</c>, <c>Random</c>)
@@ -632,11 +635,11 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// One readiness query: its <c>meta</c>, or, for a 2xx JSON object
-        /// without one (the model requires <c>meta</c>, so the typed call
-        /// throws), null and that call's <see cref="ApiException"/>, which
-        /// <see cref="IsIndexingReady"/> turns into the malformed-response
-        /// error outside the poll's retry. Any other failure propagates and is
-        /// retried.
+        /// without one or a 2xx JSON <c>null</c> (the model requires
+        /// <c>meta</c>, so the typed call throws), null and that call's
+        /// <see cref="ApiException"/>, which <see cref="IsIndexingReady"/>
+        /// turns into the malformed-response error outside the poll's retry.
+        /// Any other failure propagates and is retried.
         /// </summary>
         private async Task<(QueryMetaDTO Meta, ApiException NoMeta)> ReadIndexingStateAsync(
             RetrievalQueryInDTO query, CancellationToken cancellationToken)
@@ -649,12 +652,17 @@ namespace Gemina.Sdk
                 return (response.Meta, null);
             }
             catch (ApiException ex) when (
-                ex.ErrorCode >= 200 && ex.ErrorCode <= 299
-                && SubmitResponses.ParseObject(ex.ErrorContent as string) is JObject body
-                && (body["meta"] == null || body["meta"].Type == JTokenType.Null))
+                ex.ErrorCode >= 200 && ex.ErrorCode <= 299 && HasNoMeta(SubmitResponses.ParseToken(ex.ErrorContent as string)))
             {
                 return (null, ex);
             }
+        }
+
+        /// <summary>Whether a readiness response body is JSON <c>null</c>, or a JSON object whose <c>meta</c> is missing or null.</summary>
+        private static bool HasNoMeta(JToken body)
+        {
+            return body?.Type == JTokenType.Null
+                || (body is JObject response && (response["meta"] == null || response["meta"].Type == JTokenType.Null));
         }
 
         /// <summary>
@@ -737,8 +745,19 @@ namespace Gemina.Sdk
                 initialResult,
                 options,
                 stopwatch,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                IsCorrelationNotFound).ConfigureAwait(false);
             return HandleTerminal(result);
+        }
+
+        /// <summary>
+        /// Whether a failed poll is the lookup 404 (<see cref="SubmitResponses.IsCorrelationNotFound"/>):
+        /// a correlation that is missing or not the caller's, which no later poll finds.
+        /// </summary>
+        private static bool IsCorrelationNotFound(Exception pollFailure)
+        {
+            return pollFailure is ApiException http
+                && SubmitResponses.IsCorrelationNotFound(http.ErrorCode, http.ErrorContent as string);
         }
 
         /// <summary>
@@ -759,8 +778,10 @@ namespace Gemina.Sdk
         /// last value polled (<paramref name="initial"/> before any). A failed
         /// poll is retried on the same schedule; after 3 in a row its error is
         /// rethrown unchanged, unless the deadline passed during it. A
-        /// <see cref="GeminaProcessingException"/> (a terminal failed result)
-        /// and cancellation are never retried. Time spent is the stopwatch's,
+        /// <see cref="GeminaProcessingException"/> (a terminal failed result),
+        /// a failure <paramref name="isFinalFailure"/> accepts (rethrown
+        /// unchanged at once, deadline or not) and cancellation are never
+        /// retried. Time spent is the stopwatch's,
         /// plus whatever an injected <c>Delay</c> returned sooner than asked
         /// (never in production), so a test's fake delay meets the deadline
         /// as a real one would.
@@ -772,7 +793,8 @@ namespace Gemina.Sdk
             T initial,
             ProcessDocumentOptions options,
             Stopwatch stopwatch,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Func<Exception, bool> isFinalFailure = null)
         {
             var timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
             var last = initial;
@@ -847,6 +869,12 @@ namespace Gemina.Sdk
                         // is not a poll failure.
                         throw;
                     }
+                    catch (Exception ex) when (isFinalFailure != null && isFinalFailure(ex))
+                    {
+                        // No later poll can succeed (the lookup 404): not a
+                        // transient blip, and not the deadline.
+                        throw;
+                    }
                     catch (Exception)
                     {
                         // Transient poll failure (contract §2 step 3): the work is
@@ -890,7 +918,10 @@ namespace Gemina.Sdk
         /// with the waiting helpers' error mapping: a terminal <c>failed</c>
         /// result (usually served as an HTTP 500) throws
         /// <see cref="GeminaProcessingException"/> carrying the result, where
-        /// the generated call throws a plain <c>ApiException</c>. An
+        /// the generated call throws a plain <c>ApiException</c>. A correlation
+        /// that is missing or not this API key's (the 404 with error code
+        /// <c>CORRELATION_NOT_FOUND_ERROR</c>) throws that plain
+        /// <c>ApiException</c>, as the generated call does. An
         /// extraction's <c>Meta.PurgeReason</c> is null until its content is
         /// purged.
         /// </remarks>

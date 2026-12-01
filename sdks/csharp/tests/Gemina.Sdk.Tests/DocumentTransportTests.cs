@@ -105,6 +105,42 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(401, ex.ErrorCode);
         }
 
+        // ---- The lookup 404: a correlation that is missing or not the caller's ----
+
+        private const string CorrelationNotFoundEnvelope =
+            "{\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":\"" + CorrelationId + "\",\"userId\":null}," +
+            "\"data\":null,\"errors\":[{\"error_code\":\"CORRELATION_NOT_FOUND_ERROR\"," +
+            "\"description\":\"Unable to locate the requested correlation.\"}]}";
+
+        [Fact]
+        public void HandleResponse_New_TheLookup404IsTheHttpErrorNotAFailedResult()
+        {
+            // Review round 2 (#1): its meta is a non-null object, so it read as a
+            // failed document. Also what GetProcessingResultAsync now throws.
+            var ex = Assert.Throws<ApiException>(
+                () => DocumentTransport.HandleResponse(404, CorrelationNotFoundEnvelope, null, "GetDocumentProcessingResultByCorrelationId"));
+
+            Assert.Equal(404, ex.ErrorCode);
+            Assert.Equal(CorrelationNotFoundEnvelope, ex.ErrorContent);
+        }
+
+        [Fact]
+        public void HandleResponse_Guard_AFailedResultServedAs404StaysTheProcessingError()
+        {
+            // A cached processing failure is replayed with its own mapped status,
+            // which can be 404: only the lookup's error code is the lookup failure.
+            var ex = Assert.Throws<GeminaProcessingException>(
+                () => DocumentTransport.HandleResponse(404, FailedResultBody, null, "GetDocumentProcessingResultByCorrelationId"));
+            Assert.Equal(ResponseStatus.Failed, ex.Result.Status);
+        }
+
+        [Fact]
+        public void HandleResponse_Guard_TheLookupErrorCodeWithAnotherStatusStaysTheProcessingError()
+        {
+            Assert.Throws<GeminaProcessingException>(
+                () => DocumentTransport.HandleResponse(500, CorrelationNotFoundEnvelope, null, "GetDocumentProcessingResultByCorrelationId"));
+        }
+
         // ---- Success-path parsing ----
 
         [Fact]

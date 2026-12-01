@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -65,6 +66,67 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(body, error.ErrorContent);
         }
 
+        /// <summary>
+        /// The API's answer to a poll for a correlation that is missing or not the
+        /// caller's (a wrong id, another API key), as production sends it.
+        /// </summary>
+        private static string CorrelationNotFoundBody =>
+            "{\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":\"" + AcceptedCorrelationId
+            + "\",\"userId\":null},\"data\":null,"
+            + "\"errors\":[{\"error_code\":\"CORRELATION_NOT_FOUND_ERROR\",\"description\":\"Unable to locate the requested correlation.\"}],"
+            + "\"servedAt\":\"2026-12-02T10:00:00.000000\",\"servedAtTimestamp\":1796205600.0}";
+
+        [Fact]
+        public async Task WaitForProcessingResult_New_TheLookup404IsTheHttpErrorAtOnce()
+        {
+            // Review round 2 (#1): meta is a non-null object, so the poll's reader
+            // took the lookup failure for a failed document.
+            ApiException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(404, CorrelationNotFoundBody));
+
+            Assert.Single(requests); // CaptureRequestsAsync also fails on a 2nd
+            Assert.Equal(404, error.ErrorCode);
+            Assert.Equal(CorrelationNotFoundBody, error.ErrorContent);
+            Assert.Equal("Error calling GetDocumentProcessingResultByCorrelationId: " + CorrelationNotFoundBody, error.Message);
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_Guard_A404WithoutTheLookupEnvelopeIsRetriedThenRethrown()
+        {
+            // A 404 from a proxy (no envelope) stays a transient failure.
+            const string body = "{\"detail\":\"Not Found\"}";
+            ApiException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(404, body),
+                new Reply(404, body),
+                new Reply(404, body));
+
+            Assert.Equal(404, error.ErrorCode);
+            Assert.Equal(body, error.ErrorContent);
+        }
+
+        [Fact]
+        public async Task ProcessDocument_New_TheLookup404OnTheFirstPollIsTheHttpErrorAtOnce()
+        {
+            ApiException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).ProcessDocumentAsync(
+                        GeminaDocumentSource.FromStream(new MemoryStream(PngBytes)), Types, NoWait())),
+                new Reply(202, AcceptedBody),
+                new Reply(404, CorrelationNotFoundBody));
+
+            Assert.Equal(("POST", "/api/v1/documents/requests"), (requests[0].Method, requests[0].Path));
+            Assert.Equal(("GET", $"/api/v1/documents/results/{AcceptedCorrelationId}"), (requests[1].Method, requests[1].Path));
+            Assert.Equal(404, error.ErrorCode);
+            Assert.Equal(CorrelationNotFoundBody, error.ErrorContent);
+        }
+
         [Fact]
         public async Task WaitForProcessingResult_KnownDifference_AnUnreadable200PollBodyIsRetriedThenRethrown()
         {
@@ -99,6 +161,24 @@ namespace Gemina.Sdk.Tests
                 new Reply(200, "{\"items\":[]}"));
 
             Assert.Equal("Malformed server response: the retrieval query response has no meta", error.Message);
+        }
+
+        [Fact]
+        public async Task WaitForIndexingReady_New_A200JsonNullIsMalformedAtOnce()
+        {
+            // Review round 2 (#7): the typed call reads `null` as no result, and
+            // that ApiException was retried 3 times instead of being the
+            // malformed-response error a body without meta is.
+            GeminaException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<GeminaException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForIndexingReadyAsync("invoice-42", "end-user-7", NoWait())),
+                new Reply(200, "null"));
+
+            Assert.Single(requests); // CaptureRequestsAsync also fails on a 2nd
+            Assert.Equal("Malformed server response: the retrieval query response has no meta", error.Message);
+            Assert.Equal(200, error.HttpStatus);
+            Assert.Equal("null", error.ResponseBody);
         }
 
         [Fact]
