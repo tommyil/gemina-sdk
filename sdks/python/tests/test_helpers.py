@@ -32,6 +32,7 @@ from gemina import (
     GeminaClient,
     __version__,
     GeminaError,
+    GeminaIndexingError,
     GeminaProcessingError,
     GeminaTimeoutError,
     UrlSource,
@@ -1878,6 +1879,273 @@ async def test_guard_process_document_timeout_before_first_poll_keeps_the_accept
     assert excinfo.value.last_result.status == ResponseStatus.IN_PROCESS
     assert excinfo.value.last_result.meta.correlation_id == ACCEPTED_CORRELATION_ID
     assert fake.polled == []
+
+
+# -- 10. wait_for_processing_result: wait on a saved correlation id -----------
+
+
+async def test_new_wait_for_processing_result_polls_the_saved_id_until_terminal(client):
+    fake = FakeGeminaApi(
+        polls=[
+            make_result(ResponseStatus.PENDING),
+            make_result(ResponseStatus.IN_PROCESS),
+            make_result(ResponseStatus.SUCCESS),
+        ]
+    )
+    serve(client, fake)
+    recorder = Recorder()
+
+    result = await client.wait_for_processing_result(
+        CORRELATION_ID, _sleep=recorder.sleep, _random=lambda: 0.5
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    assert result.meta.correlation_id == CORRELATION_ID
+    assert fake.submits == []
+    assert fake.polled == [POLL_URL] * 3
+    assert recorder.waits == pytest.approx([2.0, 3.0, 4.5])
+
+
+async def test_new_wait_for_processing_result_takes_the_id_as_saved_text(client):
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    result = await client.wait_for_processing_result(
+        str(CORRELATION_ID), _sleep=Recorder().sleep, _random=lambda: 0.5
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL]
+
+
+async def test_new_wait_for_processing_result_failed_served_as_500_raises_processing_error(client):
+    failed = make_result(ResponseStatus.FAILED, errors=[{"code": "engine_error"}])
+    fake = FakeGeminaApi(polls=[Reply(500, failed.to_json())])
+    serve(client, fake)
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value.result.errors == [{"code": "engine_error"}]
+    assert fake.polled == [POLL_URL]
+
+
+async def test_new_wait_for_processing_result_timeout_carries_the_id_and_last_polled_result(
+    client, monkeypatch
+):
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    last = make_result(ResponseStatus.IN_PROCESS)
+    fake = FakeGeminaApi(polls=[last])
+    serve(client, fake)
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID,
+            timeout_seconds=4.0,
+            _sleep=Recorder(clock).sleep,
+            _random=lambda: 0.5,
+        )
+
+    assert excinfo.value.correlation_id == CORRELATION_ID
+    assert excinfo.value.last_result.model_dump() == last.model_dump()
+    assert fake.polled == [POLL_URL] * 2
+
+
+async def test_new_wait_for_processing_result_deadline_before_any_poll_has_no_last_result(
+    client, monkeypatch
+):
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+    fake = FakeGeminaApi(polls=[make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    with pytest.raises(GeminaTimeoutError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, timeout_seconds=0, _sleep=Recorder(clock).sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value.last_result is None
+    assert fake.polled == []
+
+
+async def test_new_wait_for_processing_result_retries_a_blip(client):
+    fake = FakeGeminaApi(
+        polls=[Reply(503, "upstream connect error"), make_result(ResponseStatus.SUCCESS)]
+    )
+    serve(client, fake)
+
+    result = await client.wait_for_processing_result(
+        CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+    )
+
+    assert result.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL] * 2
+
+
+# -- 11. wait_for_indexing_ready: one exact scope becomes searchable ----------
+
+QUERY_URL = f"{BASE_URL}/api/v1/retrieval/query"
+
+
+def query_meta(state) -> Dict:
+    """A structured query's ``meta`` as the API sends it for an exact scope."""
+    return {
+        "mode": "structured",
+        "count": 1,
+        "skip": 0,
+        "limit": 1,
+        "indexingReady": None if state is None else state == "ready",
+        "indexingState": state,
+    }
+
+
+class FakeRetrievalApi:
+    """The retrieval query endpoint behind ``httpx.MockTransport``: each POST
+    gets the next reply, the last one repeating. A reply is a ``meta`` dict
+    (sent in a 200 query result), a ``Reply``, or an exception to raise."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.requests: List[httpx.Request] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        item = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(item, Exception):
+            raise item
+        if isinstance(item, Reply):
+            return httpx.Response(
+                item.status, content=item.body.encode(), headers={"Content-Type": "application/json"}
+            )
+        return httpx.Response(200, json={"items": [], "meta": item})
+
+    @property
+    def bodies(self) -> List[Dict]:
+        return [json.loads(r.content) for r in self.requests]
+
+
+async def wait_ready(client, replies, *args, **kwargs):
+    """One ``wait_for_indexing_ready`` against ``replies``: its meta or the
+    exception it raised, the fake, and the waits it asked for."""
+    fake = FakeRetrievalApi(replies)
+    serve(client, fake)
+    recorder = Recorder(kwargs.pop("clock", None))
+    try:
+        outcome = await client.wait_for_indexing_ready(
+            *args, _sleep=recorder.sleep, _random=lambda: 0.5, **kwargs
+        )
+    except Exception as exc:  # the test asserts on whatever was raised
+        outcome = exc
+    return outcome, fake, recorder.waits
+
+
+async def test_new_wait_for_indexing_ready_queries_the_exact_scope(client):
+    outcome, fake, _ = await wait_ready(client, [query_meta("ready")], "inv-42", "user-7")
+
+    assert outcome.indexing_state == "ready"
+    assert [(r.method, str(r.url)) for r in fake.requests] == [("POST", QUERY_URL)]
+    body = fake.bodies[0]
+    assert body["mode"] == "structured"
+    assert body["limit"] == 1
+    assert body["filters"] == {"externalId": "inv-42", "endUserId": "user-7"}
+
+
+async def test_new_wait_for_indexing_ready_without_end_user_id_sends_no_such_filter(client):
+    """For a session token pinned to an end user, which the API applies."""
+    outcome, fake, _ = await wait_ready(client, [query_meta("ready")], "inv-42")
+
+    assert outcome.indexing_state == "ready"
+    assert fake.bodies[0]["filters"] == {"externalId": "inv-42"}
+
+
+async def test_new_wait_for_indexing_ready_waits_through_preparing(client):
+    outcome, fake, waits = await wait_ready(
+        client,
+        [query_meta("preparing"), query_meta("preparing"), query_meta("ready")],
+        "inv-42",
+        "user-7",
+    )
+
+    assert outcome.indexing_state == "ready"
+    assert outcome.indexing_ready is True
+    assert len(fake.requests) == 3
+    assert waits == pytest.approx([2.0, 3.0, 4.5])
+
+
+@pytest.mark.parametrize(
+    "state, reason",
+    [("unavailable", "unavailable"), (None, "no_state"), ("archived", "unknown_state")],
+)
+async def test_new_wait_for_indexing_ready_raises_at_once_on_a_state_that_cannot_become_ready(
+    client, state, reason
+):
+    outcome, fake, _ = await wait_ready(
+        client, [query_meta(state), query_meta("ready")], "inv-42", "user-7"
+    )
+
+    assert isinstance(outcome, GeminaIndexingError)
+    assert outcome.reason == reason
+    assert (outcome.external_id, outcome.end_user_id) == ("inv-42", "user-7")
+    assert outcome.last_meta.indexing_state == (
+        "unknown_default_open_api" if state == "archived" else state
+    )
+    assert "inv-42" in str(outcome) and "user-7" in str(outcome)
+    assert len(fake.requests) == 1
+
+
+async def test_new_wait_for_indexing_ready_no_state_says_how_to_scope_the_query(client):
+    outcome, _, _ = await wait_ready(client, [query_meta(None)], "inv-42")
+
+    assert outcome.reason == "no_state"
+    assert outcome.end_user_id is None
+    assert "end_user_id" in str(outcome)
+
+
+async def test_new_wait_for_indexing_ready_timeout_names_the_scope_and_last_meta(
+    client, monkeypatch
+):
+    clock = FakeClock()
+    monkeypatch.setattr(helpers, "_monotonic", clock.monotonic)
+
+    outcome, fake, waits = await wait_ready(
+        client, [query_meta("preparing")], "inv-42", "user-7", timeout_seconds=4.0, clock=clock
+    )
+
+    assert isinstance(outcome, GeminaIndexingError)
+    assert outcome.reason == "timeout"
+    assert (outcome.external_id, outcome.end_user_id) == ("inv-42", "user-7")
+    assert outcome.last_meta.indexing_state == "preparing"
+    assert "inv-42" in str(outcome)
+    assert len(fake.requests) == 2
+    assert waits == pytest.approx([2.0, 3.0])
+
+
+async def test_new_wait_for_indexing_ready_retries_a_blip(client):
+    outcome, fake, _ = await wait_ready(
+        client, [Reply(503, '{"detail": "lb blip"}'), query_meta("ready")], "inv-42", "user-7"
+    )
+
+    assert outcome.indexing_state == "ready"
+    assert len(fake.requests) == 2
+
+
+async def test_new_wait_for_indexing_ready_three_blips_rethrow_the_last(client):
+    outcome, fake, _ = await wait_ready(
+        client, [Reply(503, '{"detail": "lb blip"}')], "inv-42", "user-7"
+    )
+
+    assert isinstance(outcome, ServiceException)
+    assert len(fake.requests) == 3
+
+
+async def test_new_wait_for_indexing_ready_empty_external_id_sends_nothing(client):
+    outcome, fake, _ = await wait_ready(client, [query_meta("ready")], "")
+
+    assert isinstance(outcome, ValueError)
+    assert fake.requests == []
 
 
 # -- 12. process_document reads a failed submit as submit_document does -------
