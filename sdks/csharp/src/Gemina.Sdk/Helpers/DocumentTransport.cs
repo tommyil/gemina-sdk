@@ -22,6 +22,8 @@ namespace Gemina.Sdk
         /// 200–299 that is the API's failed envelope throws
         /// <see cref="GeminaProcessingException"/>; any other throws
         /// <see cref="ApiException"/> (<see cref="SubmitResponses.ThrowIfFailed"/>).
+        /// A 2xx body the result model can't read throws the malformed-response
+        /// <see cref="GeminaException"/> (<see cref="SubmitResponses.ReadResult"/>).
         /// </summary>
         Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
@@ -121,11 +123,12 @@ namespace Gemina.Sdk
 
             // Any status outside 200–299 (a 3xx included) is an error, read as
             // SubmitDocumentAsync reads it (contract §2 rule 1): a failed
-            // envelope, meta or not, is the processing error. The poll keeps
-            // HandleResponse's reading, so a 401/429 envelope while polling
-            // stays transient.
+            // envelope, meta or not, is the processing error. A 2xx body the
+            // result model can't read is the malformed-response error, as on the
+            // URL route. The poll keeps HandleResponse's reading, so a 401/429
+            // envelope while polling stays transient.
             SubmitResponses.ThrowIfFailed(response, SubmitMultipartOperation);
-            return HandleResponse(response.StatusCode, response.Content, response.Headers, SubmitMultipartOperation);
+            return SubmitResponses.ReadResult(response);
         }
 
         /// <inheritdoc />

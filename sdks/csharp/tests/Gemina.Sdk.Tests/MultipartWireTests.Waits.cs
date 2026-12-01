@@ -1,4 +1,6 @@
 using System;
+using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Gemina.Sdk.Client;
 using Gemina.Sdk.Model;
@@ -132,6 +134,63 @@ namespace Gemina.Sdk.Tests
                 new Reply(200, QueryBody("archived")));
 
             Assert.Equal(GeminaIndexingReason.UnknownState, error.Reason);
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_KnownDifference_AnHttpClientTimeoutIsCancellationAndNotRetried()
+        {
+            // Pins a known C# difference (CHANGELOG "Not changed, known"): the
+            // configured HTTP timeout surfaces as OperationCanceledException,
+            // which the poll treats as cancellation: one request, no retry.
+            var port = JsonResponseServer.GetFreePort();
+            var prefix = $"http://127.0.0.1:{port}/";
+            var requests = 0;
+            using (var listener = new HttpListener())
+            {
+                listener.Prefixes.Add(prefix);
+                listener.Start();
+                // Accepts every request and never answers it.
+                var accepting = Task.Run(async () =>
+                {
+                    while (true)
+                    {
+                        await listener.GetContextAsync();
+                        Interlocked.Increment(ref requests);
+                    }
+                });
+
+                var client = new GeminaClient("probe-key", prefix.TrimEnd('/'));
+                client.Configuration.Timeout = TimeSpan.FromMilliseconds(300);
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                    () => client.WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait()));
+
+                listener.Stop();
+                // Stopping the listener faults the pending accept; observe it, it is expected.
+                _ = accepting.ContinueWith(
+                    accept => accept.Exception,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            }
+
+            Assert.Equal(1, Volatile.Read(ref requests));
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_KnownDifference_TheReaderTakesAResultShaped307AsAResult()
+        {
+            // Pins a known C# difference (CHANGELOG "Not changed, known"): the
+            // poll's own reader (DocumentTransport.HandleResponse) treats only
+            // >= 400 as an error, so a result-shaped 307 without Location reads
+            // as the result. The submits and typed generated calls raise the
+            // ApiException for it.
+            DocumentProcessingResultOutDTO result = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => result = await new GeminaClient("probe-key", baseUrl)
+                    .WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait()),
+                new Reply(307, SuccessBody));
+
+            Assert.Equal(ResponseStatus.Success, result.Status);
+            Assert.Single(requests);
         }
     }
 }

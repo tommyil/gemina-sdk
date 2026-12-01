@@ -149,5 +149,24 @@ namespace Gemina.Sdk.Tests
             Assert.IsAssignableFrom<JsonException>(processed.InnerException);
             Assert.IsAssignableFrom<JsonException>(submitted.InnerException);
         }
+
+        public static readonly TheoryData<bool, string> Unreadable2xxBodies = new TheoryData<bool, string>
+        {
+            { false, "<html>gateway</html>" },
+            { true, "<html>gateway</html>" },
+            { false, "{\"status\":\"in_process\",\"errors\":[],\"meta\":{\"correlationId\":\"" + AcceptedCorrelationId + "\"},\"data\":{\"extractions\":1}}" },
+            { true, "{\"status\":\"in_process\",\"errors\":[],\"meta\":{\"correlationId\":\"" + AcceptedCorrelationId + "\"},\"data\":{\"extractions\":1}}" },
+        };
+
+        [Theory]
+        [MemberData(nameof(Unreadable2xxBodies))]
+        public async Task ProcessDocument_New_A2xxSubmitTheModelCantReadIsMalformedOnBothRoutes(bool url, string body)
+        {
+            // Regression: the file submit decoded with JsonConvert and let its
+            // JsonException out; the URL route already raised the malformed error.
+            var error = AssertMalformed(await ProcessAgainstAsync(new Reply(202, body), url), 202, body);
+
+            Assert.NotNull(error.InnerException);
+        }
     }
 }

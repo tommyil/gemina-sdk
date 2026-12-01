@@ -261,6 +261,31 @@ namespace Gemina.Sdk.Tests
         }
 
         [Fact]
+        public async Task Poll_KnownDifference_TheTimeoutAfterAFailedAttemptHasNoInnerException()
+        {
+            // Pins a known C# difference (CHANGELOG "Not changed, known"): a failed
+            // attempt that ends past the deadline raises GeminaTimeoutException,
+            // which does not chain that attempt's error.
+            var correlationId = Guid.NewGuid();
+            var transport = new Mock<IDocumentTransport>(MockBehavior.Strict);
+            transport.Setup(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()))
+                .Returns(async () =>
+                {
+                    // Ignores its token: fails only after the deadline has passed.
+                    await Task.Delay(TimeSpan.FromMilliseconds(400));
+                    throw new ApiException(503, "past the deadline");
+                });
+            var options = FakeDelayOptions(new List<TimeSpan>());
+            options.TimeoutSeconds = 2.0 + 0.2; // one wait, then 0.2 s for the request
+
+            var error = await Assert.ThrowsAsync<GeminaTimeoutException>(
+                () => ClientWith(transport).WaitForProcessingResultAsync(correlationId, options));
+
+            Assert.Null(error.InnerException);
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
         public async Task Poll_Guard_TheCallersOwnCancellationDuringARequestStaysCancellation()
         {
             var correlationId = Guid.NewGuid();
