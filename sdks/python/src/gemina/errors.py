@@ -26,7 +26,8 @@ class GeminaError(Exception):
     Attributes:
         http_status: The HTTP status of the response this error was raised
             for, when the helper read one (``submit_document``'s processing
-            and malformed-response errors); ``None`` otherwise, including
+            and malformed-response errors, and the processing error for a
+            submit ``process_document`` sent); ``None`` otherwise, including
             when an overridden submit returned only a result.
         response_body: That response's body as received, as text (a body
             that is not UTF-8 is decoded with replacement characters);

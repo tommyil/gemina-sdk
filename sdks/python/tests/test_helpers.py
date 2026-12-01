@@ -1878,3 +1878,75 @@ async def test_guard_process_document_timeout_before_first_poll_keeps_the_accept
     assert excinfo.value.last_result.status == ResponseStatus.IN_PROCESS
     assert excinfo.value.last_result.meta.correlation_id == ACCEPTED_CORRELATION_ID
     assert fake.polled == []
+
+
+# -- 12. process_document reads a failed submit as submit_document does -------
+
+
+async def process_outcome(client, fake):
+    serve(client, fake)
+    try:
+        return await client.process_document(
+            PNG_BYTES, TYPES, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+    except Exception as exc:  # the test asserts on whatever was raised
+        return exc
+
+
+async def test_regression_process_document_409_with_meta_null_raises_processing_error(client):
+    """Regression: the generated ``ConflictException`` escaped for the API's
+    409 envelope with ``meta: null``, where ``submit_document`` raised the
+    processing error."""
+    body = failed_envelope("CONFLICT_ERROR", "extraction types do not match the guide", meta=None)
+    fake = FakeGeminaApi(submit=Reply(409, body))
+
+    outcome = await process_outcome(client, fake)
+
+    assert isinstance(outcome, GeminaProcessingError)
+    assert (outcome.http_status, outcome.response_body) == (409, body)
+    assert outcome.result.meta.correlation_id is None
+    assert outcome.result.errors == [
+        {"error_code": "CONFLICT_ERROR", "description": "extraction types do not match the guide"}
+    ]
+    assert isinstance(outcome.__cause__, ApiException) and outcome.__cause__.status == 409
+    assert len(fake.submits) == 1
+    assert fake.polled == []
+
+
+async def test_regression_process_document_auth_envelope_on_submit_raises_processing_error(client):
+    """Behaviour change in 0.19.0: as in ``submit_document``, a 401 envelope
+    on the submit is the processing error, its status readable."""
+    body = failed_envelope("UNAUTHORIZED_ERROR", "Invalid API key", meta=None)
+
+    outcome = await process_outcome(client, FakeGeminaApi(submit=Reply(401, body)))
+
+    assert isinstance(outcome, GeminaProcessingError)
+    assert outcome.http_status == 401
+    assert outcome.result.errors[0]["error_code"] == "UNAUTHORIZED_ERROR"
+
+
+async def test_guard_process_document_auth_envelope_while_polling_stays_transient(client):
+    """The poll keeps its mapping: an auth envelope during polling is a
+    transient failure, retried, not a processing error."""
+    auth = failed_envelope("UNAUTHORIZED_ERROR", "Token expired", meta=None)
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[Reply(401, auth), make_result(ResponseStatus.SUCCESS)],
+    )
+
+    outcome = await process_outcome(client, fake)
+
+    assert outcome.status == ResponseStatus.SUCCESS
+    assert fake.polled == [POLL_URL] * 2
+
+
+async def test_guard_process_document_non_envelope_409_keeps_the_http_error(
+    client, raised_api_errors
+):
+    fake = FakeGeminaApi(submit=Reply(409, '{"detail": "conflict"}'))
+
+    outcome = await process_outcome(client, fake)
+
+    assert isinstance(outcome, ApiException)
+    assert outcome is raised_api_errors[0]
+    assert outcome.status == 409

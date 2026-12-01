@@ -566,6 +566,10 @@ class GeminaClient:
         Raises:
             GeminaProcessingError: Terminal ``failed`` status (``.result``
                 carries the full result; its ``errors`` list has details).
+                A submit refused with the API's failed envelope (any HTTP
+                status, ``meta`` or not, as ``submit_document`` reads it)
+                raises it too, with ``http_status``, ``response_body`` and
+                the generated ``ApiException`` as ``__cause__``.
             GeminaTimeoutError: ``timeout_seconds`` exceeded
                 (``.correlation_id`` + ``.last_result``).
             GeminaError: Malformed server response (non-terminal submit
@@ -593,7 +597,9 @@ class GeminaClient:
                 ),
             )
         except ApiException as exc:
-            _raise_if_failed_result(exc)
+            # The same rule as submit_document's: the API's failed envelope,
+            # with any status and meta or not, is the processing error.
+            _raise_if_failed_envelope(exc.status, exc.body, native=exc)
             raise
 
         if result.status in _TERMINAL_STATUSES:
@@ -889,8 +895,8 @@ def _finish(result: DocumentProcessingResultOutDTO) -> DocumentProcessingResultO
 
 
 def _raise_if_failed_result(exc: ApiException) -> None:
-    """Convert an HTTP-error response that carries a terminal ``failed``
-    processing result into ``GeminaProcessingError``.
+    """The poll's rule: convert an HTTP-error response that carries a
+    terminal ``failed`` processing result into ``GeminaProcessingError``.
 
     The API serves terminal ``failed`` results with an error status code
     (e.g. 500), which makes the generated client raise ``ApiException``
@@ -898,7 +904,10 @@ def _raise_if_failed_result(exc: ApiException) -> None:
     body parses as a ``DocumentProcessingResultOutDTO`` with status
     ``failed``, raise the contract's ``GeminaProcessingError`` carrying the
     typed result. Anything else (real transport/HTTP errors, validation
-    errors) passes through unwrapped.
+    errors) passes through unwrapped. The model requires ``meta``, so the
+    API's error envelope with ``meta: null`` (a 401 or 429, say) stays a
+    transient poll failure; a submit reads its response with
+    ``_raise_if_failed_envelope`` instead.
     """
     body = getattr(exc, "body", None)
     if not body:
