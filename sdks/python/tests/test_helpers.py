@@ -2842,3 +2842,105 @@ async def test_review2_a_trickling_response_ends_the_wait_at_the_deadline(helper
     assert 0.3 <= elapsed < 1.5  # unbounded, it runs past 2 s
     assert len(handlers) == 1
     assert 2 <= sent[0] < 100  # it was trickling, and stopped short of the body
+
+
+# -- 15. 0.19.0 review round 3: the poll's 403 for a rejected API key --------
+
+
+def credential_403(error_code: str, description: str) -> str:
+    """The API's answer to a poll whose API key it rejects, as production
+    sends it: ``meta`` is built from the exception's detail (the key
+    fingerprint, stripped in production), so it is an object of nulls."""
+    return json.dumps(
+        {
+            "servedAt": "2026-12-02T10:00:00.000000",
+            "servedAtTimestamp": 1796205600.0,
+            "createdAt": None,
+            "createdAtTimestamp": None,
+            "status": "failed",
+            "meta": {"externalId": None, "correlationId": None, "userId": None},
+            "data": None,
+            "errors": [{"error_code": error_code, "description": description}],
+        }
+    )
+
+
+REVOKED_KEY_403 = credential_403(
+    "ACCESS_DENIED_ERROR",
+    "Access Denied: API Key has been revoked or expired. "
+    "Create a key at https://console.gemina.co/api-keys",
+)
+IP_NOT_ALLOWED_403 = credential_403(
+    "IP_NOT_ALLOWED",
+    "IP Not Allowed: Access Denied: source IP not in this API key's IP allowlist. "
+    "Add the IP to the allowlist or disable it. Manage keys at https://console.gemina.co/api-keys",
+)
+
+
+@pytest.mark.parametrize("body", [REVOKED_KEY_403, IP_NOT_ALLOWED_403], ids=["revoked", "ip"])
+async def test_review3_wait_for_processing_result_rejected_key_is_the_native_error_at_once(
+    client, raised_api_errors, body
+):
+    """Regression: the envelope's meta of nulls made it the processing error,
+    as if the document had failed."""
+    fake = FakeGeminaApi(polls=[Reply(403, body), make_result(ResponseStatus.SUCCESS)])
+    serve(client, fake)
+
+    with pytest.raises(ApiException) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value is raised_api_errors[-1]
+    assert (excinfo.value.status, excinfo.value.body) == (403, body)
+    assert fake.polled == [POLL_URL]
+
+
+async def test_review3_process_document_rejected_key_on_the_first_poll_is_the_native_error(
+    client, raised_api_errors
+):
+    fake = FakeGeminaApi(
+        submit=make_result(ResponseStatus.IN_PROCESS),
+        polls=[Reply(403, REVOKED_KEY_403), make_result(ResponseStatus.SUCCESS)],
+    )
+
+    outcome = await process_outcome(client, fake)
+
+    assert isinstance(outcome, ApiException)
+    assert outcome is raised_api_errors[-1]
+    assert (outcome.status, outcome.body) == (403, REVOKED_KEY_403)
+    assert len(fake.submits) == 1
+    assert fake.polled == [POLL_URL]
+
+
+async def test_review3_guard_a_403_failed_result_under_another_code_stays_the_processing_error(
+    client,
+):
+    body = failed_envelope("EXTRACTION_ERROR", "The model refused the page", meta={
+        "correlationId": str(CORRELATION_ID)
+    })
+    fake = FakeGeminaApi(polls=[Reply(403, body)])
+    serve(client, fake)
+
+    with pytest.raises(GeminaProcessingError) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value.result.errors[0]["error_code"] == "EXTRACTION_ERROR"
+    assert fake.polled == [POLL_URL]
+
+
+async def test_review3_guard_a_403_without_the_envelope_stays_transient(client, raised_api_errors):
+    """A 403 page from a proxy, say: retried, and the third rethrown unchanged."""
+    fake = FakeGeminaApi(polls=[Reply(403, "<html>Forbidden</html>")])
+    serve(client, fake)
+
+    with pytest.raises(ApiException) as excinfo:
+        await client.wait_for_processing_result(
+            CORRELATION_ID, _sleep=Recorder().sleep, _random=lambda: 0.5
+        )
+
+    assert excinfo.value is raised_api_errors[-1]
+    assert excinfo.value.status == 403
+    assert fake.polled == [POLL_URL] * 3

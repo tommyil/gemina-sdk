@@ -18,7 +18,7 @@ import random
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple, TypeVar, Union
 from uuid import UUID
 
 import httpx
@@ -602,8 +602,9 @@ class GeminaClient:
         backoff schedule and overall deadline; after 3 consecutive failures
         the last error is rethrown unchanged. Submit errors are never
         retried. A poll the API answers with its lookup 404 (the
-        correlation is missing or not this API key's) ends the wait at once
-        with that generated ``ApiException``, unchanged.
+        correlation is missing or not this API key's) or its 403 rejecting
+        the API key (``ACCESS_DENIED_ERROR``, ``IP_NOT_ALLOWED``) ends the
+        wait at once with that generated ``ApiException``, unchanged.
         """
         # The submit is submit_document's, rules and all: a failed
         # envelope (any status) is the processing error, a body it can't
@@ -820,7 +821,8 @@ class GeminaClient:
         Polling uses the response's ``poll_correlation_id`` (the document's
         owning correlation), so a transient blip during polling is retried on
         the same schedule as ``process_document``, and the poll's lookup 404
-        ends the wait at once with its ``ApiException``, as there.
+        or rejected-key 403 ends the wait at once with its ``ApiException``,
+        as there.
         """
         if not extraction_types:
             raise ValueError("extraction_types must be a non-empty list")
@@ -884,7 +886,9 @@ class GeminaClient:
                 ``.correlation_id`` is the id as a ``UUID``, ``.last_result``
                 the last result polled, or ``None``.
             ApiException: The API's lookup 404 (the correlation is missing
-                or not this API key's), at once and unchanged.
+                or not this API key's) or its 403 rejecting the API key
+                (``ACCESS_DENIED_ERROR``, ``IP_NOT_ALLOWED``), at once and
+                unchanged.
             ApiException / httpx.HTTPError: The last of 3 consecutive poll
                 failures, unchanged.
         """
@@ -1056,9 +1060,10 @@ class GeminaClient:
                 )
             except ApiException as exc:
                 # Terminal `failed` served as an HTTP error: the contract
-                # error at once, never retried as a blip. The lookup 404 is
-                # no result: the poll rethrows it as it is.
-                if not _is_lookup_failure(exc):
+                # error at once, never retried as a blip. A final poll
+                # failure (the lookup 404, the rejected key's 403) is no
+                # result: the poll rethrows it as it is.
+                if not _is_final_poll_failure(exc):
                     _raise_if_failed_result(exc)
                 raise
 
@@ -1072,7 +1077,7 @@ class GeminaClient:
             _sleep=_sleep,
             _random=_random,
             last=last_result,
-            is_final_failure=_is_lookup_failure,
+            is_final_failure=_is_final_poll_failure,
         )
         return _finish(result)
 
@@ -1168,26 +1173,42 @@ def _finish(result: DocumentProcessingResultOutDTO) -> DocumentProcessingResultO
     return result
 
 
-def _is_lookup_failure(exc: Exception) -> bool:
-    """Whether a poll failure is the API's lookup 404, for a correlation that
-    is missing or not the caller's (a wrong id or API key).
+#: The poll's final failures: per HTTP status, the error codes of the API's
+#: failed envelope that no later poll in the same wait can change.
+_FINAL_POLL_FAILURE_CODES: Dict[int, FrozenSet[str]] = {
+    # The correlation is missing or not the caller's (a wrong id or API key).
+    404: frozenset({"CORRELATION_NOT_FOUND_ERROR"}),
+    # The API key is rejected (revoked, unknown or the console's, or its user
+    # disabled or unverified), or the source IP is outside its allowlist.
+    403: frozenset({"ACCESS_DENIED_ERROR", "IP_NOT_ALLOWED"}),
+}
 
-    It is a 404 whose body is a JSON object with an ``errors`` entry whose
-    ``error_code`` is ``CORRELATION_NOT_FOUND_ERROR``: the API's failed
-    envelope with a non-null ``meta``, which would otherwise read as a
-    failed result. Not any 404: a processing failure replayed with its own
-    status can be a 404 (a real failed result), and a 404 without the
-    envelope (a proxy, say) is a blip.
+
+def _is_final_poll_failure(exc: Exception) -> bool:
+    """Whether a poll failure is final: the API's failed envelope with one of
+    ``_FINAL_POLL_FAILURE_CODES`` for its HTTP status in its ``errors``.
+
+    - 404 ``CORRELATION_NOT_FOUND_ERROR``: the correlation is missing or not
+      the caller's. The API reads it from the primary database, where it
+      exists before the submit returns, so no later poll finds it.
+    - 403 ``ACCESS_DENIED_ERROR`` or ``IP_NOT_ALLOWED``: the API rejects the
+      key or the caller's IP, and this client keeps both for the whole wait.
+
+    Both envelopes carry a non-null ``meta`` (the 403's an object of nulls),
+    so they would otherwise read as a failed result. Not any 404 or 403: a
+    processing failure replayed with its own status carries another code (a
+    real failed result), and one without the envelope (a proxy, say) is a
+    blip.
     """
-    if not isinstance(exc, ApiException) or exc.status != 404 or exc.body is None:
+    if not isinstance(exc, ApiException) or exc.body is None:
         return False
-    envelope = _json_object(exc.body)
-    if envelope is None:
+    codes = _FINAL_POLL_FAILURE_CODES.get(exc.status)
+    envelope = None if codes is None else _json_object(exc.body)
+    if codes is None or envelope is None:
         return False
     errors = envelope.get("errors")
     return isinstance(errors, list) and any(
-        isinstance(error, dict) and error.get("error_code") == "CORRELATION_NOT_FOUND_ERROR"
-        for error in errors
+        isinstance(error, dict) and error.get("error_code") in codes for error in errors
     )
 
 
