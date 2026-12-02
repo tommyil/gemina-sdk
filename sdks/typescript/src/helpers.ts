@@ -1154,11 +1154,13 @@ async function resultPollFailure(error: unknown): Promise<ResponseError | Gemina
 
 /**
  * The poll's final failures: per HTTP status, the error codes of the API's
- * failed envelope that no later poll in the same wait can change.
+ * failed envelope that end the wait at once, by policy.
  */
 const FINAL_POLL_FAILURE_CODES: Readonly<Record<number, readonly string[]>> = {
-  // The correlation is missing or not the caller's. The API reads it from
-  // the primary database, where it exists before the submit returns.
+  // The correlation is missing or not the caller's. The first one ends the
+  // wait: an accepted correlation is already in the primary database the
+  // API reads, and the wait doesn't poll on in the hope that another key
+  // (an API key provider is called on every poll) reaches it.
   404: ['CORRELATION_NOT_FOUND_ERROR'],
   // The API key is rejected (revoked, unknown or the console's, or its user
   // disabled or unverified), or the source IP is outside its allowlist. The

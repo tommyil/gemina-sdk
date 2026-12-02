@@ -1174,7 +1174,7 @@ def _finish(result: DocumentProcessingResultOutDTO) -> DocumentProcessingResultO
 
 
 #: The poll's final failures: per HTTP status, the error codes of the API's
-#: failed envelope that no later poll in the same wait can change.
+#: failed envelope that end the wait at once, by policy.
 _FINAL_POLL_FAILURE_CODES: Dict[int, FrozenSet[str]] = {
     # The correlation is missing or not the caller's (a wrong id or API key).
     404: frozenset({"CORRELATION_NOT_FOUND_ERROR"}),
@@ -1189,8 +1189,9 @@ def _is_final_poll_failure(exc: Exception) -> bool:
     ``_FINAL_POLL_FAILURE_CODES`` for its HTTP status in its ``errors``.
 
     - 404 ``CORRELATION_NOT_FOUND_ERROR``: the correlation is missing or not
-      the caller's. The API reads it from the primary database, where it
-      exists before the submit returns, so no later poll finds it.
+      the caller's. The first one ends the wait: an accepted correlation is
+      already in the primary database the API reads, and the wait doesn't
+      poll on in the hope that another key reaches it.
     - 403 ``ACCESS_DENIED_ERROR`` or ``IP_NOT_ALLOWED``: the API rejects the
       key or the caller's IP. The first one ends the wait, which doesn't poll
       on in the hope that the key or the IP changes.

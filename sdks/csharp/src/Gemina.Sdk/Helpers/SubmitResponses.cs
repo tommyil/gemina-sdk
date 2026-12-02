@@ -195,12 +195,14 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// Whether an HTTP error response to a result poll is final: an answer
-        /// no later poll in the same wait can change, recognised by its status
+        /// that ends the wait at once, by policy, recognised by its status
         /// and an <c>errors</c> entry's <c>error_code</c> in a JSON-object body.
         /// Two cases, both no document's result although <c>meta</c> is an object:
         /// <list type="bullet">
         /// <item>the lookup failure, a 404 with <c>CORRELATION_NOT_FOUND_ERROR</c>:
-        /// the correlation is missing or not the caller's;</item>
+        /// the correlation is missing or not the caller's. An accepted one is
+        /// already in the primary database the API reads, and the wait
+        /// doesn't poll on in the hope that another key reaches it;</item>
         /// <item>the API key's rejection, a 403 with <c>ACCESS_DENIED_ERROR</c>
         /// (the key is revoked, unknown or the console's, or its user is
         /// disabled or unverified) or <c>IP_NOT_ALLOWED</c> (the source IP is

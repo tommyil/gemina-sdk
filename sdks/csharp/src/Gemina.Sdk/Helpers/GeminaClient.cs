@@ -754,7 +754,7 @@ namespace Gemina.Sdk
 
         /// <summary>
         /// Whether a failed poll is final (<see cref="SubmitResponses.IsFinalPollFailure"/>):
-        /// the lookup 404 or the API key's 403, which no later poll in this wait changes.
+        /// the lookup 404 or the API key's 403, either of which ends the wait at once, by policy.
         /// </summary>
         private static bool IsFinalPollFailure(Exception pollFailure)
         {

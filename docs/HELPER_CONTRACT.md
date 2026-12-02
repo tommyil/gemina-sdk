@@ -107,8 +107,13 @@ processDocument(source, extractionTypes, options?) -> DocumentProcessingResultOu
    transient**, each the API's failed envelope recognised by its HTTP
    status and an `error_code` in its `errors`:
    - the lookup 404, `CORRELATION_NOT_FOUND_ERROR`: a correlation that is
-     missing or not the caller's (a wrong id or API key). The API reads it
-     from the primary database, where it exists before the submit returns;
+     missing or not the caller's (a wrong id or API key). The first such
+     404 ends the result wait. The API reads the correlation from the
+     primary database, where an accepted one exists before the submit
+     returns, so the wait isn't waiting for it to appear; the same 404 also
+     answers a correlation another caller owns, which a later GET could
+     reach if a credential provider handed it that owner's key, and the
+     wait doesn't poll on for that either;
    - the API key's rejection, 403 with `ACCESS_DENIED_ERROR` (a revoked,
      unknown or console key, a disabled or unverified account) or
      `IP_NOT_ALLOWED` (a source IP outside the key's allowlist). The first
@@ -116,9 +121,7 @@ processDocument(source, extractionTypes, options?) -> DocumentProcessingResultOu
      configured (TypeScript calls its API key provider on every GET, so a
      provider could hand a later poll another key): the wait doesn't poll
      on in the hope that the key or the IP changes.
-   The lookup 404 can't change within a wait, so retrying it only delays
-   the same answer; the 403 is final by that policy, not a retried auth
-   error.
+   Both are final by that policy, not retried errors.
    Each leaves the wait at once as the native HTTP error, unchanged, before
    the deadline check. Both envelopes carry a `meta` object (the lookup's
    with the id, the 403's all nulls: the API builds it from the

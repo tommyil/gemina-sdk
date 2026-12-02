@@ -211,11 +211,13 @@ final class SubmitResponses {
      * Whether a poll's error is final (contract §2 step 3): it ends the poll at
      * once as that {@link ApiException}, before step 4a reads a failed body as
      * the processing error. Two answers, each recognised by its HTTP status
-     * and an {@code error_code} in the body's {@code errors} list, and neither
-     * one changes within a wait:
+     * and an {@code error_code} in the body's {@code errors} list, and each
+     * ending the wait by policy:
      * <ul>
      *   <li>the lookup failure: HTTP 404 with {@code CORRELATION_NOT_FOUND_ERROR},
-     *       a correlation that is missing or not the caller's;</li>
+     *       a correlation that is missing or not the caller's. An accepted one
+     *       is already in the primary database the API reads, and the wait
+     *       doesn't poll on in the hope that another key reaches it;</li>
      *   <li>the rejected API key: HTTP 403 with {@code ACCESS_DENIED_ERROR} (the
      *       key is revoked, unknown or not allowed to call) or
      *       {@code IP_NOT_ALLOWED} (the caller's IP is outside its allowlist).
