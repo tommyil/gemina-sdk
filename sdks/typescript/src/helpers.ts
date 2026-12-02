@@ -879,12 +879,17 @@ interface PollSteps<T> {
    * One attempt (a request), aborted by `signal` when the deadline passes.
    * Its errors, the abort among them, are poll failures. The loop also
    * stops waiting for it at the deadline, so a step before the request
-   * (the credential provider, say) can't hold the wait past it.
+   * (the credential provider, say) can't hold the wait past it, nor can
+   * `terminalFailure`'s reading of its failure.
    */
   poll: (signal: AbortSignal) => Promise<T>;
   /** Whether `value` ends the wait; throws to end it with an error. */
   isDone: (value: T) => boolean;
-  /** The error to throw now for a poll failure, or `undefined` when it is transient. */
+  /**
+   * The error to throw now for a poll failure, or `undefined` when it is
+   * transient. Part of the attempt: the deadline bounds it (an error body
+   * still arriving, say) as it bounds `poll`.
+   */
   terminalFailure?: (error: unknown) => Promise<unknown>;
   /** The error for a passed deadline, given the last value seen and the resolved `timeoutSeconds`. */
   timeoutError: (last: T | undefined, timeoutSeconds: number) => Error;
@@ -896,9 +901,10 @@ interface PollSteps<T> {
  * jittered by [0.8, 1.2]), then poll, until `isDone` or the deadline. Each
  * wait is cut to the time left; once none is left, before a wait or a poll,
  * `timeoutError` is thrown, so no request is sent after the deadline, and a
- * poll still running at the deadline is aborted and no longer waited for:
- * the wait ends with `timeoutError` then, even if the poll never settles
- * (a credential provider that hangs, say). A poll failure that
+ * poll still running at the deadline, or the reading of its failure, is
+ * aborted and no longer waited for: the wait ends with `timeoutError` then,
+ * even if the poll never settles (a credential provider that hangs, or an
+ * error body that never ends, say). A poll failure that
  * `terminalFailure` doesn't claim is transient: past the deadline it is
  * `timeoutError`, before it the schedule goes on, and after 3 consecutive
  * ones the last is rethrown unchanged; any successful poll resets the
@@ -938,40 +944,57 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
       throw steps.timeoutError(last, timeoutSeconds);
     }
 
-    let polled: { value: T } | undefined;
+    let outcome: PollOutcome<T>;
     try {
       const delayMs = abortDelayMs(remaining);
-      polled = { value: await settledBy(() => steps.poll(AbortSignal.timeout(delayMs)), delayMs) };
-      consecutivePollFailures = 0;
+      outcome = await settledBy(() => pollOnce(steps, AbortSignal.timeout(delayMs)), delayMs);
     } catch (error) {
-      if (error === POLL_DEADLINE) {
-        throw steps.timeoutError(last, timeoutSeconds);
-      }
-      const terminal = steps.terminalFailure === undefined ? undefined : await steps.terminalFailure(error);
-      if (terminal !== undefined) {
-        throw terminal;
-      }
-      // A failure that ends past the deadline (the request aborted at it,
-      // say) is the timeout, whatever the count.
-      if (remainingSeconds() <= 0) {
-        throw steps.timeoutError(last, timeoutSeconds);
-      }
-      // Transient poll failure (connection error / 5xx with a non-result
-      // body): keep polling on the same backoff schedule and overall
-      // deadline. After MAX_CONSECUTIVE_POLL_FAILURES in a row, rethrow
-      // unchanged.
-      consecutivePollFailures += 1;
-      if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
-        throw error;
-      }
+      // The deadline, or `terminalFailure` itself failing: `pollOnce`
+      // returns the poll's own failures.
+      throw error === POLL_DEADLINE ? steps.timeoutError(last, timeoutSeconds) : error;
     }
 
-    if (polled !== undefined) {
-      last = polled.value;
-      if (steps.isDone(polled.value)) {
-        return polled.value;
+    if (outcome.ok) {
+      consecutivePollFailures = 0;
+      last = outcome.value;
+      if (steps.isDone(outcome.value)) {
+        return outcome.value;
       }
+      continue;
     }
+    if (outcome.terminal !== undefined) {
+      throw outcome.terminal;
+    }
+    // A failure that ends past the deadline (the request aborted at it,
+    // say) is the timeout, whatever the count.
+    if (remainingSeconds() <= 0) {
+      throw steps.timeoutError(last, timeoutSeconds);
+    }
+    // Transient poll failure (connection error / 5xx with a non-result
+    // body): keep polling on the same backoff schedule and overall
+    // deadline. After MAX_CONSECUTIVE_POLL_FAILURES in a row, rethrow
+    // unchanged.
+    consecutivePollFailures += 1;
+    if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+      throw outcome.error;
+    }
+  }
+}
+
+/** One poll's outcome: its value, or its failure and what `terminalFailure` made of it. */
+type PollOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown; terminal: unknown };
+
+/**
+ * One attempt for {@link pollUntil}: the poll and, when it fails, the
+ * reading of that failure (the error body, say), together, so that one
+ * deadline bounds both.
+ */
+async function pollOnce<T>(steps: PollSteps<T>, signal: AbortSignal): Promise<PollOutcome<T>> {
+  try {
+    return { ok: true, value: await steps.poll(signal) };
+  } catch (error) {
+    const terminal = steps.terminalFailure === undefined ? undefined : await steps.terminalFailure(error);
+    return { ok: false, error, terminal };
   }
 }
 

@@ -2468,6 +2468,42 @@ describe('pollUntil — the deadline', () => {
     expect(elapsedMs).toBeLessThan(270);
   });
 
+  it("new: an error whose body is still arriving at the deadline is not waited for: the timeout, at the deadline", async () => {
+    // The 403's status and headers come at once and its body 300 ms later:
+    // reading that body to classify the error is part of the poll, so the
+    // 100 ms wait ends with the timeout, not the 403 after the body.
+    const body = credential403('ACCESS_DENIED_ERROR', 'Access Denied: API Key has been revoked or expired.');
+    const fetchApi = async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            setTimeout(() => {
+              controller.enqueue(new TextEncoder().encode(body));
+              controller.close();
+            }, 300);
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      );
+    const client = new GeminaClient('test-api-key', 'http://127.0.0.1:9', { fetchApi });
+
+    const startedAt = performance.now();
+    const error = await client
+      .waitForProcessingResult(SAVED_CORRELATION_ID, {
+        timeoutSeconds: 0.1,
+        initialIntervalSeconds: 0.01,
+        random: () => 0.5,
+      })
+      .catch((e: unknown) => e);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect(elapsedMs).toBeGreaterThanOrEqual(95);
+    expect(elapsedMs).toBeLessThan(200);
+    // Let the abandoned body arrive inside the test: its read settles quietly.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+
   it('new: a third failure in a row that ends past the deadline is the timeout, not the failure', async () => {
     const blip = () => httpErrorWithBody('upstream connect error', 503);
     let attempts = 0;

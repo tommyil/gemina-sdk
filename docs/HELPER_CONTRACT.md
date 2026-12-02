@@ -211,10 +211,13 @@ await with `asyncio.wait_for` for the same time (httpx applies its timeout
 per phase and restarts the read timeout with each chunk, so a body
 trickling in would otherwise outlive the deadline; the expiry is the
 timeout error); TypeScript aborts the request with
-`AbortSignal.timeout` and races the whole attempt against the same time
-(the generated call awaits the API key or token provider before `fetch`
-sees the signal, so a provider that hasn't answered would otherwise hold
-the wait; the expiry is the timeout error, and a reply arriving later is
+`AbortSignal.timeout` and races the whole attempt against the same time,
+the reading of a failed response's body to classify it included, with
+that time's timer started before the attempt is (the generated call
+awaits the API key or token provider before `fetch` sees the signal, so a
+provider that hasn't answered, or one that works synchronously first,
+would otherwise hold the wait, and so would an error body still
+arriving; the expiry is the timeout error, and a reply arriving later is
 never read); C# cancels a token linked to the caller's (the
 caller's own cancellation stays an `OperationCanceledException`); Java sets
 OkHttp's whole-call timeout on the generated call (or keeps the client's

@@ -130,8 +130,10 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   timeout error, not as the request's error. Each request is bounded by the
   time left: Python `_request_timeout` and `asyncio.wait_for` (so a body
   trickling in can't keep it past the deadline), TypeScript an
-  `AbortSignal`, and the wait stops waiting for the request at the deadline
-  (so an API key or token provider that hasn't answered can't hold it), C#
+  `AbortSignal`, and the wait stops waiting for the request, and for the
+  reading of an error's body, at the deadline (so an API key or token
+  provider that hasn't answered, or an error body still arriving, can't
+  hold it), C#
   a cancellation token linked to yours, Java OkHttp's call
   timeout (a shorter `callTimeout` on your client is kept), PHP
   Guzzle's `timeout` on the requests the facade sends (a PHP API group you
