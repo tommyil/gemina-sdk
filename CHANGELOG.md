@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.19.0 — unreleased
+## v0.19.0 — 2026-12-02
 
 Wait on a request you saved, wait until a document is searchable, waits
 that keep their deadline, and errors that no longer hide: C#'s generated
