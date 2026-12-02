@@ -2358,12 +2358,12 @@ describe('pollUntil — the deadline', () => {
     expect(waits).toEqual([5]);
   });
 
-  it('new: a request slower than the budget ends the wait with the timeout, and no request follows it', async () => {
+  it('new: a request slower than the budget ends the wait with the timeout at the deadline, and no request follows it', async () => {
     const pending = makeResult(ResponseStatus.Pending, SAVED_CORRELATION_ID);
     const inits: unknown[] = [];
     const fake = {
-      // Ignores the abort signal: a transport that can't be cut still ends
-      // in the timeout, because real time is past the deadline.
+      // Ignores the abort signal: a transport that can't be cut is no longer
+      // waited for past the deadline, so its late reply is never seen.
       async getDocumentProcessingResultByCorrelationId(_params: unknown, init: unknown) {
         inits.push(init);
         await new Promise((resolve) => setTimeout(resolve, 600));
@@ -2372,6 +2372,7 @@ describe('pollUntil — the deadline', () => {
     } as unknown as DocumentApi;
     const { sleepFn } = makeFakeSleep();
 
+    const startedAt = performance.now();
     const error = await makeClient(fake)
       .waitForProcessingResult(SAVED_CORRELATION_ID, {
         timeoutSeconds: 0.2,
@@ -2382,10 +2383,56 @@ describe('pollUntil — the deadline', () => {
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(GeminaTimeoutError);
-    expect((error as GeminaTimeoutError).lastResult).toBe(pending);
+    expect((error as GeminaTimeoutError).lastResult).toBeUndefined();
+    expect(performance.now() - startedAt).toBeLessThan(550);
     expect(inits).toHaveLength(1);
     expect((inits[0] as RequestInit).signal).toBeInstanceOf(AbortSignal);
   });
+
+  for (const helper of ['waitForProcessingResult', 'waitForIndexingReady'] as const) {
+    it(`new: ${helper} times out on schedule while the credential provider is still pending`, async () => {
+      // The generated call awaits the API key provider before it reaches
+      // fetch, so the abort signal alone can't end this poll.
+      let release: (key: string) => void = () => undefined;
+      let released = false;
+      const blocked = new Promise<string>((resolve) => {
+        release = (key) => {
+          released = true;
+          resolve(key);
+        };
+      });
+      const fetched: string[] = [];
+      const fetchApi = async (url: RequestInfo | URL) => {
+        fetched.push(String(url));
+        return new Response('{}', { status: 503 });
+      };
+      const client = new GeminaClient('', 'http://127.0.0.1:9', {
+        configuration: new Configuration({ basePath: 'http://127.0.0.1:9', apiKey: () => blocked, fetchApi }),
+      });
+      const options = { timeoutSeconds: 0.1, initialIntervalSeconds: 0.01 };
+
+      const startedAt = performance.now();
+      const error = await (helper === 'waitForProcessingResult'
+        ? client.waitForProcessingResult(SAVED_CORRELATION_ID, options)
+        : client.waitForIndexingReady('inv-42', { ...options, endUserId: 'user-7' })
+      ).catch((e: unknown) => e);
+      const elapsedMs = performance.now() - startedAt;
+
+      if (helper === 'waitForProcessingResult') {
+        expect(error).toBeInstanceOf(GeminaTimeoutError);
+      } else {
+        expect(indexingError(error).reason).toBe('timeout');
+      }
+      expect(released).toBe(false);
+      expect(elapsedMs).toBeLessThan(1000);
+
+      // Released late, the abandoned poll settles quietly (no unhandled
+      // rejection fails the run) and its request goes out already aborted.
+      release('late-key');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fetched.length).toBeLessThanOrEqual(1);
+    });
+  }
 
   it('new: a third failure in a row that ends past the deadline is the timeout, not the failure', async () => {
     const blip = () => httpErrorWithBody('upstream connect error', 503);
@@ -2607,7 +2654,9 @@ describe('polling a failed body: only a result with meta is terminal', () => {
     });
   }
 
-  it('new: a lookup 404 that ends past the deadline is still the native error, not the timeout', async () => {
+  it('new: a lookup 404 that would arrive after the deadline is not waited for: the timeout', async () => {
+    // The wait stops waiting for a poll at the deadline (review round 3), so
+    // a reply that comes later is never read, whatever it says.
     const lookup = httpErrorWithBody(failedEnvelope('CORRELATION_NOT_FOUND_ERROR', 'Unable to locate the requested correlation.'), 404);
     const fake = {
       async getDocumentProcessingResultByCorrelationId() {
@@ -2625,7 +2674,7 @@ describe('polling a failed body: only a result with meta is terminal', () => {
       })
       .catch((e: unknown) => e);
 
-    expect(error).toBe(lookup);
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
   });
 
   for (const [helper, run] of Object.entries(waits)) {

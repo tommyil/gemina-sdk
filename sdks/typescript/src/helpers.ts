@@ -871,7 +871,9 @@ export class GeminaClient {
 interface PollSteps<T> {
   /**
    * One attempt (a request), aborted by `signal` when the deadline passes.
-   * Its errors, the abort among them, are poll failures.
+   * Its errors, the abort among them, are poll failures. The loop also
+   * stops waiting for it at the deadline, so a step before the request
+   * (the credential provider, say) can't hold the wait past it.
    */
   poll: (signal: AbortSignal) => Promise<T>;
   /** Whether `value` ends the wait; throws to end it with an error. */
@@ -888,7 +890,9 @@ interface PollSteps<T> {
  * jittered by [0.8, 1.2]), then poll, until `isDone` or the deadline. Each
  * wait is cut to the time left; once none is left, before a wait or a poll,
  * `timeoutError` is thrown, so no request is sent after the deadline, and a
- * request still running at the deadline is aborted. A poll failure that
+ * poll still running at the deadline is aborted and no longer waited for:
+ * the wait ends with `timeoutError` then, even if the poll never settles
+ * (a credential provider that hangs, say). A poll failure that
  * `terminalFailure` doesn't claim is transient: past the deadline it is
  * `timeoutError`, before it the schedule goes on, and after 3 consecutive
  * ones the last is rethrown unchanged; any successful poll resets the
@@ -930,9 +934,13 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
 
     let polled: { value: T } | undefined;
     try {
-      polled = { value: await steps.poll(AbortSignal.timeout(abortDelayMs(remaining))) };
+      const delayMs = abortDelayMs(remaining);
+      polled = { value: await settledBy(steps.poll(AbortSignal.timeout(delayMs)), delayMs) };
       consecutivePollFailures = 0;
     } catch (error) {
+      if (error === POLL_DEADLINE) {
+        throw steps.timeoutError(last, timeoutSeconds);
+      }
       const terminal = steps.terminalFailure === undefined ? undefined : await steps.terminalFailure(error);
       if (terminal !== undefined) {
         throw terminal;
@@ -958,6 +966,28 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
         return polled.value;
       }
     }
+  }
+}
+
+/** What {@link settledBy} rejects with when the poll is still running at the deadline. */
+const POLL_DEADLINE: unique symbol = Symbol('poll deadline');
+
+/**
+ * `poll`'s outcome, or a rejection with {@link POLL_DEADLINE} once `delayMs`
+ * passes first. A poll that loses keeps running unobserved: its later
+ * rejection (the abort, usually) is handled here, so it is never reported as
+ * unhandled.
+ */
+async function settledBy<T>(poll: Promise<T>, delayMs: number): Promise<T> {
+  poll.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(POLL_DEADLINE), delayMs);
+  });
+  try {
+    return await Promise.race([poll, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
