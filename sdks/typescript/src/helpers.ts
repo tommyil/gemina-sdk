@@ -941,7 +941,7 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
     let polled: { value: T } | undefined;
     try {
       const delayMs = abortDelayMs(remaining);
-      polled = { value: await settledBy(steps.poll(AbortSignal.timeout(delayMs)), delayMs) };
+      polled = { value: await settledBy(() => steps.poll(AbortSignal.timeout(delayMs)), delayMs) };
       consecutivePollFailures = 0;
     } catch (error) {
       if (error === POLL_DEADLINE) {
@@ -979,19 +979,22 @@ async function pollUntil<T>(options: PollingOptions, steps: PollSteps<T>, initia
 const POLL_DEADLINE: unique symbol = Symbol('poll deadline');
 
 /**
- * `poll`'s outcome, or a rejection with {@link POLL_DEADLINE} once `delayMs`
- * passes first. A poll that loses keeps running unobserved: its later
- * rejection (the abort, usually) is handled here, so it is never reported as
- * unhandled.
+ * The outcome of `poll()`, or a rejection with {@link POLL_DEADLINE} once
+ * `delayMs` passes first. The deadline is armed before `poll` is called, so
+ * time `poll` spends before it returns its promise (a credential provider's
+ * synchronous work, say) counts toward it. A poll that loses keeps running
+ * unobserved: its later rejection (the abort, usually) is handled here, so it
+ * is never reported as unhandled.
  */
-async function settledBy<T>(poll: Promise<T>, delayMs: number): Promise<T> {
-  poll.catch(() => undefined);
+async function settledBy<T>(poll: () => Promise<T>, delayMs: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(POLL_DEADLINE), delayMs);
   });
   try {
-    return await Promise.race([poll, deadline]);
+    const attempt = poll();
+    attempt.catch(() => undefined);
+    return await Promise.race([attempt, deadline]);
   } finally {
     clearTimeout(timer);
   }

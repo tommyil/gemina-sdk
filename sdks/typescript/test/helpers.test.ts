@@ -2434,6 +2434,40 @@ describe('pollUntil — the deadline', () => {
     });
   }
 
+  it('new: the deadline is armed before the poll starts, so a credential provider that works synchronously first does not move it', async () => {
+    // The provider spends 110 ms before it returns (still pending): that
+    // time counts toward the 200 ms deadline, so the wait ends near 200 ms,
+    // not 110 ms past it.
+    let provided = 0;
+    const apiKey = () => {
+      provided += 1;
+      const busyUntil = performance.now() + 110;
+      while (performance.now() < busyUntil) {
+        // synchronous work
+      }
+      return new Promise<string>(() => undefined);
+    };
+    const fetchApi = async () => new Response('{}', { status: 503 });
+    const client = new GeminaClient('', 'http://127.0.0.1:9', {
+      configuration: new Configuration({ basePath: 'http://127.0.0.1:9', apiKey, fetchApi }),
+    });
+
+    const startedAt = performance.now();
+    const error = await client
+      .waitForProcessingResult(SAVED_CORRELATION_ID, {
+        timeoutSeconds: 0.2,
+        initialIntervalSeconds: 0.01,
+        random: () => 0.5,
+      })
+      .catch((e: unknown) => e);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(error).toBeInstanceOf(GeminaTimeoutError);
+    expect(provided).toBe(1);
+    expect(elapsedMs).toBeGreaterThanOrEqual(195);
+    expect(elapsedMs).toBeLessThan(270);
+  });
+
   it('new: a third failure in a row that ends past the deadline is the timeout, not the failure', async () => {
     const blip = () => httpErrorWithBody('upstream connect error', 503);
     let attempts = 0;
