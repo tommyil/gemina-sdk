@@ -103,18 +103,29 @@ processDocument(source, extractionTypes, options?) -> DocumentProcessingResultOu
    same overall deadline). After **3 consecutive** such failures,
    rethrow the last error unchanged. Any successful poll resets the
    counter. Submit errors are NOT retried (nothing was accepted yet) —
-   they pass through unwrapped. **One poll error is final, not
-   transient:** the API's lookup 404, HTTP 404 with the failed envelope
-   whose `errors` hold `error_code` `CORRELATION_NOT_FOUND_ERROR` (a
-   correlation that is missing or not the caller's: a wrong id or API
-   key, which no retry fixes). It leaves the wait at once as the native
-   HTTP error, unchanged, before the deadline check. The envelope's
-   `meta` carries the id, so it is recognised before step 4a. Other 404s
-   keep their reading: a replayed processing failure the API maps to 404
-   is the processing error (4a), a 404 without the envelope is transient.
-   The shared loop takes this as a "final failure" predicate; only the
-   result poll passes one. C#'s one-shot `GetProcessingResultAsync` shares
-   the reader and throws the same `ApiException`.
+   they pass through unwrapped. **Two poll errors are final, not
+   transient**, each the API's failed envelope recognised by its HTTP
+   status and an `error_code` in its `errors`:
+   - the lookup 404, `CORRELATION_NOT_FOUND_ERROR`: a correlation that is
+     missing or not the caller's (a wrong id or API key). The API reads it
+     from the primary database, where it exists before the submit returns;
+   - the API key's rejection, 403 with `ACCESS_DENIED_ERROR` (a revoked,
+     unknown or console key, a disabled or unverified account) or
+     `IP_NOT_ALLOWED` (a source IP outside the key's allowlist). The client
+     sends the same key from the same IP for the whole wait.
+   Neither changes within a wait, so retrying only delays the same answer
+   (the 403 is final rather than a retried auth error for that reason).
+   Each leaves the wait at once as the native HTTP error, unchanged, before
+   the deadline check. Both envelopes carry a `meta` object (the lookup's
+   with the id, the 403's all nulls: the API builds it from the
+   exception's detail), so they are recognised before step 4a. The same
+   status under another code keeps its reading: a replayed processing
+   failure the API maps to 404 or 403 is the processing error (4a), and a
+   404 or 403 without the envelope is transient. The shared loop takes this
+   as a "final failure" predicate; only the result poll passes one (the
+   readiness query's 403 stays a retried failure, §2b). C#'s one-shot
+   `GetProcessingResultAsync` shares the reader and throws the same
+   `ApiException`.
 4. Terminal handling:
    - `success`, `partial`, `empty` → **return** the result (callers check
      `status`; `partial`/`empty` still carry usable data/meta).
@@ -200,7 +211,11 @@ await with `asyncio.wait_for` for the same time (httpx applies its timeout
 per phase and restarts the read timeout with each chunk, so a body
 trickling in would otherwise outlive the deadline; the expiry is the
 timeout error); TypeScript aborts the request with
-`AbortSignal.timeout`; C# cancels a token linked to the caller's (the
+`AbortSignal.timeout` and races the whole attempt against the same time
+(the generated call awaits the API key or token provider before `fetch`
+sees the signal, so a provider that hasn't answered would otherwise hold
+the wait; the expiry is the timeout error, and a reply arriving later is
+never read); C# cancels a token linked to the caller's (the
 caller's own cancellation stays an `OperationCanceledException`); Java sets
 OkHttp's whole-call timeout on the generated call (or keeps the client's
 own `callTimeout` when that is shorter; 0, none, takes the time left); PHP
@@ -406,8 +421,9 @@ cause. Only C# keeps the status and body on it; the others read a typed
 response and leave them empty.
 
 The deadline raises reason `timeout`. Query failures are the schedule's
-transient failures, so a 402/403 (no Document Intelligence plan) or 429 (fair
-use) is retried twice before it is rethrown.
+transient failures, so a 402/403 (no Document Intelligence plan, or the
+API key rejected: the result poll's final 403 is not final here) or 429
+(fair use) is retried twice before it is rethrown.
 
 **Guidance the docs give.** The end user is stored from the upload: upload
 with `endUserId` (the document submits take an API key and read it from the
@@ -543,9 +559,12 @@ cover at minimum:
     `GeminaProcessingError`; the timeout carries the id and the last polled
     result, and null when the deadline passes before any poll, and its
     message names `waitForProcessingResult`; a blip is retried; the API's
-    lookup 404 (`CORRELATION_NOT_FOUND_ERROR`, `meta.correlationId` set) is
-    the native HTTP error after one GET, also through `processDocument`'s
-    poll; an id the
+    lookup 404 (`CORRELATION_NOT_FOUND_ERROR`, `meta.correlationId` set) and
+    the rejected key's 403 (`ACCESS_DENIED_ERROR` and `IP_NOT_ALLOWED`, `meta`
+    an object of nulls, the production body) are each the native HTTP error
+    after one GET, also through `processDocument`'s poll, while a 403 failed
+    result under another code is the processing error and a 403 without the
+    envelope is retried; an id the
     language can't take (empty, or not a UUID in Python) is rejected before
     any request; a status the SDK doesn't know keeps the wait going; a 2xx
     body the model can't read follows the language's side of §2 (pinned).

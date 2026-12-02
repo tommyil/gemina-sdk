@@ -77,7 +77,7 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   `InvalidArgumentException`** (chaining DateTime's own exception, which
   differs between PHP 8.1 and 8.3), like every other value a model rejects.
 
-### Breaking (every language): a request the poll can't find
+### Breaking (every language): a request the poll can't find or won't accept
 
 - **The API's lookup 404 while polling is the HTTP error, at once.** The
   poll answers a correlation id that doesn't exist or isn't the API key's
@@ -88,6 +88,14 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   TypeScript `ResponseError`) with its 404 and body after that one request:
   a wrong id or key isn't retried. C#'s `GetProcessingResultAsync` throws
   the same `ApiException`. Any other 404 keeps its reading.
+- **The API's 403 rejecting the API key while polling is the HTTP error, at
+  once.** A revoked, unknown or console key, a disabled or unverified
+  account (`ACCESS_DENIED_ERROR`) and a source IP outside the key's
+  allowlist (`IP_NOT_ALLOWED`) get a 403 failure envelope whose `meta` is an
+  object of nulls, which every SDK also read as a failed document. The same
+  helpers now rethrow that HTTP error after the one request, unretried: the
+  client sends the same key from the same IP for the whole wait. A 403
+  under another error code, or without the envelope, keeps its reading.
 
 ### Every language
 
@@ -122,7 +130,9 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   timeout error, not as the request's error. Each request is bounded by the
   time left: Python `_request_timeout` and `asyncio.wait_for` (so a body
   trickling in can't keep it past the deadline), TypeScript an
-  `AbortSignal`, C# a cancellation token linked to yours, Java OkHttp's call
+  `AbortSignal`, and the wait stops waiting for the request at the deadline
+  (so an API key or token provider that hasn't answered can't hold it), C#
+  a cancellation token linked to yours, Java OkHttp's call
   timeout (a shorter `callTimeout` on your client is kept), PHP
   Guzzle's `timeout` on the requests the facade sends (a PHP API group you
   inject is called as it is, unbounded). Until now the five differed: Python,
@@ -273,6 +283,9 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 - TypeScript: a result poll answered 200 with a body of JSON `null` throws a
   `TypeError`, as in 0.18.0 (the readiness query's is the malformed-response
   error).
+- `waitForIndexingReady` retries the API's 403 for a rejected API key like
+  any query failure (the third in a row is rethrown); only the result poll
+  rethrows it at once.
 
 ## v0.18.0 — 2026-11-30
 
