@@ -291,6 +291,9 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 - `waitForIndexingReady` retries the API's 403 for a rejected API key like
   any query failure (the third in a row is rethrown); only the result poll
   rethrows it at once.
+- `addExtractionsAndWait`: a 2xx add-on response without
+  `pollCorrelationId` is the malformed-response error only in Java;
+  Python, TypeScript, C# and PHP keep 0.18.0's behaviour for it.
 
 ## v0.18.0 — 2026-11-30
 
