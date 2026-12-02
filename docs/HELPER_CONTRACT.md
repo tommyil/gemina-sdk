@@ -170,9 +170,9 @@ read. Python's body is the text decoded as UTF-8, with replacement
 characters for a body that isn't. For a non-2xx, Python and C# also chain the
 HTTP error: Python the generated `ApiException` as `__cause__`, C# the
 `ApiException` the generated client builds for the response (status, body
-and headers) as `InnerException`, on both submit routes. Java chains it
-too (`getCause()`), from both helpers; PHP (`getPrevious()`) on
-`processDocument`'s submit; TypeScript doesn't chain.
+and headers) as `InnerException`, on both submit routes. Java
+(`getCause()`) and PHP (`getPrevious()`) chain it too, from both helpers;
+TypeScript doesn't chain.
 
 ### Testability requirement
 
@@ -305,10 +305,11 @@ decides, read from its raw body before any model validation:
    one it raises the malformed-response `GeminaError`.
 
 **`processDocument`'s submit is `submitDocument`'s**, rules 1 to 4, on the
-SDK's own transport (Python and Java call `submitDocument`; C#, TypeScript
-and PHP share its reading). It then returns a final result or polls the
-accepted one by its correlation id (rule 4 guarantees one); an unknown
-status is polled. So on the submit: the API's failed envelope, whatever its
+SDK's own transport (Python, TypeScript, Java and PHP call
+`submitDocument`, PHP except for an injected `documents` group's URL
+submit, whose `ApiException` it reads by rule 1; C# shares its reading).
+It then returns a final result or polls the accepted one by its
+correlation id (rule 4 guarantees one); an unknown status is polled. So on the submit: the API's failed envelope, whatever its
 status and whether `meta` is null or not, raises `GeminaProcessingError`
 with `httpStatus` and `responseBody`; any other status outside 2xx (a 3xx
 included) the native HTTP error; and a 2xx body that isn't a JSON object, a

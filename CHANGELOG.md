@@ -249,6 +249,11 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   the file route (it was `ApiException`); an error status on the file submit
   now carries the generated call's message and, for a 422, the typed
   validation error (status, headers and body unchanged).
+- `submitDocument`'s processing error for the API's failed envelope on an
+  HTTP error chains the generated `ApiException` (`getPrevious()`), as
+  `processDocument`'s does: `processDocument` now submits through
+  `submitDocument` (an injected `apis['documents']` URL submit is still
+  called as it is).
 
 ### Not changed, known
 
