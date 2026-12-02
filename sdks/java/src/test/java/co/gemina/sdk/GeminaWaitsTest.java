@@ -262,6 +262,92 @@ class GeminaWaitsTest {
         verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
     }
 
+    /**
+     * The API's answer to a poll whose API key is revoked or unknown (production
+     * shape): the failed envelope, its {@code meta} an object of nulls.
+     */
+    private static final String REVOKED_KEY_403 = "{\"servedAt\":\"2026-12-02T10:00:00.000000\","
+            + "\"servedAtTimestamp\":1796205600.0,\"createdAt\":null,\"createdAtTimestamp\":null,"
+            + "\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":null,\"userId\":null},"
+            + "\"data\":null,\"errors\":[{\"error_code\":\"ACCESS_DENIED_ERROR\",\"description\":\"Access Denied: "
+            + "API Key has been revoked or expired. Create a key at https://console.gemina.co/api-keys\"}]}";
+
+    /** The same answer when the caller's IP is not in the API key's allowlist. */
+    private static final String IP_NOT_ALLOWED_403 = "{\"servedAt\":\"2026-12-02T10:00:00.000000\","
+            + "\"servedAtTimestamp\":1796205600.0,\"createdAt\":null,\"createdAtTimestamp\":null,"
+            + "\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":null,\"userId\":null},"
+            + "\"data\":null,\"errors\":[{\"error_code\":\"IP_NOT_ALLOWED\",\"description\":\"IP Not Allowed: "
+            + "Access Denied: source IP not in this API key's IP allowlist. Add the IP to the allowlist or "
+            + "disable it. Manage keys at https://console.gemina.co/api-keys\"}]}";
+
+    @ParameterizedTest
+    @ValueSource(strings = {REVOKED_KEY_403, IP_NOT_ALLOWED_403})
+    void processing_aRejectedKey403IsTheNativeErrorAtOnce(String body) throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        ApiException rejected = http(403, body);
+        results.whenSent().thenThrow(rejected);
+
+        ApiException thrown = assertThrows(ApiException.class,
+                () -> client.waitForProcessingResult(correlationId, options().build()));
+
+        assertSame(rejected, thrown);
+        assertEquals(403, thrown.getCode());
+        assertEquals(body, thrown.getResponseBody());
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+        assertEquals(Collections.singletonList(2000L), sleeper.sleeps);
+    }
+
+    @Test
+    void processing_aRevokedKey403OnTheWireEndsProcessDocumentAtOnce() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        String pending = "{\"status\":\"pending\",\"data\":null,\"meta\":{\"correlationId\":\"" + correlationId + "\"}}";
+        try (CaptureServer server = CaptureServer.start(request -> "POST".equals(request.method)
+                ? new CaptureServer.Response(202, pending)
+                : new CaptureServer.Response(403, REVOKED_KEY_403))) {
+            GeminaClient wired = new GeminaClient("test-api-key", server.url());
+
+            ApiException thrown = assertThrows(ApiException.class, () -> wired.processDocument(
+                    GeminaDocumentSource.fromUrl("https://files.example.test/invoice.png"),
+                    Collections.singletonList(UploadExtractionTypeEnum.INVOICE_HEADERS), options().build()));
+
+            assertSame(ApiException.class, thrown.getClass());
+            assertEquals(403, thrown.getCode());
+            assertEquals(REVOKED_KEY_403, thrown.getResponseBody());
+            assertEquals(2, server.requests().size(), "the submit, then one poll");
+            assertEquals(Collections.singletonList(2000L), sleeper.sleeps);
+        }
+    }
+
+    @Test
+    void processing_aFailedResultServedAs403UnderAnotherCodeIsStillTheProcessingError() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        results.whenSent()
+                .thenThrow(http(403, "{\"status\":\"failed\",\"data\":null,\"errors\":[{\"error_code\":\"FORBIDDEN_DOCUMENT\"}],"
+                        + "\"meta\":{\"correlationId\":\"" + correlationId + "\"}}"));
+
+        GeminaProcessingException error = assertThrows(GeminaProcessingException.class,
+                () -> client.waitForProcessingResult(correlationId, options().build()));
+
+        assertEquals(correlationId, error.getResult().getMeta().getCorrelationId());
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+    }
+
+    @Test
+    void processing_a403WithoutTheEnvelopeIsATransientFailure() throws Exception {
+        UUID correlationId = UUID.randomUUID();
+        ApiException third = http(403, "<html><body>403 Forbidden</body></html>");
+        results.whenSent()
+                .thenThrow(http(403, "<html><body>403 Forbidden</body></html>"))
+                .thenThrow(http(403, "<html><body>403 Forbidden</body></html>"))
+                .thenThrow(third);
+
+        ApiException thrown = assertThrows(ApiException.class,
+                () -> client.waitForProcessingResult(correlationId, options().build()));
+
+        assertSame(third, thrown);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+    }
+
     @Test
     void processing_timeoutCarriesTheIdAndTheLastPolledResult() throws Exception {
         UUID correlationId = UUID.randomUUID();

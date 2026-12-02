@@ -2,6 +2,8 @@ package co.gemina.sdk;
 
 import java.io.IOException;
 import java.time.DateTimeException;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -25,14 +27,22 @@ import okhttp3.ResponseBody;
  * {@link GeminaClient#submitDocument}'s rule for a submit response (contract
  * §2), read from the body as received, before the result model reads it.
  * {@link GeminaClient#processDocument} submits through it too, and its poll
- * reads an error body with {@link #isLookupFailure} and {@link #failedPollResult}.
+ * reads an error body with {@link #isFinalPollFailure} and {@link #failedPollResult}.
  * {@link GeminaClient#addExtractionsAndWait}'s add-on POST is read by
  * {@link #acceptAddExtractions}.
  */
 final class SubmitResponses {
 
     /** The API's error code for a correlation that is missing or not the caller's. */
-    private static final String CORRELATION_NOT_FOUND = "CORRELATION_NOT_FOUND_ERROR";
+    private static final List<String> CORRELATION_NOT_FOUND =
+            Collections.singletonList("CORRELATION_NOT_FOUND_ERROR");
+
+    /**
+     * The API's error codes for a rejected API key: revoked, unknown or not
+     * allowed to call (its user disabled or unverified), or called from an IP
+     * outside its allowlist.
+     */
+    private static final List<String> CREDENTIAL_REJECTED = Arrays.asList("ACCESS_DENIED_ERROR", "IP_NOT_ALLOWED");
 
     private SubmitResponses() {
     }
@@ -198,27 +208,52 @@ final class SubmitResponses {
     }
 
     /**
-     * Whether a poll's error is the API's lookup failure (contract §2 step
-     * 4a): HTTP 404 whose body is a JSON object with an {@code errors} list
-     * holding an object with {@code error_code} {@code
-     * CORRELATION_NOT_FOUND_ERROR}, the answer for a correlation that is
-     * missing or not the caller's. It ends the poll at once as that
-     * {@link ApiException}. A failed result replayed with HTTP 404 carries its
-     * own error codes and stays the processing error; a 404 without the
-     * envelope (a proxy's) stays a transient failure.
+     * Whether a poll's error is final (contract §2 step 3): it ends the poll at
+     * once as that {@link ApiException}, before step 4a reads a failed body as
+     * the processing error. Two answers, each recognised by its HTTP status
+     * and an {@code error_code} in the body's {@code errors} list, and neither
+     * one changes within a wait:
+     * <ul>
+     *   <li>the lookup failure: HTTP 404 with {@code CORRELATION_NOT_FOUND_ERROR},
+     *       a correlation that is missing or not the caller's;</li>
+     *   <li>the rejected API key: HTTP 403 with {@code ACCESS_DENIED_ERROR} (the
+     *       key is revoked, unknown or not allowed to call) or
+     *       {@code IP_NOT_ALLOWED} (the caller's IP is outside its allowlist).
+     *       This client keeps sending the same key from the same IP. Its body
+     *       is the failed envelope with a {@code meta} object, so step 4a
+     *       alone would read it as a failed document.</li>
+     * </ul>
+     * A failed result replayed with HTTP 404 or 403 carries its own error codes
+     * and stays the processing error; a 404 or 403 without the envelope (a
+     * proxy's) stays a transient failure.
      */
-    static boolean isLookupFailure(ApiException error) {
-        if (error.getCode() != 404) {
-            return false;
+    static boolean isFinalPollFailure(ApiException error) {
+        switch (error.getCode()) {
+            case 404:
+                return hasErrorCode(error.getResponseBody(), CORRELATION_NOT_FOUND);
+            case 403:
+                return hasErrorCode(error.getResponseBody(), CREDENTIAL_REJECTED);
+            default:
+                return false;
         }
-        JsonObject body = parseObject(error.getResponseBody());
-        JsonElement errors = body == null ? null : body.get("errors");
+    }
+
+    /**
+     * Whether {@code body} is a JSON object whose {@code errors} list holds an
+     * object with one of {@code codes} as its {@code error_code}.
+     */
+    private static boolean hasErrorCode(String body, List<String> codes) {
+        JsonObject parsed = parseObject(body);
+        JsonElement errors = parsed == null ? null : parsed.get("errors");
         if (errors == null || !errors.isJsonArray()) {
             return false;
         }
         for (JsonElement item : errors.getAsJsonArray()) {
-            if (item.isJsonObject() && isString(item.getAsJsonObject().get("error_code"), CORRELATION_NOT_FOUND)) {
-                return true;
+            if (item.isJsonObject()) {
+                JsonElement errorCode = item.getAsJsonObject().get("error_code");
+                if (codes.stream().anyMatch(code -> isString(errorCode, code))) {
+                    return true;
+                }
             }
         }
         return false;

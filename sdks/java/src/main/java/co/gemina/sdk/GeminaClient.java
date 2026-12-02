@@ -429,10 +429,13 @@ public class GeminaClient {
      * whose body is not a terminal {@code failed} result counts as a failed
      * attempt but polling continues on the same backoff schedule and overall
      * deadline. After 3 consecutive such failures the last error is rethrown
-     * unchanged; any successful poll resets the counter. The API's lookup
+     * unchanged; any successful poll resets the counter. Two answers are not
+     * transient, and the first one is rethrown unchanged: the API's lookup
      * failure (HTTP 404 with {@code CORRELATION_NOT_FOUND_ERROR}: a
-     * correlation that is missing or not this API key's) is not transient:
-     * the first one is rethrown unchanged. Submit errors are never retried
+     * correlation that is missing or not this API key's) and its rejection
+     * of the API key (HTTP 403 with {@code ACCESS_DENIED_ERROR}: revoked,
+     * unknown or not allowed to call; or {@code IP_NOT_ALLOWED}: the IP is
+     * outside the key's allowlist). Submit errors are never retried
      * (nothing was accepted yet) — they pass through unwrapped.</p>
      *
      * <ul>
@@ -625,9 +628,11 @@ public class GeminaClient {
      * @throws GeminaTimeoutException    the deadline passed; carries the id and
      *                                   the last polled result ({@code null} if no poll succeeded)
      * @throws ApiException              3 consecutive poll failures: the last one, unchanged;
-     *                                   or the API's lookup failure (HTTP 404
+     *                                   or, at once, the API's lookup failure (HTTP 404
      *                                   {@code CORRELATION_NOT_FOUND_ERROR}: an id that is
-     *                                   missing or not this API key's), at once
+     *                                   missing or not this API key's) or its rejection of
+     *                                   the API key (HTTP 403 {@code ACCESS_DENIED_ERROR} or
+     *                                   {@code IP_NOT_ALLOWED})
      */
     public DocumentProcessingResultOutDTO waitForProcessingResult(
             UUID correlationId, ProcessDocumentOptions options) throws ApiException {
@@ -800,13 +805,13 @@ public class GeminaClient {
                         return executeWithin(api.getApiClient(), call, DocumentProcessingResultOutDTO.class,
                                 budgetNanos);
                     } catch (ApiException e) {
-                        if (!SubmitResponses.isLookupFailure(e)) {
+                        if (!SubmitResponses.isFinalPollFailure(e)) {
                             throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
                         }
                         throw e;
                     }
                 },
-                SubmitResponses::isLookupFailure,
+                SubmitResponses::isFinalPollFailure,
                 GeminaClient::isTerminal,
                 initialResult,
                 lastResult -> new GeminaTimeoutException(correlationId, lastResult),
