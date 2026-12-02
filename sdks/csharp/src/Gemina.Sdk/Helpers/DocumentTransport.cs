@@ -16,7 +16,12 @@ namespace Gemina.Sdk
     /// </summary>
     internal interface IDocumentTransport
     {
-        /// <summary>Submits the document to <c>POST /api/v1/documents/requests</c> (multipart).</summary>
+        /// <summary>
+        /// Submits the document to <c>POST /api/v1/documents/requests</c>
+        /// (multipart) for <c>ProcessDocumentAsync</c> and reads the response
+        /// with <c>SubmitDocumentAsync</c>'s rule
+        /// (<see cref="SubmitResponses.Accept(SubmitResponse, string)"/>).
+        /// </summary>
         Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
             string fileName,
@@ -102,7 +107,7 @@ namespace Gemina.Sdk
         }
 
         /// <inheritdoc />
-        public Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
+        public async Task<DocumentProcessingResultOutDTO> SubmitMultipartAsync(
             Stream file,
             string fileName,
             string externalId,
@@ -110,8 +115,16 @@ namespace Gemina.Sdk
             ProcessDocumentOptions options,
             CancellationToken cancellationToken)
         {
-            var request = NewMultipartRequest(file, fileName, externalId, extractionTypes, options);
-            return ExecuteAsync(request, SubmitMultipartOperation, cancellationToken);
+            var response = await SendMultipartAsync(file, fileName, externalId, extractionTypes, options, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The submit reads the response as SubmitDocumentAsync does (contract
+            // §2 rules 1-4): any status outside 200-299 is an error, a failed
+            // envelope (meta or not) the processing error, and a 2xx body that is
+            // not a result the malformed-response error. The poll keeps
+            // HandleResponse's reading, so a 401/429 envelope while polling stays
+            // transient.
+            return SubmitResponses.Accept(response, SubmitMultipartOperation);
         }
 
         /// <inheritdoc />
@@ -305,15 +318,9 @@ namespace Gemina.Sdk
             {
                 var response = await client.ExecuteAsync(request, cancellationToken).ConfigureAwait(false);
 
-                // Pure transport failures (DNS, TLS, connect) are rethrown.
-                // (Deliberately BETTER than the generated client, which would
-                // surface a silent status-0 ApiResponse: RestSharp captures the
-                // exception and the default ExceptionFactory ignores status 0.)
-                if (response.ErrorException != null && (int)response.StatusCode == 0)
-                {
-                    throw response.ErrorException;
-                }
-
+                // Pure transport failures (DNS, TLS, connect) are rethrown, as
+                // the generated client rethrows them.
+                GeneratedResponses.ThrowIfNoResponse(response);
                 return response;
             }
         }
@@ -363,7 +370,11 @@ namespace Gemina.Sdk
         /// <c>failed</c> results usually arrive as HTTP 500 whose body IS the
         /// result model (contract §2.4a): error responses whose body parses to
         /// a <c>failed</c> result throw <see cref="GeminaProcessingException"/>
-        /// carrying it; any other error body keeps the plain
+        /// carrying it, except a final poll failure
+        /// (<see cref="SubmitResponses.IsFinalPollFailure"/>: the lookup 404
+        /// for a correlation that is missing or not the caller's, or the 403
+        /// rejecting the API key or its source IP), which is no document's
+        /// result; it and any other error body keep the plain
         /// <see cref="ApiException"/>, with the response's
         /// <paramref name="headers"/> (<c>Retry-After</c>, say). Internal +
         /// static so unit tests can exercise it offline with crafted bodies.
@@ -373,6 +384,11 @@ namespace Gemina.Sdk
         {
             if (statusCode >= 400)
             {
+                if (SubmitResponses.IsFinalPollFailure(statusCode, content))
+                {
+                    throw HttpError(statusCode, content, headers, operationName);
+                }
+
                 var failedResult = TryParseFailedResult(content);
                 if (failedResult != null)
                 {
@@ -405,10 +421,12 @@ namespace Gemina.Sdk
         /// or bodies without <c>meta</c> (the caller keeps the original
         /// transport error then). The <c>meta</c> requirement distinguishes a
         /// genuine document result from Gemina's generic error envelope —
-        /// auth/quota errors also carry <c>status: "failed"</c> but always
+        /// auth/quota errors also carry <c>status: "failed"</c> but
         /// <c>meta: null</c>, and must surface as transport errors (matching
         /// the other language SDKs, whose stricter deserializers reject the
-        /// envelope outright).
+        /// envelope outright). The API key's 403 rejection, whose <c>meta</c>
+        /// is an object of nulls, is caught before this, by
+        /// <see cref="SubmitResponses.IsFinalPollFailure"/>.
         /// </summary>
         internal static DocumentProcessingResultOutDTO TryParseFailedResult(string content)
         {

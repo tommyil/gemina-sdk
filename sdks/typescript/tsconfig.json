@@ -20,5 +20,7 @@
     "noEmit": true
   },
   "include": ["src", "test", "tsup.config.ts"],
-  "exclude": ["node_modules", "dist"]
+  // test/types-consumer compiles the built dist as a consumer would, with
+  // its own tsconfig files (CI's typescript job).
+  "exclude": ["node_modules", "dist", "test/types-consumer"]
 }

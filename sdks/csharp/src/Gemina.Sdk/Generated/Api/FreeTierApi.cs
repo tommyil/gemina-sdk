@@ -209,7 +209,7 @@ namespace Gemina.Sdk.Api
         public FreeTierConfigOutDTO GetFreeTier(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FreeTierConfigOutDTO> localVarResponse = GetFreeTierWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetFreeTier");
         }
 
         /// <summary>
@@ -288,7 +288,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FreeTierConfigOutDTO> GetFreeTierAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FreeTierConfigOutDTO> localVarResponse = await GetFreeTierWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetFreeTier");
         }
 
         /// <summary>

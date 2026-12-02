@@ -26,9 +26,10 @@ namespace Gemina.Sdk
     }
 
     /// <summary>
-    /// <see cref="GeminaClient.SubmitDocumentAsync"/>'s rule for a submit
-    /// response (contract §2), read from the body as received, before any
-    /// model reads it.
+    /// The submit rule (contract §2 rules 1–4) both
+    /// <see cref="GeminaClient.SubmitDocumentAsync"/> and
+    /// <c>ProcessDocumentAsync</c> read a submit response with, from the body
+    /// as received, before any model reads it.
     /// </summary>
     internal static class SubmitResponses
     {
@@ -46,21 +47,12 @@ namespace Gemina.Sdk
         /// </summary>
         internal static DocumentProcessingResultOutDTO Accept(SubmitResponse response, string operationName)
         {
-            // The generated factory only builds it from 400 up; a 3xx (a 307
-            // without Location) would otherwise read as a result.
-            var httpError = response.StatusCode < 200 || response.StatusCode > 299
-                ? DocumentTransport.HttpError(response.StatusCode, response.Content, response.Headers, operationName)
-                : null;
+            ThrowIfFailed(response, operationName);
 
-            var failure = FailedEnvelopeException(response.StatusCode, response.Content, httpError);
+            var failure = FailedEnvelopeException(response.StatusCode, response.Content, null);
             if (failure != null)
             {
                 throw failure;
-            }
-
-            if (httpError != null)
-            {
-                throw httpError;
             }
 
             var body = ParseObject(response.Content);
@@ -87,6 +79,28 @@ namespace Gemina.Sdk
             }
 
             return Accept(result, response);
+        }
+
+        /// <summary>
+        /// The error a submit response outside 200–299 stands for (contract §2
+        /// rule 1): <see cref="GeminaProcessingException"/> for the API's failed
+        /// envelope, with the <see cref="ApiException"/> as its
+        /// <c>InnerException</c>; otherwise that <see cref="ApiException"/>,
+        /// as the generated exception factory builds it, with the response's
+        /// headers. Returns for a 2xx. The generated factory only acts from 400
+        /// up, so a 3xx (a 307 without Location) would otherwise read as a
+        /// result. Shared by both submits' file route and
+        /// <see cref="GeminaClient.SubmitDocumentAsync"/>'s URL route.
+        /// </summary>
+        internal static void ThrowIfFailed(SubmitResponse response, string operationName)
+        {
+            if (response.StatusCode >= 200 && response.StatusCode <= 299)
+            {
+                return;
+            }
+
+            var httpError = DocumentTransport.HttpError(response.StatusCode, response.Content, response.Headers, operationName);
+            throw (Exception)FailedEnvelopeException(response.StatusCode, response.Content, httpError) ?? httpError;
         }
 
         /// <summary>
@@ -179,8 +193,55 @@ namespace Gemina.Sdk
             return status != null && status.Type == JTokenType.String && (string)status == "failed";
         }
 
+        /// <summary>
+        /// Whether an HTTP error response to a result poll is final: an answer
+        /// that ends the wait at once, by policy, recognised by its status
+        /// and an <c>errors</c> entry's <c>error_code</c> in a JSON-object body.
+        /// Two cases, both no document's result although <c>meta</c> is an object:
+        /// <list type="bullet">
+        /// <item>the lookup failure, a 404 with <c>CORRELATION_NOT_FOUND_ERROR</c>:
+        /// the correlation is missing or not the caller's. An accepted one is
+        /// already in the primary database the API reads, and the wait
+        /// doesn't poll on in the hope that another key reaches it;</item>
+        /// <item>the API key's rejection, a 403 with <c>ACCESS_DENIED_ERROR</c>
+        /// (the key is revoked, unknown or the console's, or its user is
+        /// disabled or unverified) or <c>IP_NOT_ALLOWED</c> (the source IP is
+        /// outside the key's allowlist): the first one ends the wait, which
+        /// doesn't poll on in the hope that the key or the IP changes.</item>
+        /// </list>
+        /// A failed result replayed with that status carries another code, and
+        /// the same status from a proxy no envelope.
+        /// </summary>
+        internal static bool IsFinalPollFailure(int statusCode, string content)
+        {
+            switch (statusCode)
+            {
+                case 404:
+                    return HasErrorCode(content, "CORRELATION_NOT_FOUND_ERROR");
+                case 403:
+                    return HasErrorCode(content, "ACCESS_DENIED_ERROR", "IP_NOT_ALLOWED");
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Whether the body is a JSON object with an <c>errors</c> entry whose <c>error_code</c> is one of <paramref name="codes"/>.</summary>
+        private static bool HasErrorCode(string content, params string[] codes)
+        {
+            return ParseObject(content)?["errors"] is JArray errors
+                && errors.Any(item => item is JObject error
+                    && error["error_code"]?.Type == JTokenType.String
+                    && codes.Contains((string)error["error_code"]));
+        }
+
         /// <summary>The body as a JSON object, or null when it is not JSON or not an object.</summary>
-        private static JObject ParseObject(string content)
+        internal static JObject ParseObject(string content)
+        {
+            return ParseToken(content) as JObject;
+        }
+
+        /// <summary>The body as JSON (a JSON <c>null</c> is a token of type <c>Null</c>), or null when it is not JSON.</summary>
+        internal static JToken ParseToken(string content)
         {
             if (string.IsNullOrEmpty(content))
             {
@@ -193,7 +254,7 @@ namespace Gemina.Sdk
             {
                 try
                 {
-                    return JToken.ReadFrom(reader) as JObject;
+                    return JToken.ReadFrom(reader);
                 }
                 catch (JsonReaderException)
                 {
@@ -202,14 +263,16 @@ namespace Gemina.Sdk
             }
         }
 
-        private static GeminaException Malformed(string reason, SubmitResponse response)
+        /// <summary>The malformed-response error; message only when <paramref name="response"/> is null.</summary>
+        internal static GeminaException Malformed(string reason, SubmitResponse response)
         {
             return response == null
                 ? new GeminaException("Malformed server response: " + reason)
                 : Malformed(reason, response.StatusCode, response.Content, null);
         }
 
-        private static GeminaException Malformed(
+        /// <summary>The malformed-response error, with the response's status and body as received.</summary>
+        internal static GeminaException Malformed(
             string reason, int statusCode, string content, Exception innerException)
         {
             return new GeminaException("Malformed server response: " + reason, statusCode, content, innerException);

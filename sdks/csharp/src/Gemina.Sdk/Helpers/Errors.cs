@@ -45,7 +45,8 @@ namespace Gemina.Sdk
         /// <summary>
         /// The HTTP status of the response this exception was raised for, when
         /// the helper read one (<see cref="GeminaClient.SubmitDocumentAsync"/>'s
-        /// processing and malformed-response errors); null otherwise.
+        /// processing and malformed-response errors, and the processing error
+        /// for a failed submit in <c>ProcessDocumentAsync</c>); null otherwise.
         /// </summary>
         public int? HttpStatus { get; }
 
@@ -100,9 +101,8 @@ namespace Gemina.Sdk
     /// <summary>
     /// Thrown when the overall polling deadline is exceeded before document
     /// processing reaches a terminal status. Carries the
-    /// <see cref="CorrelationId"/> and the last result seen, so callers may
-    /// resume polling themselves (e.g. via
-    /// <c>Documents.GetDocumentProcessingResultByCorrelationIdAsync</c>).
+    /// <see cref="CorrelationId"/> and the last result seen; resume the wait
+    /// with <see cref="GeminaClient.WaitForProcessingResultAsync"/> and that id.
     /// </summary>
     public class GeminaTimeoutException : GeminaException
     {
@@ -118,12 +118,75 @@ namespace Gemina.Sdk
         /// <param name="timeoutSeconds">The deadline that was exceeded, in seconds.</param>
         public GeminaTimeoutException(Guid correlationId, DocumentProcessingResultOutDTO lastResult, double timeoutSeconds)
             : base($"Document processing did not reach a terminal status within {timeoutSeconds}s " +
-                   $"(correlationId: {correlationId}). You can resume polling with " +
-                   "Documents.GetDocumentProcessingResultByCorrelationIdAsync.")
+                   $"(correlationId: {correlationId}). Resume the wait with " +
+                   "WaitForProcessingResultAsync and this correlationId.")
         {
             CorrelationId = correlationId;
             LastResult = lastResult;
         }
+    }
+
+    /// <summary>
+    /// Thrown by <see cref="GeminaClient.WaitForIndexingReadyAsync"/> when a
+    /// document's search scope (its <see cref="ExternalId"/> and
+    /// <see cref="EndUserId"/>) will not become, or did not become, ready to
+    /// search. <see cref="Reason"/> says which, one of the
+    /// <see cref="GeminaIndexingReason"/> constants.
+    /// </summary>
+    public class GeminaIndexingException : GeminaException
+    {
+        /// <summary>
+        /// Why the wait stopped: <c>unavailable</c>, <c>no_state</c>,
+        /// <c>unknown_state</c> or <c>timeout</c>, the constants of
+        /// <see cref="GeminaIndexingReason"/>.
+        /// </summary>
+        public string Reason { get; }
+
+        /// <summary>The external id the wait was for.</summary>
+        public string ExternalId { get; }
+
+        /// <summary>The end-user id the wait was for; null when a session token pinned to an end user supplied it.</summary>
+        public string EndUserId { get; }
+
+        /// <summary>
+        /// The query metadata the exception was thrown for; for
+        /// <c>timeout</c>, the last one read, or null when no query succeeded.
+        /// </summary>
+        public QueryMetaDTO LastMeta { get; }
+
+        /// <summary>Initializes a new instance with a reason, a message, the scope and the last metadata.</summary>
+        /// <param name="reason">One of the <see cref="GeminaIndexingReason"/> constants.</param>
+        /// <param name="message">The error message.</param>
+        /// <param name="externalId">The external id the wait was for.</param>
+        /// <param name="endUserId">The end-user id the wait was for, or null.</param>
+        /// <param name="lastMeta">The query metadata the exception was thrown for, or null.</param>
+        public GeminaIndexingException(
+            string reason, string message, string externalId, string endUserId, QueryMetaDTO lastMeta)
+            : base(message)
+        {
+            Reason = reason;
+            ExternalId = externalId;
+            EndUserId = endUserId;
+            LastMeta = lastMeta;
+        }
+    }
+
+    /// <summary>
+    /// The values of <see cref="GeminaIndexingException.Reason"/> (contract §2b).
+    /// </summary>
+    public static class GeminaIndexingReason
+    {
+        /// <summary>The scope will not become searchable: a failed extraction, no indexable content, or indexing skipped.</summary>
+        public const string Unavailable = "unavailable";
+
+        /// <summary>The query reported no indexing state: it had no end-user id, from the call or a pinned session token.</summary>
+        public const string NoState = "no_state";
+
+        /// <summary>The query reported an indexing state this SDK does not know.</summary>
+        public const string UnknownState = "unknown_state";
+
+        /// <summary>The scope was still preparing when the deadline passed.</summary>
+        public const string Timeout = "timeout";
     }
 
     /// <summary>

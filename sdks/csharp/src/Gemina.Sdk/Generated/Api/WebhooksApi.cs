@@ -658,7 +658,7 @@ namespace Gemina.Sdk.Api
         public CreatedWebhookEndpointOutDTO CreateWebhookEndpoint(WebhookEndpointCreateInDTO webhookEndpointCreateInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<CreatedWebhookEndpointOutDTO> localVarResponse = CreateWebhookEndpointWithHttpInfo(webhookEndpointCreateInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateWebhookEndpoint");
         }
 
         /// <summary>
@@ -747,7 +747,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<CreatedWebhookEndpointOutDTO> CreateWebhookEndpointAsync(WebhookEndpointCreateInDTO webhookEndpointCreateInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<CreatedWebhookEndpointOutDTO> localVarResponse = await CreateWebhookEndpointWithHttpInfoAsync(webhookEndpointCreateInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateWebhookEndpoint");
         }
 
         /// <summary>
@@ -1000,7 +1000,7 @@ namespace Gemina.Sdk.Api
         public WebhookEndpointOutDTO GetWebhookEndpoint(Guid endpointId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEndpointOutDTO> localVarResponse = GetWebhookEndpointWithHttpInfo(endpointId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetWebhookEndpoint");
         }
 
         /// <summary>
@@ -1082,7 +1082,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookEndpointOutDTO> GetWebhookEndpointAsync(Guid endpointId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEndpointOutDTO> localVarResponse = await GetWebhookEndpointWithHttpInfoAsync(endpointId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetWebhookEndpoint");
         }
 
         /// <summary>
@@ -1165,7 +1165,7 @@ namespace Gemina.Sdk.Api
         public WebhookEventOutDTO GetWebhookEvent(Guid eventId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEventOutDTO> localVarResponse = GetWebhookEventWithHttpInfo(eventId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetWebhookEvent");
         }
 
         /// <summary>
@@ -1247,7 +1247,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookEventOutDTO> GetWebhookEventAsync(Guid eventId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEventOutDTO> localVarResponse = await GetWebhookEventWithHttpInfoAsync(eventId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetWebhookEvent");
         }
 
         /// <summary>
@@ -1329,7 +1329,7 @@ namespace Gemina.Sdk.Api
         public WebhookEndpointListOutDTO ListWebhookEndpoints(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEndpointListOutDTO> localVarResponse = ListWebhookEndpointsWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListWebhookEndpoints");
         }
 
         /// <summary>
@@ -1408,7 +1408,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookEndpointListOutDTO> ListWebhookEndpointsAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEndpointListOutDTO> localVarResponse = await ListWebhookEndpointsWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListWebhookEndpoints");
         }
 
         /// <summary>
@@ -1492,7 +1492,7 @@ namespace Gemina.Sdk.Api
         public WebhookEventListOutDTO ListWebhookEvents(string status = default, int? skip = default, int? limit = default, string createdBefore = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEventListOutDTO> localVarResponse = ListWebhookEventsWithHttpInfo(status, skip, limit, createdBefore);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListWebhookEvents");
         }
 
         /// <summary>
@@ -1595,7 +1595,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookEventListOutDTO> ListWebhookEventsAsync(string status = default, int? skip = default, int? limit = default, string createdBefore = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEventListOutDTO> localVarResponse = await ListWebhookEventsWithHttpInfoAsync(status, skip, limit, createdBefore, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListWebhookEvents");
         }
 
         /// <summary>
@@ -1696,7 +1696,7 @@ namespace Gemina.Sdk.Api
         public WebhookDeliveryResultOutDTO ResendWebhookEvent(Guid eventId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookDeliveryResultOutDTO> localVarResponse = ResendWebhookEventWithHttpInfo(eventId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ResendWebhookEvent");
         }
 
         /// <summary>
@@ -1778,7 +1778,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookDeliveryResultOutDTO> ResendWebhookEventAsync(Guid eventId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookDeliveryResultOutDTO> localVarResponse = await ResendWebhookEventWithHttpInfoAsync(eventId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ResendWebhookEvent");
         }
 
         /// <summary>
@@ -1861,7 +1861,7 @@ namespace Gemina.Sdk.Api
         public CreatedWebhookEndpointOutDTO RotateWebhookEndpointSecret(Guid endpointId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<CreatedWebhookEndpointOutDTO> localVarResponse = RotateWebhookEndpointSecretWithHttpInfo(endpointId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RotateWebhookEndpointSecret");
         }
 
         /// <summary>
@@ -1943,7 +1943,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<CreatedWebhookEndpointOutDTO> RotateWebhookEndpointSecretAsync(Guid endpointId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<CreatedWebhookEndpointOutDTO> localVarResponse = await RotateWebhookEndpointSecretWithHttpInfoAsync(endpointId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RotateWebhookEndpointSecret");
         }
 
         /// <summary>
@@ -2026,7 +2026,7 @@ namespace Gemina.Sdk.Api
         public WebhookDeliveryResultOutDTO SendWebhookTestEvent(Guid endpointId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookDeliveryResultOutDTO> localVarResponse = SendWebhookTestEventWithHttpInfo(endpointId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SendWebhookTestEvent");
         }
 
         /// <summary>
@@ -2108,7 +2108,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookDeliveryResultOutDTO> SendWebhookTestEventAsync(Guid endpointId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookDeliveryResultOutDTO> localVarResponse = await SendWebhookTestEventWithHttpInfoAsync(endpointId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "SendWebhookTestEvent");
         }
 
         /// <summary>
@@ -2192,7 +2192,7 @@ namespace Gemina.Sdk.Api
         public WebhookEndpointOutDTO UpdateWebhookEndpoint(Guid endpointId, WebhookEndpointUpdateInDTO webhookEndpointUpdateInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEndpointOutDTO> localVarResponse = UpdateWebhookEndpointWithHttpInfo(endpointId, webhookEndpointUpdateInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UpdateWebhookEndpoint");
         }
 
         /// <summary>
@@ -2284,7 +2284,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookEndpointOutDTO> UpdateWebhookEndpointAsync(Guid endpointId, WebhookEndpointUpdateInDTO webhookEndpointUpdateInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookEndpointOutDTO> localVarResponse = await UpdateWebhookEndpointWithHttpInfoAsync(endpointId, webhookEndpointUpdateInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UpdateWebhookEndpoint");
         }
 
         /// <summary>

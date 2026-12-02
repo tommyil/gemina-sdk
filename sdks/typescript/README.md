@@ -458,9 +458,34 @@ const correlationId = accepted.meta.correlationId!; // save it
 const result = await client.documents.getDocumentProcessingResultByCorrelationId({ correlationId });
 ```
 
-The API's failure envelope throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. That differs from `processDocument`, which maps any failed HTTP response body: a 500 `{"status":"failed","errors":["upstream unavailable"]}` (no list of error objects) is a `ResponseError` here and a `GeminaProcessingError` there. The SDK's own errors from a submit also carry `httpStatus` and `responseBody`, the response exactly as received. An accepted (2xx) response whose body breaks off mid-read also throws `ResponseError`, so its status and `Location` header stay readable; the read failure is its `cause`.
+The API's failure envelope (`status: "failed"` with a list of error objects, any HTTP status, with or without `meta`) throws `GeminaProcessingError`, and any other HTTP error the generated `ResponseError`. `processDocument` reads a failed submit the same way; only its polling keeps its own reading. The SDK's own errors from a submit, in both, also carry `httpStatus` and `responseBody`, the response exactly as received. An accepted (2xx) response whose body breaks off mid-read also throws `ResponseError`, so its status and `Location` header stay readable; the read failure is its `cause`.
 
-**Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume polling yourself:
+**Waiting on a saved request and on search readiness.** `waitForProcessingResult` waits on a correlation ID you saved (from `submitDocument`, or a `GeminaTimeoutError`) and returns the final result. It polls as `processDocument` does, with the same knobs and errors, on a deadline that starts at the call, and submits nothing:
+
+```ts
+const result = await client.waitForProcessingResult(correlationId, { timeoutSeconds: 120 });
+```
+
+`waitForIndexingReady` waits until search and chat find the documents uploaded with one `externalId` for one end user, and returns the query's `meta`. Upload them with `endUserId`: readiness is reported only for documents uploaded with one. Leave `endUserId` out of the wait only on a client whose session token is pinned to that end user. Each attempt is one retrieval query, which counts against the retrieval rate limit, and a pair that matches no document keeps waiting until the timeout.
+
+```ts
+import { GeminaIndexingError } from "@gemina/sdk";
+
+try {
+  await client.waitForIndexingReady("invoice-2026-001", { endUserId: "customer-42" });
+  // now search or chat over it
+} catch (err) {
+  if (err instanceof GeminaIndexingError) {
+    console.error(err.reason, err.message); // "unavailable", "no_state", "unknown_state" or "timeout"
+  } else {
+    throw err;
+  }
+}
+```
+
+`reason` is `unavailable` when readiness failed for that scope (a failed extraction, nothing to index, or indexing skipped: it will not become ready, though a search over results already indexed may still work), `no_state` when the query had no end user, `unknown_state` for a state this SDK doesn't know, and `timeout` at the deadline.
+
+**Polling knobs.** `processDocument` accepts `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2, grows ×1.5 per attempt), and `maxIntervalSeconds` (default 15). Transient poll errors (connection blips, 5xx) are retried automatically on the same schedule — up to 3 in a row — since the document is already submitted. On timeout it throws `GeminaTimeoutError` carrying the `correlationId`, so you can resume with `waitForProcessingResult`:
 
 ```ts
 import { GeminaTimeoutError } from "@gemina/sdk";
@@ -469,10 +494,8 @@ try {
   await client.processDocument(file, ["invoice_headers"], { timeoutSeconds: 60 });
 } catch (err) {
   if (err instanceof GeminaTimeoutError) {
-    // Still processing — poll later with the correlation ID:
-    const result = await client.documents.getDocumentProcessingResultByCorrelationId({
-      correlationId: err.correlationId,
-    });
+    // Still processing: wait again on the correlation ID.
+    const result = await client.waitForProcessingResult(err.correlationId);
   }
 }
 ```

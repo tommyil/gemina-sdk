@@ -19,6 +19,9 @@ GeminaWebhookVerificationReason = Literal[
     "invalid_body",
 ]
 
+# Why wait_for_indexing_ready stopped (contract section 2b).
+GeminaIndexingReason = Literal["unavailable", "no_state", "unknown_state", "timeout"]
+
 
 class GeminaError(Exception):
     """Base class for all hand-written Gemina SDK errors.
@@ -26,7 +29,8 @@ class GeminaError(Exception):
     Attributes:
         http_status: The HTTP status of the response this error was raised
             for, when the helper read one (``submit_document``'s processing
-            and malformed-response errors); ``None`` otherwise, including
+            and malformed-response errors, and the processing error for a
+            submit ``process_document`` sent); ``None`` otherwise, including
             when an overridden submit returned only a result.
         response_body: That response's body as received, as text (a body
             that is not UTF-8 is decoded with replacement characters);
@@ -75,9 +79,9 @@ class GeminaTimeoutError(GeminaError):
     """The polling deadline (``timeout_seconds``) was exceeded.
 
     Attributes:
-        correlation_id: The correlation ID of the in-flight request. You can
-            resume polling yourself via
-            ``client.documents.get_document_processing_result_by_correlation_id``.
+        correlation_id: The correlation ID of the in-flight request, a
+            ``UUID``. Resume waiting with
+            ``client.wait_for_processing_result(correlation_id)``.
         last_result: The last (non-terminal) result seen while polling, if any.
     """
 
@@ -87,9 +91,44 @@ class GeminaTimeoutError(GeminaError):
         super().__init__(
             f"Timed out waiting for document processing result "
             f"(correlationId={correlation_id}). The request is still running "
-            f"server-side; resume polling with client.documents."
-            f"get_document_processing_result_by_correlation_id()."
+            f"server-side; resume with client.wait_for_processing_result() "
+            f"and this correlation id."
         )
+
+
+class GeminaIndexingError(GeminaError):
+    """``wait_for_indexing_ready`` stopped before the scope was searchable
+    (contract section 2b).
+
+    Attributes:
+        reason: ``unavailable`` (readiness failed for the scope and it will
+            not become ready: a failed extraction, no indexable content, or
+            indexing skipped; a search may still find results already
+            indexed), ``no_state`` (the query carried no ``indexing_state``:
+            no end user was given or pinned), ``unknown_state`` (a state this
+            SDK doesn't know) or ``timeout`` (the ``GeminaIndexingReason``
+            type).
+        external_id: The ``external_id`` waited on.
+        end_user_id: The ``end_user_id`` waited on, or ``None`` when the
+            session token's pinned end user was meant.
+        last_meta: The query's ``QueryMetaDTO`` the error was raised for; for a
+            timeout the last one received, or ``None`` when no query succeeded.
+    """
+
+    def __init__(
+        self,
+        reason: GeminaIndexingReason,
+        message: str,
+        *,
+        external_id: str,
+        end_user_id: Optional[str],
+        last_meta: Optional[Any],
+    ) -> None:
+        super().__init__(message)
+        self.reason: GeminaIndexingReason = reason
+        self.external_id = external_id
+        self.end_user_id = end_user_id
+        self.last_meta = last_meta
 
 
 class GeminaWebhookVerificationError(GeminaError):

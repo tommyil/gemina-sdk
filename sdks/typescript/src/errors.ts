@@ -1,4 +1,4 @@
-import type { DocumentProcessingResultOutDTO } from './generated';
+import type { DocumentProcessingResultOutDTO, QueryMetaDTO } from './generated';
 
 /** The HTTP response an error was raised for: its status and its body exactly as received. */
 export interface GeminaErrorResponse {
@@ -17,8 +17,10 @@ export class GeminaError extends Error {
   /**
    * The HTTP status of the response this error was raised for, when the
    * helper read one (`submitDocument`'s processing and malformed-response
-   * errors). `undefined` otherwise, including when an injected `DocumentApi`
-   * returned only a result.
+   * errors; from `processDocument`'s submit, the processing error for a
+   * failed envelope on an HTTP error and the malformed-response errors).
+   * `undefined` otherwise, including when an injected `DocumentApi` returned
+   * only a result.
    */
   readonly httpStatus?: number;
   /** That response's body, exactly as received; `undefined` when `httpStatus` is. */
@@ -37,8 +39,9 @@ export class GeminaError extends Error {
 }
 
 /**
- * Thrown by `GeminaClient.processDocument` and `submitDocument` when
- * processing reaches the terminal `failed` status. `result.errors` carries
+ * Thrown by `GeminaClient.processDocument`, `submitDocument` and the waits
+ * on a processing result when processing reaches the terminal `failed`
+ * status. `result.errors` carries
  * the failure details (each entry's `error_code` and `description`), and
  * `result.meta.correlationId` the request's id when the API sent one.
  */
@@ -58,11 +61,11 @@ export class GeminaProcessingError extends GeminaError {
 }
 
 /**
- * Thrown by `GeminaClient.processDocument` when the overall polling deadline
+ * Thrown by `GeminaClient.processDocument`, `addExtractionsAndWait` and
+ * `waitForProcessingResult` when the overall polling deadline
  * (`timeoutSeconds`) is exceeded before a terminal status is reached.
- * Carries the `correlationId` (and the last seen non-terminal result) so
- * callers can resume polling themselves via
- * `client.documents.getDocumentProcessingResultByCorrelationId({ correlationId })`.
+ * Carries the `correlationId` (and the last seen non-terminal result): pass
+ * it to `client.waitForProcessingResult(correlationId)` to keep waiting.
  */
 export class GeminaTimeoutError extends GeminaError {
   /** Correlation ID of the still-in-flight processing request. */
@@ -77,10 +80,54 @@ export class GeminaTimeoutError extends GeminaError {
   ) {
     super(
       message ??
-        `Timed out waiting for document processing result (correlationId: ${correlationId})`,
+        `Timed out waiting for document processing result (correlationId: ${correlationId}); ` +
+          'resume with waitForProcessingResult(correlationId)',
     );
     this.correlationId = correlationId;
     this.lastResult = lastResult;
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Why `waitForIndexingReady` stopped without a `ready` scope:
+ * - `unavailable`: the API reports the scope will not become ready (a failed
+ *   extraction, no indexable content, or indexing skipped); ordinary search
+ *   over results already indexed may still work;
+ * - `no_state`: the query carried no `indexingState`, so the scope isn't
+ *   exact: pass `endUserId`, or use a session token pinned to an end user;
+ * - `unknown_state`: a state this SDK version doesn't know;
+ * - `timeout`: still `preparing` when `timeoutSeconds` ran out.
+ */
+export type GeminaIndexingReason = 'unavailable' | 'no_state' | 'unknown_state' | 'timeout';
+
+/**
+ * Thrown by `GeminaClient.waitForIndexingReady` when the scope (`externalId`
+ * plus `endUserId`, or the session token's pinned end user) isn't ready and
+ * the wait stops. `reason` says why; `lastMeta` is the query meta the error
+ * was raised for (for a `timeout`, the last one polled, if any).
+ */
+export class GeminaIndexingError extends GeminaError {
+  readonly reason: GeminaIndexingReason;
+  /** The `externalId` the wait was scoped to. */
+  readonly externalId: string;
+  /** The `endUserId` the wait was scoped to; `undefined` when a pinned session token supplied it. */
+  readonly endUserId?: string;
+  /** The query meta the error was raised for; `undefined` on a timeout before any query succeeded. */
+  readonly lastMeta?: QueryMetaDTO;
+
+  constructor(
+    reason: GeminaIndexingReason,
+    message: string,
+    externalId: string,
+    endUserId?: string,
+    lastMeta?: QueryMetaDTO,
+  ) {
+    super(message);
+    this.reason = reason;
+    this.externalId = externalId;
+    this.endUserId = endUserId;
+    this.lastMeta = lastMeta;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }

@@ -205,7 +205,7 @@ namespace Gemina.Sdk.Api
         public string GetRoot(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<string> localVarResponse = GetRootWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetRoot");
         }
 
         /// <summary>
@@ -268,7 +268,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<string> GetRootAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<string> localVarResponse = await GetRootWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetRoot");
         }
 
         /// <summary>

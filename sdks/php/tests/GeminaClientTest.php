@@ -19,9 +19,11 @@ use Gemina\Sdk\SdkVersion;
 use Gemina\Sdk\UrlSource;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -433,8 +435,9 @@ final class GeminaClientTest extends TestCase
             self::assertSame('in_process', (string) $e->getLastResult()->getStatus());
         }
 
-        // jitter = 1.0 → 2.0 + 3.0 + 4.5 + 6.75 = 16.25 elapsed >= 10 after the 4th wait
-        self::assertEqualsWithDelta([2.0, 3.0, 4.5, 6.75], $this->sleeps, 1e-9);
+        // jitter = 1.0 → 2.0 + 3.0 + 4.5 = 9.5 after the 3rd poll: the 4th
+        // wait is cut to the 0.5 left, and no poll goes out after the deadline.
+        self::assertEqualsWithDelta([2.0, 3.0, 4.5, 0.5], $this->sleeps, 0.05);
     }
 
     // ------------------------------------------------------------------
@@ -599,8 +602,10 @@ final class GeminaClientTest extends TestCase
 
         $client = $this->client($documents);
 
+        // An injected API returns only a result: submitDocument's rule 4,
+        // with no response to carry.
         $this->expectException(GeminaException::class);
-        $this->expectExceptionMessage('correlationId');
+        $this->expectExceptionMessage('Malformed server response: a submit response with status "pending" has no meta.correlationId');
         $client->processDocument($this->urlSource(), ['invoice_headers']);
     }
 
@@ -1086,6 +1091,1214 @@ final class GeminaClientTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // processDocument's failed submit reads like submitDocument's (0.19.0)
+    // ------------------------------------------------------------------
+
+    /**
+     * submitDocument chains the native ApiException for a failed envelope on
+     * an HTTP error, as processDocument does (both read the submit with one
+     * rule); a 2xx envelope has none to chain.
+     */
+    #[DataProvider('submitRoutes')]
+    public function testSubmitDocumentFailedEnvelopeOnAnHttpErrorChainsTheApiException(bool $url): void
+    {
+        $body = self::failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+        $error = $this->submitAgainst(self::json(409, $body), $url);
+
+        self::assertInstanceOf(GeminaProcessingException::class, $error);
+        self::assertSame(409, $error->getHttpStatus());
+        $native = $error->getPrevious();
+        self::assertInstanceOf(ApiException::class, $native);
+        self::assertSame(409, $native->getCode());
+        self::assertSame($body, $native->getResponseBody());
+        self::assertSame(['application/json'], $native->getResponseHeaders()['Content-Type']);
+
+        $accepted = $this->submitAgainst(self::json(200, self::failedEnvelope('PROCESSING_ERROR', 'unreadable document')), $url);
+        self::assertInstanceOf(GeminaProcessingException::class, $accepted);
+        self::assertNull($accepted->getPrevious());
+    }
+
+    /**
+     * An injected apis['documents'] URL submit is called as it is, so its
+     * typed call raises the ApiException before the facade sees a response:
+     * processDocument still reads that error's body by the submit rule (the
+     * envelope is the processing error, chaining it) and rethrows any other
+     * error unchanged.
+     */
+    public function testProcessDocumentInjectedUrlSubmitErrorReadsByTheSubmitRule(): void
+    {
+        $body = self::failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+        $conflict = new ApiException('[409] Client error', 409, ['Content-Type' => ['application/json']], $body);
+        $documents = $this->mockDocuments();
+        $documents->method('createWebDocumentProcessingRequest')->willThrowException($conflict);
+        $documents->expects(self::never())->method('getDocumentProcessingResultByCorrelationId');
+
+        try {
+            $this->client($documents)->processDocument($this->urlSource(), ['invoice_headers']);
+            self::fail('Expected GeminaProcessingException');
+        } catch (GeminaProcessingException $e) {
+            self::assertSame(409, $e->getHttpStatus());
+            self::assertSame($body, $e->getResponseBody());
+            self::assertSame($conflict, $e->getPrevious());
+        }
+
+        $invalid = new ApiException('[422] Client error', 422, [], '{"detail":[]}');
+        $documents = $this->mockDocuments();
+        $documents->method('createWebDocumentProcessingRequest')->willThrowException($invalid);
+        try {
+            $this->client($documents)->processDocument($this->urlSource(), ['invoice_headers']);
+            self::fail('Expected the ApiException');
+        } catch (ApiException $e) {
+            self::assertSame($invalid, $e);
+        }
+        self::assertSame([], $this->httpHistory);
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function submitHelpersAndRoutes(): array
+    {
+        return [
+            'processDocument, file' => ['processDocument', false],
+            'processDocument, url' => ['processDocument', true],
+            'submitDocument, file' => ['submitDocument', false],
+            'submitDocument, url' => ['submitDocument', true],
+        ];
+    }
+
+    /**
+     * Regression (2b7a2bc): a Guzzle handler that throws RequestException
+     * with the API's failed envelope reaches the facade as the ApiException
+     * send() builds, before any response is read; processDocument lost the
+     * catch that read it. Both helpers read that ApiException's body by the
+     * submit rule: the envelope is the processing error, chaining it; any
+     * other body rethrows it.
+     */
+    #[DataProvider('submitHelpersAndRoutes')]
+    public function testSubmitHandlerThrowingTheFailedEnvelopeRaisesTheProcessingError(string $helper, bool $url): void
+    {
+        $body = self::failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+        $error = $this->submitThrowing(self::json(409, $body), $helper, $url);
+
+        self::assertInstanceOf(GeminaProcessingException::class, $error);
+        self::assertSame(409, $error->getHttpStatus());
+        self::assertSame($body, $error->getResponseBody());
+        $native = $error->getPrevious();
+        self::assertInstanceOf(ApiException::class, $native);
+        self::assertSame(409, $native->getCode());
+        self::assertSame($body, $native->getResponseBody());
+        self::assertStringContainsString('handler conflict', $native->getMessage());
+        self::assertCount(1, $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+
+        $other = '{"detail":"conflict"}';
+        $error = $this->submitThrowing(self::json(409, $other), $helper, $url);
+        self::assertSame(ApiException::class, get_class($error));
+        self::assertSame(409, $error->getCode());
+        self::assertSame($other, $error->getResponseBody());
+        self::assertStringContainsString('handler conflict', $error->getMessage());
+        self::assertNull($error->getPrevious());
+    }
+
+    /** One $helper submit whose handler rejects with a RequestException carrying $response: what it threw. */
+    private function submitThrowing(Response $response, string $helper, bool $url): mixed
+    {
+        $client = $this->client(null, submitResponses: [
+            static fn (RequestInterface $request) => Create::rejectionFor(new RequestException('handler conflict', $request, $response)),
+        ]);
+        $source = $url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath();
+        try {
+            return $helper === 'processDocument'
+                ? $client->processDocument($source, ['invoice_headers'])
+                : $client->submitDocument($source, ['invoice_headers']);
+        } catch (\Throwable $e) {
+            return $e; // the test asserts on whatever was thrown
+        }
+    }
+
+    /**
+     * Regression: processDocument read its failed submit through the result
+     * model alone, so the processing error lost the response (status, body)
+     * and the native ApiException.
+     */
+    #[DataProvider('submitRoutes')]
+    public function testProcessDocument409WithDataAndMetaNullRaisesTheProcessingErrorWithItsResponse(bool $url): void
+    {
+        $body = self::failedEnvelope('CONFLICT_ERROR', 'extraction types do not match the guide', null);
+        $documents = $url ? null : $this->mockDocuments();
+        $client = $this->client($documents, submitResponses: [self::json(409, $body)]);
+
+        try {
+            $client->processDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaProcessingException');
+        } catch (GeminaProcessingException $e) {
+            self::assertSame(409, $e->getHttpStatus());
+            self::assertSame($body, $e->getResponseBody());
+            self::assertNull($e->getResult()->getMeta()->getCorrelationId());
+            self::assertSame(
+                [['error_code' => 'CONFLICT_ERROR', 'description' => 'extraction types do not match the guide']],
+                $e->getResult()->getErrors(),
+            );
+            $native = $e->getPrevious();
+            self::assertInstanceOf(ApiException::class, $native);
+            self::assertSame(409, $native->getCode());
+            self::assertSame($body, $native->getResponseBody());
+        }
+        self::assertCount(1, $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function failedBodiesThatAreNotTheEnvelope(): array
+    {
+        return [
+            'errors is an object' => ['{"status":"failed","data":null,"meta":null,"errors":{}}'],
+            'errors holds strings' => ['{"status":"failed","data":null,"meta":{"correlationId":"corr-123"},"errors":["upstream unavailable"]}'],
+        ];
+    }
+
+    /**
+     * A failed body whose errors is not a list of objects is not the API's
+     * envelope: submitDocument keeps the ApiException for it, and so does
+     * processDocument.
+     */
+    #[DataProvider('failedBodiesThatAreNotTheEnvelope')]
+    public function testProcessDocumentFailedSubmitWithoutAnErrorsListOfObjectsKeepsTheApiException(string $body): void
+    {
+        $client = $this->client($this->mockDocuments(), submitResponses: [self::json(500, $body)]);
+
+        try {
+            $client->processDocument($this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame(500, $e->getCode());
+            self::assertSame($body, $e->getResponseBody());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // waitForProcessingResult (0.19.0)
+    // ------------------------------------------------------------------
+
+    public function testWaitForProcessingResultPollsTheSavedIdUntilSuccessWithoutSubmitting(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->expects(self::never())->method('createWebDocumentProcessingRequest');
+        $documents->expects(self::exactly(3))
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->with(self::CORRELATION_ID)
+            ->willReturnOnConsecutiveCalls(
+                $this->processingResult('pending'),
+                $this->processingResult('in_process'),
+                $this->processingResult('success'),
+            );
+        $client = $this->client($documents);
+
+        $result = $client->waitForProcessingResult(self::CORRELATION_ID);
+
+        self::assertSame('success', (string) $result->getStatus());
+        self::assertEqualsWithDelta([2.0, 3.0, 4.5], $this->sleeps, 1e-9);
+        self::assertSame([], $this->httpHistory);
+    }
+
+    public function testWaitForProcessingResultRaisesTheProcessingErrorForAFailedResultServedAs500(): void
+    {
+        $failedBody = $this->resultJson('failed');
+        $documents = $this->mockDocuments();
+        $documents->expects(self::once())
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->willThrowException(new ApiException('[500] Server error', 500, [], $failedBody));
+        $client = $this->client($documents);
+
+        $this->expectException(GeminaProcessingException::class);
+        $client->waitForProcessingResult(self::CORRELATION_ID);
+    }
+
+    public function testWaitForProcessingResultTimeoutCarriesTheIdAndTheLastPolledResult(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->expects(self::exactly(3))
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->willReturn($this->processingResult('in_process'));
+        $client = $this->client($documents);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 10.0]);
+            self::fail('Expected GeminaTimeoutException');
+        } catch (GeminaTimeoutException $e) {
+            self::assertSame(self::CORRELATION_ID, $e->getCorrelationId());
+            self::assertSame('in_process', (string) $e->getLastResult()?->getStatus());
+        }
+        // 2.0 + 3.0 + 4.5 = 9.5: the 4th wait is cut to the 0.5 left, then no poll.
+        self::assertEqualsWithDelta([2.0, 3.0, 4.5, 0.5], $this->sleeps, 0.05);
+    }
+
+    public function testWaitForProcessingResultTimeoutBeforeAnyPollHasNoLastResult(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->expects(self::never())->method('getDocumentProcessingResultByCorrelationId');
+        $client = $this->client($documents);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 0.0]);
+            self::fail('Expected GeminaTimeoutException');
+        } catch (GeminaTimeoutException $e) {
+            self::assertSame(self::CORRELATION_ID, $e->getCorrelationId());
+            self::assertNull($e->getLastResult());
+        }
+    }
+
+    public function testWaitForProcessingResultRetriesTransientPollErrors(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->expects(self::exactly(3))
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->willReturnOnConsecutiveCalls(
+                self::throwException(new ApiException('[503] blip', 503, [], 'upstream connect error')),
+                self::throwException(new ApiException('[502] blip', 502, [], '')),
+                $this->processingResult('partial'),
+            );
+        $client = $this->client($documents);
+
+        self::assertSame('partial', (string) $client->waitForProcessingResult(self::CORRELATION_ID)->getStatus());
+    }
+
+    /**
+     * Pins a known cross-SDK difference (contract §2 "One wait schedule"): a
+     * poll failure is each SDK's own, in PHP the generated ApiException. A 200
+     * the result model can't read raises the model's error (the
+     * ObjectSerializer's InvalidArgumentException, unwrapped), which is not
+     * one, so it ends the wait after one poll. C# retries the same body as a
+     * transient failure.
+     */
+    public function testWaitForProcessingResultKnownDifferenceAnUnreadable200PollBodyEndsTheWaitAtOnce(): void
+    {
+        $unreadable = '{"status":"success","errors":[],"meta":{"correlationId":"' . self::CORRELATION_ID . '"},'
+            . '"data":{"extractions":1}}';
+        $client = $this->client(null, submitResponses: [
+            self::json(200, $unreadable),
+            self::json(200, $this->resultJson('success')),
+        ]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID);
+            self::fail('Expected the decoder error');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame("Invalid array '\\Gemina\\Sdk\\Model\\ExtractionProcessingResultOutDTO[]'", $e->getMessage());
+            self::assertNull($e->getPrevious());
+        }
+        self::assertCount(1, $this->httpHistory, 'one poll; the queued success is never fetched');
+        self::assertEqualsWithDelta([2.0], $this->sleeps, 1e-9);
+    }
+
+    // ------------------------------------------------------------------
+    // waitForIndexingReady (0.19.0)
+    // ------------------------------------------------------------------
+
+    private const QUERY_URL = 'https://api.example.invalid/api/v1/retrieval/query';
+
+    private static function queryReply(?string $state): Response
+    {
+        $meta = ['mode' => 'structured', 'count' => 1, 'skip' => 0, 'limit' => 1];
+        if ($state !== null) {
+            $meta['indexingReady'] = $state === 'ready';
+            $meta['indexingState'] = $state;
+        }
+
+        return self::json(200, json_encode(['items' => [], 'meta' => $meta], JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * The JSON body of the request at $index, which must be a retrieval query.
+     * The generated model also sends skip, sortMethod and topK at the API's
+     * own defaults.
+     *
+     * @return array<string, mixed>
+     */
+    private function queryBody(int $index): array
+    {
+        $request = $this->httpHistory[$index]['request'];
+        self::assertSame('POST', $request->getMethod());
+        self::assertSame(self::QUERY_URL, (string) $request->getUri());
+
+        return json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function indexingError(callable $wait): \Gemina\Sdk\GeminaIndexingException
+    {
+        try {
+            $wait();
+        } catch (\Gemina\Sdk\GeminaIndexingException $e) {
+            return $e;
+        }
+        self::fail('Expected GeminaIndexingException');
+    }
+
+    public function testWaitForIndexingReadyQueriesTheExactScopeUntilReady(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            self::queryReply('preparing'),
+            self::queryReply('preparing'),
+            self::queryReply('ready'),
+        ]);
+
+        $meta = $client->waitForIndexingReady('inv-42', 'user-7');
+
+        self::assertInstanceOf(\Gemina\Sdk\Model\QueryMetaDTO::class, $meta);
+        self::assertSame('ready', $meta->getIndexingState());
+        self::assertTrue($meta->getIndexingReady());
+        self::assertEqualsWithDelta([2.0, 3.0, 4.5], $this->sleeps, 1e-9);
+        self::assertCount(3, $this->httpHistory);
+        foreach ([0, 1, 2] as $index) {
+            self::assertSame(
+                ['filters' => ['endUserId' => 'user-7', 'externalId' => 'inv-42'], 'limit' => 1, 'mode' => 'structured', 'skip' => 0, 'sortMethod' => 'desc', 'topK' => 10],
+                $this->sortedKeys($this->queryBody($index)),
+            );
+        }
+    }
+
+    public function testWaitForIndexingReadyLeavesEndUserIdOutForAPinnedToken(): void
+    {
+        $client = $this->client(null, submitResponses: [self::queryReply('ready')]);
+
+        $client->waitForIndexingReady('inv-42');
+
+        self::assertSame(
+            ['filters' => ['externalId' => 'inv-42'], 'limit' => 1, 'mode' => 'structured', 'skip' => 0, 'sortMethod' => 'desc', 'topK' => 10],
+            $this->sortedKeys($this->queryBody(0)),
+        );
+    }
+
+    public function testWaitForIndexingReadyRaisesUnavailableAtOnce(): void
+    {
+        $client = $this->client(null, submitResponses: [self::queryReply('unavailable'), self::queryReply('ready')]);
+
+        $error = $this->indexingError(fn () => $client->waitForIndexingReady('inv-42', 'user-7'));
+
+        self::assertSame(\Gemina\Sdk\GeminaIndexingReason::UNAVAILABLE, $error->getReason());
+        self::assertSame('inv-42', $error->getExternalId());
+        self::assertSame('user-7', $error->getEndUserId());
+        self::assertSame('unavailable', $error->getLastMeta()?->getIndexingState());
+        self::assertStringContainsString('inv-42', $error->getMessage());
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    public function testWaitForIndexingReadyWithoutAStateRaisesNoStateAtOnce(): void
+    {
+        $client = $this->client(null, submitResponses: [self::queryReply(null), self::queryReply('ready')]);
+
+        $error = $this->indexingError(fn () => $client->waitForIndexingReady('inv-42'));
+
+        self::assertSame(\Gemina\Sdk\GeminaIndexingReason::NO_STATE, $error->getReason());
+        self::assertNull($error->getEndUserId());
+        self::assertNotNull($error->getLastMeta());
+        self::assertStringContainsString('endUserId', $error->getMessage());
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    public function testWaitForIndexingReadyWithAStateItDoesNotKnowRaisesUnknownStateAtOnce(): void
+    {
+        $client = $this->client(null, submitResponses: [self::queryReply('archived'), self::queryReply('ready')]);
+
+        $error = $this->indexingError(fn () => $client->waitForIndexingReady('inv-42', 'user-7'));
+
+        self::assertSame(\Gemina\Sdk\GeminaIndexingReason::UNKNOWN_STATE, $error->getReason());
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    public function testWaitForIndexingReadyTimeoutNamesTheScopeAndKeepsTheLastMeta(): void
+    {
+        $client = $this->client(null, submitResponses: array_fill(0, 4, self::queryReply('preparing')));
+
+        $error = $this->indexingError(
+            fn () => $client->waitForIndexingReady('inv-42', 'user-7', ['timeoutSeconds' => 10.0]),
+        );
+
+        self::assertSame(\Gemina\Sdk\GeminaIndexingReason::TIMEOUT, $error->getReason());
+        self::assertSame('inv-42', $error->getExternalId());
+        self::assertSame('user-7', $error->getEndUserId());
+        self::assertSame('preparing', $error->getLastMeta()?->getIndexingState());
+        self::assertStringContainsString('inv-42', $error->getMessage());
+        self::assertStringContainsString('user-7', $error->getMessage());
+        // 2.0 + 3.0 + 4.5 = 9.5 after the 3rd query: the 4th wait is cut to
+        // the 0.5 left, less the real time the queries took, and no query
+        // goes out after the deadline.
+        self::assertEqualsWithDelta([2.0, 3.0, 4.5, 0.5], $this->sleeps, 0.05);
+        self::assertCount(3, $this->httpHistory);
+        // Each query is bounded by the budget left when it is sent.
+        self::assertEqualsWithDelta(
+            [8.0, 5.0, 0.5],
+            array_map(static fn (array $entry): mixed => $entry['options']['timeout'] ?? null, $this->httpHistory),
+            0.05,
+        );
+    }
+
+    public function testWaitForIndexingReadyRetriesATransientQueryFailure(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            new Response(503, ['Content-Type' => 'text/plain'], 'upstream connect error'),
+            self::queryReply('ready'),
+        ]);
+
+        self::assertSame('ready', $client->waitForIndexingReady('inv-42', 'user-7')->getIndexingState());
+        self::assertCount(2, $this->httpHistory);
+    }
+
+    public function testWaitForIndexingReadyRejectsAnEmptyExternalIdBeforeAnyRequest(): void
+    {
+        $client = $this->client(null);
+
+        try {
+            $client->waitForIndexingReady('', 'user-7');
+            self::fail('Expected GeminaException');
+        } catch (GeminaException $e) {
+            self::assertStringContainsString('externalId', $e->getMessage());
+        }
+        self::assertSame([], $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+    }
+
+    // ------------------------------------------------------------------
+    // One deadline for every wait (0.19.0 review): a wait is cut to the
+    // budget left, nothing is sent after the deadline, and time spent in a
+    // request counts
+    // ------------------------------------------------------------------
+
+    public function testAFirstWaitLongerThanTheTimeoutIsCutToItAndNothingIsPolled(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->expects(self::never())->method('getDocumentProcessingResultByCorrelationId');
+        $client = $this->client($documents);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 1.0, 'initialIntervalSeconds' => 2.0]);
+            self::fail('Expected GeminaTimeoutException');
+        } catch (GeminaTimeoutException $e) {
+            self::assertNull($e->getLastResult());
+        }
+        self::assertCount(1, $this->sleeps);
+        self::assertEqualsWithDelta(1.0, $this->sleeps[0], 1e-3);
+    }
+
+    public function testAFirstWaitLongerThanTheTimeoutSendsNoReadinessQuery(): void
+    {
+        $client = $this->client(null, submitResponses: [self::queryReply('ready')]);
+
+        $error = $this->indexingError(
+            fn () => $client->waitForIndexingReady('inv-42', 'user-7', ['timeoutSeconds' => 1.0, 'initialIntervalSeconds' => 2.0]),
+        );
+
+        self::assertSame(\Gemina\Sdk\GeminaIndexingReason::TIMEOUT, $error->getReason());
+        self::assertNull($error->getLastMeta());
+        self::assertSame([], $this->httpHistory);
+        self::assertCount(1, $this->sleeps);
+        self::assertEqualsWithDelta(1.0, $this->sleeps[0], 1e-3);
+    }
+
+    /** The generated poll can't be bounded, but the time it took counts: no poll after it. */
+    public function testAPollThatOutlastsTheDeadlineIsTheLastOne(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->expects(self::once())
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->willReturnCallback(function (): DocumentProcessingResultOutDTO {
+                usleep(400_000);
+
+                return $this->processingResult('in_process');
+            });
+        $client = $this->client($documents);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 0.3, 'initialIntervalSeconds' => 0.1]);
+            self::fail('Expected GeminaTimeoutException');
+        } catch (GeminaTimeoutException $e) {
+            self::assertSame('in_process', (string) $e->getLastResult()?->getStatus());
+        }
+        self::assertEqualsWithDelta([0.1], $this->sleeps, 1e-9);
+    }
+
+    public function testASlowReadinessQueryIsBoundedByTheBudgetAndIsTheLastOne(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            static function (): Response {
+                usleep(400_000);
+
+                return self::queryReply('preparing');
+            },
+            self::queryReply('ready'),
+        ]);
+
+        $error = $this->indexingError(
+            fn () => $client->waitForIndexingReady('inv-42', 'user-7', ['timeoutSeconds' => 0.3, 'initialIntervalSeconds' => 0.1]),
+        );
+
+        self::assertSame(\Gemina\Sdk\GeminaIndexingReason::TIMEOUT, $error->getReason());
+        self::assertSame('preparing', $error->getLastMeta()?->getIndexingState());
+        self::assertCount(1, $this->httpHistory);
+        self::assertEqualsWithDelta([0.1], $this->sleeps, 1e-9);
+        // Guzzle's timeout: the 0.2 s the first wait left of the budget.
+        self::assertEqualsWithDelta(0.2, $this->httpHistory[0]['options']['timeout'] ?? null, 0.05);
+    }
+
+    /** The budget never lengthens a shorter timeout set on the caller's Guzzle client. */
+    public function testTheReadinessQueryKeepsAShorterTimeoutSetOnTheClient(): void
+    {
+        $client = $this->client(null, submitResponses: [self::queryReply('ready')], clientConfig: ['timeout' => 1.5]);
+
+        $client->waitForIndexingReady('inv-42', 'user-7');
+
+        self::assertSame(1.5, $this->httpHistory[0]['options']['timeout'] ?? null);
+    }
+
+    /**
+     * A failed attempt that ends past the deadline (a poll cut off by the
+     * budget, say) is the timeout, even as the third failure in a row.
+     *
+     * Pins a known cross-SDK difference: GeminaTimeoutException's constructor
+     * has no previous-exception slot, so the failure that ran past the
+     * deadline is not chained (getPrevious() is null).
+     */
+    public function testKnownDifferenceAFailedPollThatEndsAfterTheDeadlineIsTheTimeoutWithNoPrevious(): void
+    {
+        $documents = $this->mockDocuments();
+        $polls = 0;
+        $documents->expects(self::exactly(3))
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->willReturnCallback(static function () use (&$polls): DocumentProcessingResultOutDTO {
+                if (++$polls === 3) {
+                    usleep(400_000);
+                }
+                throw new ApiException("[503] blip {$polls}", 503, [], 'upstream connect error');
+            });
+        $client = $this->client($documents);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 0.3, 'initialIntervalSeconds' => 0.01]);
+            self::fail('Expected GeminaTimeoutException');
+        } catch (GeminaTimeoutException $e) {
+            self::assertSame(self::CORRELATION_ID, $e->getCorrelationId());
+            self::assertNull($e->getPrevious());
+        }
+    }
+
+    /** Guard (R2): the first wait honours maxIntervalSeconds too. */
+    public function testGuardTheFirstWaitIsCappedByTheMaxInterval(): void
+    {
+        $documents = $this->mockDocuments();
+        $documents->method('getDocumentProcessingResultByCorrelationId')
+            ->willReturn($this->processingResult('success'));
+        $client = $this->client($documents);
+
+        $client->waitForProcessingResult(self::CORRELATION_ID, ['initialIntervalSeconds' => 60.0, 'maxIntervalSeconds' => 5.0]);
+
+        self::assertEqualsWithDelta([5.0], $this->sleeps, 1e-9);
+    }
+
+    // ------------------------------------------------------------------
+    // The poll reads a failed body as the processing error only with a meta
+    // object (contract §2 step 4a); the API's auth and rate-limit envelopes
+    // (meta null) are transient
+    // ------------------------------------------------------------------
+
+    /** @return array<string, array{int}> */
+    public static function envelopeStatusesWhilePolling(): array
+    {
+        return ['401' => [401], '429' => [429]];
+    }
+
+    #[DataProvider('envelopeStatusesWhilePolling')]
+    public function testAnEnvelopeWithMetaNullWhilePollingIsRetriedAndTheThirdRethrown(int $status): void
+    {
+        $body = self::failedEnvelope($status === 401 ? 'AUTHENTICATION_ERROR' : 'RATE_LIMIT_ERROR', 'try again', null);
+        $errors = [
+            new ApiException("[{$status}] one", $status, [], $body),
+            new ApiException("[{$status}] two", $status, [], $body),
+            new ApiException("[{$status}] three", $status, [], $body),
+        ];
+
+        foreach (['processDocument', 'waitForProcessingResult'] as $helper) {
+            $documents = $this->mockDocuments();
+            $documents->method('createWebDocumentProcessingRequest')
+                ->willReturn($this->processingResult('pending'));
+            $polls = 0;
+            $documents->expects(self::exactly(3))
+                ->method('getDocumentProcessingResultByCorrelationId')
+                ->willReturnCallback(static function () use (&$polls, $errors): DocumentProcessingResultOutDTO {
+                    throw $errors[$polls++];
+                });
+            $client = $this->client($documents);
+
+            try {
+                $helper === 'processDocument'
+                    ? $client->processDocument($this->urlSource(), ['invoice_headers'])
+                    : $client->waitForProcessingResult(self::CORRELATION_ID);
+                self::fail("{$helper}: expected ApiException");
+            } catch (ApiException $e) {
+                self::assertSame($errors[2], $e, $helper);
+            }
+        }
+    }
+
+    /** A failed body the result model can't read keeps the native error, a transient failure. */
+    public function testAFailedPollBodyTheResultModelCantReadIsRetried(): void
+    {
+        $body = '{"status":"failed","errors":[{"error_code":"INTERNAL_ERROR"}],"meta":{"correlationId":"corr-123"},"data":null,"servedAt":"not-a-date"}';
+        $documents = $this->mockDocuments();
+        $documents->expects(self::exactly(2))
+            ->method('getDocumentProcessingResultByCorrelationId')
+            ->willReturnOnConsecutiveCalls(
+                self::throwException(new ApiException('[500] Server error', 500, [], $body)),
+                $this->processingResult('success'),
+            );
+        $client = $this->client($documents);
+
+        self::assertSame('success', (string) $client->waitForProcessingResult(self::CORRELATION_ID)->getStatus());
+    }
+
+    /** Contract §4 #12: a 401 envelope on processDocument's submit is the processing error. */
+    #[DataProvider('submitRoutes')]
+    public function testProcessDocumentSubmit401EnvelopeRaisesTheProcessingError(bool $url): void
+    {
+        $body = self::failedEnvelope('AUTHENTICATION_ERROR', 'invalid API key', null);
+        $client = $this->client($url ? null : $this->mockDocuments(), submitResponses: [self::json(401, $body)]);
+
+        try {
+            $client->processDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaProcessingException');
+        } catch (GeminaProcessingException $e) {
+            self::assertSame([401, $body], [$e->getHttpStatus(), $e->getResponseBody()]);
+            self::assertSame('AUTHENTICATION_ERROR', $e->getResult()->getErrors()[0]['error_code']);
+            self::assertInstanceOf(ApiException::class, $e->getPrevious());
+        }
+        self::assertCount(1, $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /** Contract §4 #11: three readiness-query failures in a row rethrow the last, unchanged. */
+    public function testWaitForIndexingReadyRethrowsTheThirdQueryFailureInARow(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            new Response(503, ['Content-Type' => 'text/plain'], 'upstream connect error'),
+            new Response(502, ['Content-Type' => 'text/plain'], 'bad gateway'),
+            new Response(503, ['Content-Type' => 'text/plain'], 'the third'),
+            self::queryReply('ready'),
+        ]);
+
+        try {
+            $client->waitForIndexingReady('inv-42', 'user-7');
+            self::fail('Expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame(503, $e->getCode());
+            self::assertSame('the third', $e->getResponseBody());
+        }
+        self::assertCount(3, $this->httpHistory);
+    }
+
+    // ------------------------------------------------------------------
+    // One terminal set: success, partial, empty, failed. Any other status
+    // keeps polling (R4)
+    // ------------------------------------------------------------------
+
+    public function testAnUnknownStatusWhilePollingKeepsPolling(): void
+    {
+        $unknown = json_encode(['status' => 'queued_for_review', 'meta' => ['correlationId' => self::CORRELATION_ID]], JSON_THROW_ON_ERROR);
+        $client = $this->client(null, submitResponses: [self::json(200, $unknown), self::json(200, $this->resultJson('success'))]);
+
+        $result = $client->waitForProcessingResult(self::CORRELATION_ID);
+
+        self::assertSame('success', (string) $result->getStatus());
+        self::assertCount(2, $this->httpHistory);
+    }
+
+    public function testProcessDocumentPollsAnUnknownSubmitStatusThatHasACorrelationId(): void
+    {
+        $unknown = json_encode(['status' => 'queued_for_review', 'data' => null, 'meta' => self::ACCEPTED_META], JSON_THROW_ON_ERROR);
+        $client = $this->client(null, submitResponses: [
+            self::json(202, $unknown),
+            self::json(200, $this->resultJson('success', self::ACCEPTED_CORRELATION_ID)),
+        ]);
+
+        $result = $client->processDocument($this->tempInvoicePath(), ['invoice_headers']);
+
+        self::assertSame('success', (string) $result->getStatus());
+        self::assertCount(2, $this->httpHistory);
+        self::assertSame(
+            'https://api.example.invalid/api/v1/documents/results/' . self::ACCEPTED_CORRELATION_ID,
+            (string) $this->httpHistory[1]['request']->getUri(),
+        );
+    }
+
+    public function testProcessDocumentUnknownSubmitStatusWithoutACorrelationIdIsMalformed(): void
+    {
+        $client = $this->client(null, submitResponses: [self::json(202, '{"status":"queued_for_review","data":null,"meta":{}}')]);
+
+        try {
+            $client->processDocument($this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaException');
+        } catch (GeminaException $e) {
+            self::assertSame(GeminaException::class, get_class($e));
+            self::assertStringContainsString('correlationId', $e->getMessage());
+        }
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    // ------------------------------------------------------------------
+    // A failed envelope the result model can't read is the malformed-response
+    // error, with its status and body (R6)
+    // ------------------------------------------------------------------
+
+    /** @return array<string, array{string, bool}> */
+    public static function unreadableFailedEnvelopes(): array
+    {
+        $badDate = '{"status":"failed","errors":[{"error_code":"CONFLICT_ERROR"}],"meta":null,"data":null,"servedAt":"not-a-date"}';
+        $badData = '{"status":"failed","errors":[{}],"meta":null,"data":{"extractions":1}}';
+
+        return [
+            'invalid servedAt, file' => [$badDate, false],
+            'invalid servedAt, url' => [$badDate, true],
+            'data the model refuses, file' => [$badData, false],
+            'data the model refuses, url' => [$badData, true],
+        ];
+    }
+
+    #[DataProvider('unreadableFailedEnvelopes')]
+    public function testSubmitDocumentFailedEnvelopeTheModelCantReadIsMalformed(string $body, bool $url): void
+    {
+        $error = self::assertMalformed($this->submitAgainst(self::json(409, $body), $url), 409, $body);
+
+        self::assertInstanceOf(\InvalidArgumentException::class, $error->getPrevious());
+        self::assertUnreadableDateIsChained($body, $error);
+    }
+
+    /** An unreadable date-time: the model's InvalidArgumentException chains DateTime's own error. */
+    private static function assertUnreadableDateIsChained(string $body, GeminaException $error): void
+    {
+        if (str_contains($body, 'not-a-date')) {
+            self::assertInstanceOf(\Exception::class, $error->getPrevious()?->getPrevious());
+        }
+    }
+
+    #[DataProvider('unreadableFailedEnvelopes')]
+    public function testProcessDocumentFailedEnvelopeTheModelCantReadIsMalformed(string $body, bool $url): void
+    {
+        $client = $this->client($url ? null : $this->mockDocuments(), submitResponses: [self::json(409, $body)]);
+
+        try {
+            $client->processDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaException');
+        } catch (GeminaException $e) {
+            $error = self::assertMalformed($e, 409, $body);
+            self::assertInstanceOf(\InvalidArgumentException::class, $error->getPrevious());
+            self::assertUnreadableDateIsChained($body, $error);
+        }
+    }
+
+    /** @return array<string, array{string, bool}> */
+    public static function unreadable2xxSubmitBodies(): array
+    {
+        $html = '<html>gateway</html>';
+        $badData = '{"status":"in_process","errors":[],"meta":{"correlationId":"' . self::ACCEPTED_CORRELATION_ID . '"},"data":{"extractions":1}}';
+
+        return [
+            'not JSON, file' => [$html, false],
+            'not JSON, url' => [$html, true],
+            'data the model refuses, file' => [$badData, false],
+            'data the model refuses, url' => [$badData, true],
+        ];
+    }
+
+    /** A 2xx submit body processDocument can't read is the malformed-response error, with its response. */
+    #[DataProvider('unreadable2xxSubmitBodies')]
+    public function testProcessDocument2xxSubmitBodyItCantReadIsMalformed(string $body, bool $url): void
+    {
+        $client = $this->client(null, submitResponses: [self::json(202, $body)]);
+
+        try {
+            $client->processDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaException');
+        } catch (GeminaException $e) {
+            self::assertMalformed($e, 202, $body);
+        }
+        self::assertCount(1, $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * processDocument's submit follows submitDocument's rules (contract §2,
+     * rules 1-4): a 200 failed body whose errors are not a list of objects is
+     * malformed, not the processing error.
+     */
+    #[DataProvider('submitRoutes')]
+    public function testProcessDocument200FailedWithStringErrorsIsMalformed(bool $url): void
+    {
+        $body = '{"status":"failed","data":null,"meta":{},"errors":["upstream unavailable"]}';
+        $client = $this->client(null, submitResponses: [self::json(200, $body)]);
+
+        try {
+            $client->processDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaException');
+        } catch (GeminaException $e) {
+            self::assertMalformed($e, 200, $body);
+        }
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    /** A 200 failed envelope is the processing error with its response, as in submitDocument. */
+    #[DataProvider('submitRoutes')]
+    public function testProcessDocument200FailedEnvelopeRaisesTheProcessingErrorWithItsResponse(bool $url): void
+    {
+        $body = self::failedEnvelope('PROCESSING_ERROR', 'unreadable document');
+        $client = $this->client(null, submitResponses: [self::json(200, $body)]);
+
+        try {
+            $client->processDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected GeminaProcessingException');
+        } catch (GeminaProcessingException $e) {
+            self::assertSame([200, $body], [$e->getHttpStatus(), $e->getResponseBody()]);
+            self::assertSame('PROCESSING_ERROR', $e->getResult()->getErrors()[0]['error_code']);
+        }
+        self::assertCount(1, $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+    }
+
+    // ------------------------------------------------------------------
+    // An injected Guzzle client with http_errors off (Astra 5)
+    // ------------------------------------------------------------------
+
+    /**
+     * Regression: the generated query returned the 429's FoundationDTO, read
+     * as an unexpected type on the first attempt: the 429, its headers and
+     * the two retries were lost.
+     */
+    public function testWaitForIndexingReadyRetriesA429FromAClientWithHttpErrorsOffThenRethrowsIt(): void
+    {
+        $body = self::failedEnvelope('RATE_LIMIT_ERROR', 'too many queries', null);
+        $reply = static fn (): Response => new Response(429, ['Content-Type' => 'application/json', 'Retry-After' => '7'], $body);
+        $client = $this->client(null, submitResponses: [$reply(), $reply(), $reply()], clientConfig: ['http_errors' => false]);
+
+        try {
+            $client->waitForIndexingReady('inv-42', 'user-7');
+            self::fail('Expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame(429, $e->getCode());
+            self::assertSame(['7'], $e->getResponseHeaders()['Retry-After'] ?? null);
+            self::assertSame($body, $e->getResponseBody());
+            self::assertInstanceOf(\Gemina\Sdk\Model\FoundationDTO::class, $e->getResponseObject());
+        }
+        self::assertCount(3, $this->httpHistory);
+    }
+
+    /**
+     * Regression: processDocument's URL submit ran the generated typed call,
+     * which returns a 422's HTTPValidationError when http_errors is off, read
+     * as an unexpected type: the 422 and its body were lost.
+     */
+    public function testProcessDocumentUrl422FromAClientWithHttpErrorsOffKeepsTheTypedApiException(): void
+    {
+        $body = '{"detail":[{"loc":["body","url"],"msg":"bad","type":"value_error"}]}';
+        $client = $this->client(null, submitResponses: [self::json(422, $body)], clientConfig: ['http_errors' => false]);
+
+        try {
+            $client->processDocument(new UrlSource(self::SAMPLE_URL), ['invoice_headers']);
+            self::fail('Expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame([422, $body], [$e->getCode(), $e->getResponseBody()]);
+            self::assertSame(['application/json'], $e->getResponseHeaders()['Content-Type'] ?? null);
+            self::assertInstanceOf(HTTPValidationError::class, $e->getResponseObject());
+        }
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    /**
+     * Regression: the generated poll returned a 404's FoundationDTO when
+     * http_errors is off, read as an unexpected type on the first poll.
+     */
+    public function testAPoll404FromAClientWithHttpErrorsOffIsRetriedThenRethrown(): void
+    {
+        $body = self::failedEnvelope('NOT_FOUND_ERROR', 'no such request', null);
+        $reply = static fn (): Response => self::json(404, $body);
+        $client = $this->client(null, submitResponses: [$reply(), $reply(), $reply()], clientConfig: ['http_errors' => false]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID);
+            self::fail('Expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame([404, $body], [$e->getCode(), $e->getResponseBody()]);
+            self::assertInstanceOf(\Gemina\Sdk\Model\FoundationDTO::class, $e->getResponseObject());
+        }
+        self::assertCount(3, $this->httpHistory);
+    }
+
+    // ------------------------------------------------------------------
+    // The lookup failure (round 2, S1): the poll's 404 for a correlation
+    // that is missing or not the caller's is the native HTTP error, at once
+    // ------------------------------------------------------------------
+
+    /** The API's 404 for an unknown correlation, as production sends it (no detail). */
+    private const LOOKUP_404_BODY = '{"status":"failed","meta":{"externalId":null,"correlationId":"' . self::CORRELATION_ID
+        . '","userId":null},"data":null,"errors":[{"error_code":"CORRELATION_NOT_FOUND_ERROR",'
+        . '"description":"Unable to locate the requested correlation."}],'
+        . '"servedAt":"2026-12-02T10:00:00.000000","servedAtTimestamp":1796205600.0}';
+
+    /** The lookup 404 itself: the ApiException the poll built, not the processing error. */
+    private static function assertLookup404(\Throwable $outcome): void
+    {
+        self::assertSame(ApiException::class, get_class($outcome));
+        self::assertSame([404, self::LOOKUP_404_BODY], [$outcome->getCode(), $outcome->getResponseBody()]);
+    }
+
+    public function testWaitForProcessingResultRaisesTheLookup404AtOnce(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            self::json(404, self::LOOKUP_404_BODY),
+            self::json(200, $this->resultJson('success')),
+        ]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID);
+            self::fail('Expected ApiException');
+        } catch (\Throwable $e) {
+            self::assertLookup404($e);
+        }
+        self::assertCount(1, $this->httpHistory, 'one poll; the queued success is never fetched');
+    }
+
+    public function testProcessDocumentRaisesTheLookup404OnItsFirstPollAtOnce(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            self::json(202, self::ACCEPTED_BODY),
+            self::json(404, self::LOOKUP_404_BODY),
+            self::json(200, $this->resultJson('success')),
+        ]);
+
+        try {
+            $client->processDocument(new UrlSource(self::SAMPLE_URL), ['invoice_headers']);
+            self::fail('Expected ApiException');
+        } catch (\Throwable $e) {
+            self::assertLookup404($e);
+        }
+        self::assertCount(2, $this->httpHistory, 'the submit and one poll');
+    }
+
+    /** It is the lookup error even when it arrives after the deadline, not the timeout. */
+    public function testTheLookup404ThatEndsAfterTheDeadlineIsStillTheLookup404(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            static function (): Response {
+                usleep(400_000);
+
+                return self::json(404, self::LOOKUP_404_BODY);
+            },
+        ]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 0.3, 'initialIntervalSeconds' => 0.01]);
+            self::fail('Expected ApiException');
+        } catch (\Throwable $e) {
+            self::assertLookup404($e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // The credential rejection (round 3, #1): the poll's 403 for a rejected
+    // API key is the native HTTP error, at once, like the lookup 404. Its
+    // meta is an object with null fields, so the failed-result reading alone
+    // took it for the processing error.
+    // ------------------------------------------------------------------
+
+    /** The API's 403 for a revoked or unknown key, as production sends it (no detail). */
+    private const REVOKED_KEY_403_BODY = '{"servedAt":"2026-12-02T10:00:00.000000","servedAtTimestamp":1796205600.0,'
+        . '"createdAt":null,"createdAtTimestamp":null,"status":"failed",'
+        . '"meta":{"externalId":null,"correlationId":null,"userId":null},"data":null,'
+        . '"errors":[{"error_code":"ACCESS_DENIED_ERROR","description":"Access Denied: API Key has been revoked or expired.'
+        . ' Create a key at https://console.gemina.co/api-keys"}]}';
+
+    /** The API's 403 for a source IP outside the key's allowlist: the same envelope, another code. */
+    private const IP_NOT_ALLOWED_403_BODY = '{"servedAt":"2026-12-02T10:00:00.000000","servedAtTimestamp":1796205600.0,'
+        . '"createdAt":null,"createdAtTimestamp":null,"status":"failed",'
+        . '"meta":{"externalId":null,"correlationId":null,"userId":null},"data":null,'
+        . '"errors":[{"error_code":"IP_NOT_ALLOWED","description":"IP Not Allowed: Access Denied: source IP not in this API'
+        . ' key\'s IP allowlist. Add the IP to the allowlist or disable it. Manage keys at https://console.gemina.co/api-keys"}]}';
+
+    /** @return array<string, array{string}> */
+    public static function credentialRejections(): array
+    {
+        return ['revoked key' => [self::REVOKED_KEY_403_BODY], 'IP not allowed' => [self::IP_NOT_ALLOWED_403_BODY]];
+    }
+
+    /** The credential rejection itself: the ApiException the poll built, not the processing error. */
+    private static function assertCredentialRejection(\Throwable $outcome, string $body): void
+    {
+        self::assertSame(ApiException::class, get_class($outcome), $outcome->getMessage());
+        self::assertSame([403, $body], [$outcome->getCode(), $outcome->getResponseBody()]);
+    }
+
+    #[DataProvider('credentialRejections')]
+    public function testWaitForProcessingResultRaisesTheCredentialRejection403AtOnce(string $body): void
+    {
+        $client = $this->client(null, submitResponses: [
+            self::json(403, $body),
+            self::json(200, $this->resultJson('success')),
+        ]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID);
+            self::fail('Expected ApiException');
+        } catch (\Throwable $e) {
+            self::assertCredentialRejection($e, $body);
+        }
+        self::assertCount(1, $this->httpHistory, 'one poll; the queued success is never fetched');
+    }
+
+    #[DataProvider('credentialRejections')]
+    public function testProcessDocumentRaisesTheCredentialRejection403OnItsFirstPollAtOnce(string $body): void
+    {
+        $client = $this->client(null, submitResponses: [
+            self::json(202, self::ACCEPTED_BODY),
+            self::json(403, $body),
+            self::json(200, $this->resultJson('success')),
+        ]);
+
+        try {
+            $client->processDocument(new UrlSource(self::SAMPLE_URL), ['invoice_headers']);
+            self::fail('Expected ApiException');
+        } catch (\Throwable $e) {
+            self::assertCredentialRejection($e, $body);
+        }
+        self::assertCount(2, $this->httpHistory, 'the submit and one poll');
+    }
+
+    /** Guard: a failed result served as 403 under another code is still the processing error. */
+    public function testGuardAFailedResultServedAs403UnderAnotherCodeIsTheProcessingError(): void
+    {
+        $client = $this->client(null, submitResponses: [
+            self::json(403, self::failedEnvelope('EXTRACTION_ERROR', 'could not read the document')),
+            self::json(200, $this->resultJson('success')),
+        ]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID);
+            self::fail('Expected GeminaProcessingException');
+        } catch (GeminaProcessingException $e) {
+            self::assertSame(self::ACCEPTED_CORRELATION_ID, $e->getResult()->getMeta()?->getCorrelationId());
+        }
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    /** Guard: a 403 without the envelope (a proxy's page) stays transient: the third is rethrown. */
+    public function testGuardA403WithoutTheEnvelopeIsRetriedAndTheThirdRethrown(): void
+    {
+        $page = static fn (int $n): Response => new Response(403, ['Content-Type' => 'text/html'], "<html>Forbidden {$n}</html>");
+        $client = $this->client(null, submitResponses: [$page(1), $page(2), $page(3), self::json(200, $this->resultJson('success'))]);
+
+        try {
+            $client->waitForProcessingResult(self::CORRELATION_ID);
+            self::fail('Expected ApiException');
+        } catch (\Throwable $e) {
+            self::assertSame(ApiException::class, get_class($e), $e->getMessage());
+            self::assertSame([403, '<html>Forbidden 3</html>'], [$e->getCode(), $e->getResponseBody()]);
+        }
+        self::assertCount(3, $this->httpHistory);
+    }
+
+    // ------------------------------------------------------------------
+    // A readiness query answered 200 with no meta (round 2, S2)
+    // ------------------------------------------------------------------
+
+    /** @return array<string, array{string}> */
+    public static function readinessBodiesWithoutMeta(): array
+    {
+        return ['no meta key' => ['{"items":[]}'], 'JSON null' => ['null']];
+    }
+
+    #[DataProvider('readinessBodiesWithoutMeta')]
+    public function testAReadinessQueryAnswered200WithoutMetaIsMalformedAfterOneQuery(string $body): void
+    {
+        $client = $this->client(null, submitResponses: [self::json(200, $body), self::queryReply('ready')]);
+
+        try {
+            $client->waitForIndexingReady('inv-42', 'user-7');
+            self::fail('Expected GeminaException');
+        } catch (\Throwable $e) {
+            self::assertSame(GeminaException::class, get_class($e));
+            self::assertSame('Malformed server response: the retrieval query response has no meta.', $e->getMessage());
+        }
+        self::assertCount(1, $this->httpHistory);
+    }
+
+    /** The facade's own poll is bounded by the budget left, as the readiness query is. */
+    public function testThePollIsBoundedByTheBudgetLeft(): void
+    {
+        $client = $this->client(null, submitResponses: [self::json(200, $this->resultJson('success'))]);
+
+        $client->waitForProcessingResult(self::CORRELATION_ID, ['timeoutSeconds' => 10.0]);
+
+        self::assertSame(
+            'https://api.example.invalid/api/v1/documents/results/' . self::CORRELATION_ID,
+            (string) $this->httpHistory[0]['request']->getUri(),
+        );
+        self::assertEqualsWithDelta(8.0, $this->httpHistory[0]['options']['timeout'] ?? null, 0.05);
+    }
+
+    /** Guard: submitDocument already reads the status first, whatever the client's http_errors. */
+    #[DataProvider('submitRoutes')]
+    public function testGuardSubmitDocument422FromAClientWithHttpErrorsOffKeepsTheTypedApiException(bool $url): void
+    {
+        $body = '{"detail":[{"loc":["body","url"],"msg":"bad","type":"value_error"}]}';
+        $client = $this->client(null, submitResponses: [self::json(422, $body)], clientConfig: ['http_errors' => false]);
+
+        try {
+            $client->submitDocument($url ? new UrlSource(self::SAMPLE_URL) : $this->tempInvoicePath(), ['invoice_headers']);
+            self::fail('Expected ApiException');
+        } catch (ApiException $e) {
+            self::assertSame([422, $body], [$e->getCode(), $e->getResponseBody()]);
+            self::assertInstanceOf(HTTPValidationError::class, $e->getResponseObject());
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Resuming with a saved correlation id (R7, R8)
+    // ------------------------------------------------------------------
+
+    public function testTheTimeoutErrorSaysToResumeWithWaitForProcessingResult(): void
+    {
+        $error = new GeminaTimeoutException(self::CORRELATION_ID);
+
+        self::assertStringContainsString('waitForProcessingResult', $error->getMessage());
+        self::assertStringContainsString(self::CORRELATION_ID, $error->getMessage());
+    }
+
+    public function testWaitForProcessingResultRejectsAnEmptyCorrelationIdBeforeAnyRequest(): void
+    {
+        $client = $this->client(null);
+
+        try {
+            $client->waitForProcessingResult('');
+            self::fail('Expected GeminaException');
+        } catch (GeminaException $e) {
+            self::assertSame(GeminaException::class, get_class($e));
+            self::assertStringContainsString('correlationId', $e->getMessage());
+        }
+        self::assertSame([], $this->httpHistory);
+        self::assertSame([], $this->sleeps);
+    }
+
+    /**
+     * @param array<string, mixed> $value
+     * @return array<string, mixed> $value with its keys sorted, recursively
+     */
+    private function sortedKeys(array $value): array
+    {
+        ksort($value);
+        foreach ($value as $key => $item) {
+            if (is_array($item)) {
+                $value[$key] = $this->sortedKeys($item);
+            }
+        }
+
+        return $value;
+    }
+
+    // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
 
@@ -1097,14 +2310,16 @@ final class GeminaClientTest extends TestCase
     /**
      * @param DocumentApi|null $documents a mocked generated API, or null to run
      *        the real generated DocumentApi over the same mocked HTTP stack
-     * @param list<Response> $submitResponses queued HTTP responses for the
+     * @param list<Response|callable> $submitResponses queued HTTP responses for the
      *        hand-rolled multipart submit (and, with $documents null, for the
      *        generated API's requests too)
+     * @param array<string, mixed> $clientConfig further Guzzle client options
      */
     private function client(
         ?DocumentApi $documents,
         float $randomValue = 0.5,
         array $submitResponses = [],
+        array $clientConfig = [],
     ): GeminaClient {
         $this->sleeps = [];
         $this->httpHistory = [];
@@ -1113,7 +2328,7 @@ final class GeminaClientTest extends TestCase
         $handlerStack->push(Middleware::history($this->httpHistory));
 
         return new GeminaClient('test-api-key', 'https://api.example.invalid', [
-            'httpClient' => new Client(['handler' => $handlerStack]),
+            'httpClient' => new Client(['handler' => $handlerStack] + $clientConfig),
             'apis' => $documents !== null ? ['documents' => $documents] : [],
             'sleeper' => function (float $seconds): void {
                 $this->sleeps[] = $seconds;

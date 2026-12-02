@@ -1,11 +1,18 @@
 package co.gemina.sdk;
 
+import java.lang.reflect.Type;
 import java.net.URI;
+import java.time.DateTimeException;
 import java.util.List;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+import com.google.gson.JsonParseException;
 
 import co.gemina.sdk.generated.ApiClient;
 import co.gemina.sdk.generated.ApiException;
@@ -23,6 +30,11 @@ import co.gemina.sdk.generated.model.ChatQueryOutDTO;
 import co.gemina.sdk.generated.model.AddExtractionsInDTO;
 import co.gemina.sdk.generated.model.DocumentAddExtractionsOutDTO;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
+import co.gemina.sdk.generated.model.QueryMetaDTO;
+import co.gemina.sdk.generated.model.QueryMetaDTO.IndexingStateEnum;
+import co.gemina.sdk.generated.model.RetrievalFiltersDTO;
+import co.gemina.sdk.generated.model.RetrievalQueryInDTO;
+import co.gemina.sdk.generated.model.RetrievalQueryOutDTO;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.WebDocumentUploadInDTO;
@@ -417,9 +429,14 @@ public class GeminaClient {
      * whose body is not a terminal {@code failed} result counts as a failed
      * attempt but polling continues on the same backoff schedule and overall
      * deadline. After 3 consecutive such failures the last error is rethrown
-     * unchanged; any successful poll resets the counter. Submit errors are
-     * never retried (nothing was accepted yet) — they pass through
-     * unwrapped.</p>
+     * unchanged; any successful poll resets the counter. Two answers are not
+     * transient, and the first one is rethrown unchanged: the API's lookup
+     * failure (HTTP 404 with {@code CORRELATION_NOT_FOUND_ERROR}: a
+     * correlation that is missing or not this API key's) and its rejection
+     * of the API key (HTTP 403 with {@code ACCESS_DENIED_ERROR}: revoked,
+     * unknown or not allowed to call; or {@code IP_NOT_ALLOWED}: the IP is
+     * outside the key's allowlist). Submit errors are never retried
+     * (nothing was accepted yet) — they pass through unwrapped.</p>
      *
      * <ul>
      *   <li>{@code success} / {@code partial} / {@code empty} — the result is
@@ -429,6 +446,16 @@ public class GeminaClient {
      *       the full result.</li>
      *   <li>Deadline exceeded — throws {@link GeminaTimeoutException} carrying
      *       the {@code correlationId} and the last seen result.</li>
+     *   <li>The submit is {@link #submitDocument}'s, read by the same rule:
+     *       the API's failed envelope ({@code status: "failed"} with an
+     *       {@code errors} list of objects), whatever the HTTP status (a 409
+     *       conflict, a 401, a 429), throws {@link GeminaProcessingException}
+     *       with the response's {@link GeminaException#getHttpStatus()} and
+     *       {@link GeminaException#getResponseBody()} (and, outside 200–299,
+     *       the generated client's {@link ApiException} for it as its cause);
+     *       a 2xx body that is not a result throws the malformed-response
+     *       {@link GeminaException} with the status and body; any other
+     *       status outside 200–299 throws that {@link ApiException}.</li>
      * </ul>
      *
      * @param source          the document (file or URL)
@@ -443,31 +470,14 @@ public class GeminaClient {
         checkSubmitArguments(source, extractionTypes);
         ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
 
-        long startNanos = System.nanoTime();
-        DocumentProcessingResultOutDTO result;
-        try {
-            result = submit(source, extractionTypes, opts);
-        } catch (ApiException e) {
-            throwIfFailedResult(e);
-            throw e;
+        long startNanos = System.nanoTime(); // the timeout covers the submit and the poll
+        // submitDocument raises a failed submit and returns either a successful
+        // terminal result or one that carries meta.correlationId.
+        DocumentProcessingResultOutDTO accepted = submitDocument(source, extractionTypes, opts);
+        if (isTerminal(accepted)) {
+            return accepted;
         }
-
-        ResponseStatus status = result.getStatus();
-        if (status == ResponseStatus.FAILED) {
-            throw new GeminaProcessingException(result);
-        }
-        if (status == ResponseStatus.SUCCESS
-                || status == ResponseStatus.PARTIAL
-                || status == ResponseStatus.EMPTY) {
-            return result;
-        }
-
-        UUID correlationId = result.getMeta() != null ? result.getMeta().getCorrelationId() : null;
-        if (correlationId == null) {
-            throw new GeminaException(
-                    "Malformed server response: non-terminal result without meta.correlationId");
-        }
-        return pollUntilTerminal(correlationId, result, opts, startNanos);
+        return pollUntilTerminal(accepted.getMeta().getCorrelationId(), accepted, opts, startNanos);
     }
 
     /** {@link #submitDocument(GeminaDocumentSource, List, ProcessDocumentOptions)} with default options. */
@@ -551,7 +561,11 @@ public class GeminaClient {
      * {@link GeminaTimeoutException}. The add-on request itself is never retried
      * — a rejected request (404 unknown document, 409 type already present, 410
      * content purged, 422 {@code custom_template} without a template, 429 out of
-     * credits / over quota) surfaces as {@link ApiException}.
+     * credits / over quota) surfaces as {@link ApiException}, and a 2xx response
+     * without a readable {@code pollCorrelationId} as the malformed-response
+     * {@link GeminaException} with its status and body. The add-on request is
+     * the document group's {@code addDocumentExtractionsCall}, read by this
+     * method itself.
      *
      * @param documentId      the stored document's id
      * @param extractionTypes non-empty list of types to add
@@ -581,109 +595,393 @@ public class GeminaClient {
                 .correction(opts.getCorrection())
                 .includeCoordinates(opts.getIncludeCoordinates());
 
-        // The add-on POST dispatches async work; it never returns a terminal
-        // failed processing result inline. Every ApiException here is an
-        // endpoint rejection (404/409/410/422/429) — propagate it unchanged
-        // rather than misreading a generic error envelope (which also carries
-        // status=failed) as a processing failure.
-        DocumentAddExtractionsOutDTO submitted = documents().addDocumentExtractions(documentId, body);
+        // A rejection is the ApiException as the generated client builds it,
+        // never a processing failure; a 2xx body that is not a result is malformed.
+        DocumentAddExtractionsOutDTO submitted = SubmitResponses.acceptAddExtractions(
+                SubmitResponses.execute(documents().addDocumentExtractionsCall(documentId, body, null)));
         // The add-on's pollCorrelationId is the document's owning correlation,
         // so the existing results endpoint and poll loop apply unchanged.
         return pollUntilTerminal(submitted.getPollCorrelationId(), null, opts, startNanos);
     }
 
+    /** {@link #waitForProcessingResult(UUID, ProcessDocumentOptions)} with default options. */
+    public DocumentProcessingResultOutDTO waitForProcessingResult(UUID correlationId) throws ApiException {
+        return waitForProcessingResult(correlationId, null);
+    }
+
     /**
-     * Polls {@code GET /v1/documents/results/{correlationId}} with jittered
-     * exponential backoff until a terminal status. Shared by
-     * {@link #processDocument} and {@link #addExtractionsAndWait}.
-     * {@code initialResult} seeds the value carried by
-     * {@link GeminaTimeoutException} when the deadline passes before the first
-     * successful poll — the submit result for uploads, {@code null} for the
-     * add-on path (whose submit response is a document view, not a processing
-     * result). {@code startNanos} is the caller's submit time, so the timeout
-     * covers submit + poll.
+     * Wait on a request submitted earlier, by its saved correlation id (from
+     * {@link #submitDocument}, or a {@link GeminaTimeoutException}), and return
+     * its terminal result. Nothing is submitted: this is
+     * {@link #processDocument}'s poll alone, with a deadline that starts now.
+     *
+     * <p>The first {@code GET /v1/documents/results/{correlationId}} comes
+     * after the first wait; the waits, the terminal statuses, the retried
+     * transient failures and the timeout are exactly {@link #processDocument}'s.
+     * Reuses {@link ProcessDocumentOptions} for its polling knobs (timeout,
+     * intervals, sleeper, random); its submission fields are ignored.</p>
+     *
+     * @param correlationId the request's {@code meta.correlationId}
+     * @param options       polling knobs, or {@code null} for defaults
+     * @return the terminal result ({@code success}, {@code partial} or {@code empty})
+     * @throws GeminaProcessingException the request ended {@code failed}
+     * @throws GeminaTimeoutException    the deadline passed; carries the id and
+     *                                   the last polled result ({@code null} if no poll succeeded)
+     * @throws ApiException              3 consecutive poll failures: the last one, unchanged;
+     *                                   or, at once, the API's lookup failure (HTTP 404
+     *                                   {@code CORRELATION_NOT_FOUND_ERROR}: an id that is
+     *                                   missing or not this API key's) or its rejection of
+     *                                   the API key (HTTP 403 {@code ACCESS_DENIED_ERROR} or
+     *                                   {@code IP_NOT_ALLOWED})
+     */
+    public DocumentProcessingResultOutDTO waitForProcessingResult(
+            UUID correlationId, ProcessDocumentOptions options) throws ApiException {
+        if (correlationId == null) {
+            throw new IllegalArgumentException("correlationId must not be null");
+        }
+        ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
+        return pollUntilTerminal(correlationId, null, opts, System.nanoTime());
+    }
+
+    /**
+     * {@link #waitForIndexingReady(String, String, ProcessDocumentOptions)}
+     * from a client whose session token is pinned to the end user the
+     * document was uploaded with: the token supplies that end user, so no
+     * {@code endUserId} is sent. Default options.
+     *
+     * @param externalId the document's {@code externalId}, non-empty
+     */
+    public QueryMetaDTO waitForIndexingReady(String externalId) throws ApiException {
+        return waitForIndexingReady(externalId, null, null);
+    }
+
+    /** {@link #waitForIndexingReady(String, String, ProcessDocumentOptions)} with default options. */
+    public QueryMetaDTO waitForIndexingReady(String externalId, String endUserId) throws ApiException {
+        return waitForIndexingReady(externalId, endUserId, null);
+    }
+
+    /**
+     * Wait until a document can be searched and asked about: until the
+     * retrieval scope of one exact {@code externalId} and {@code endUserId}
+     * reads {@code ready}, and return that query's meta.
+     *
+     * <p>Each attempt is one structured {@code retrieval().retrievalQuery}
+     * with {@code limit: 1} and exactly those two filters, and counts against
+     * the retrieval rate limit. Readiness covers that scope only: every
+     * document with that {@code externalId} and {@code endUserId} has finished
+     * processing and has its search vectors. The document's end user is the
+     * one its upload stored, so upload it with {@code endUserId} (the document
+     * submits take it from the request). The API reports readiness only when
+     * the query has an end user: pass the same {@code endUserId} here, or
+     * pass {@code null} only when this client's session token is pinned to
+     * that end user, which then supplies it to the query. A document uploaded
+     * without an {@code endUserId} is never in a scope, and a scope no
+     * document matches reads {@code preparing} until the timeout.</p>
+     *
+     * <p>The waits, the deadline and the retried transient failures are
+     * {@link #processDocument}'s poll's: a query that fails 3 times in a row
+     * (a 429 or 403 included) rethrows the last {@link ApiException}
+     * unchanged. Reuses {@link ProcessDocumentOptions} for its polling knobs;
+     * its submission fields are ignored.</p>
+     *
+     * @param externalId the document's {@code externalId}, non-empty
+     * @param endUserId  the {@code endUserId} the document was uploaded with,
+     *                   or {@code null} on a client whose session token is pinned to it
+     * @param options    polling knobs, or {@code null} for defaults
+     * @return the meta of the query that read {@code ready}
+     * @throws GeminaIndexingException {@code unavailable} (readiness failed for
+     *         the scope; ordinary search over results already indexed may still
+     *         work), {@code no_state} (no end user in effect),
+     *         {@code unknown_state}, or {@code timeout}; see {@link GeminaIndexingReason}
+     * @throws GeminaException         a query response without {@code meta}, or
+     *         one the query model can't read (malformed server response)
+     * @throws ApiException            3 consecutive query failures: the last one, unchanged
+     */
+    public QueryMetaDTO waitForIndexingReady(String externalId, String endUserId, ProcessDocumentOptions options)
+            throws ApiException {
+        if (externalId == null || externalId.isEmpty()) {
+            throw new IllegalArgumentException("externalId must be a non-empty string");
+        }
+        ProcessDocumentOptions opts = options != null ? options : ProcessDocumentOptions.defaults();
+        long startNanos = System.nanoTime();
+        RetrievalQueryInDTO query = new RetrievalQueryInDTO()
+                .mode(RetrievalQueryInDTO.ModeEnum.STRUCTURED)
+                .limit(1)
+                .filters(new RetrievalFiltersDTO().externalId(externalId).endUserId(endUserId));
+        String scope = indexingScope(externalId, endUserId);
+        return pollUntil(
+                budgetNanos -> queryMeta(query, budgetNanos),
+                failure -> false,
+                meta -> isIndexingReady(meta, scope, externalId, endUserId),
+                null,
+                lastMeta -> new GeminaIndexingException(GeminaIndexingReason.TIMEOUT,
+                        "Timed out waiting for " + scope + " to become searchable; it is still preparing",
+                        externalId, endUserId, lastMeta),
+                "indexing (" + scope + ")",
+                opts,
+                startNanos);
+    }
+
+    private static String indexingScope(String externalId, String endUserId) {
+        return endUserId != null
+                ? "externalId=" + externalId + ", endUserId=" + endUserId
+                : "externalId=" + externalId + " (endUserId from the pinned session token)";
+    }
+
+    /**
+     * One readiness query, cut off when {@code budgetNanos} runs out, and its
+     * meta. A response without {@code meta}, or one the query model can't
+     * read, is a malformed server response and ends the wait at once.
+     */
+    private QueryMetaDTO queryMeta(RetrievalQueryInDTO query, long budgetNanos) throws ApiException {
+        RetrievalApi api = retrieval();
+        okhttp3.Call call = api.retrievalQueryCall(query, null);
+        RetrievalQueryOutDTO response;
+        try {
+            response = executeWithin(api.getApiClient(), call, RetrievalQueryOutDTO.class, budgetNanos);
+        } catch (JsonParseException | IllegalArgumentException | ClassCastException
+                | DateTimeException modelRejected) {
+            throw SubmitResponses.malformed("the query model can't read the retrieval query response "
+                    + "(it has no meta, or a field the model rejects)", modelRejected);
+        }
+        if (response == null || response.getMeta() == null) {
+            throw SubmitResponses.malformed("the retrieval query response has no meta", null);
+        }
+        return response.getMeta();
+    }
+
+    /**
+     * {@code true} for {@code ready}, {@code false} for {@code preparing};
+     * every other state ends the wait with a {@link GeminaIndexingException}.
+     */
+    private static boolean isIndexingReady(QueryMetaDTO meta, String scope, String externalId, String endUserId) {
+        IndexingStateEnum state = meta.getIndexingState();
+        if (state == IndexingStateEnum.READY) {
+            return true;
+        }
+        if (state == IndexingStateEnum.PREPARING) {
+            return false;
+        }
+        if (state == IndexingStateEnum.UNAVAILABLE) {
+            throw new GeminaIndexingException(GeminaIndexingReason.UNAVAILABLE,
+                    "Readiness failed for " + scope + " (indexingState unavailable: a failed extraction, "
+                            + "no indexable content, or indexing skipped); ordinary search over results "
+                            + "already indexed may still work",
+                    externalId, endUserId, meta);
+        }
+        if (state == null) {
+            throw new GeminaIndexingException(GeminaIndexingReason.NO_STATE,
+                    "The query for " + scope + " reported no indexingState: the API reports it only for an "
+                            + "exact externalId with an endUserId. Pass endUserId, or use a session token "
+                            + "pinned to an end user",
+                    externalId, endUserId, meta);
+        }
+        throw new GeminaIndexingException(GeminaIndexingReason.UNKNOWN_STATE,
+                "The query for " + scope + " reported an indexingState this SDK doesn't know ("
+                        + state + "); a newer SDK may read it",
+                externalId, endUserId, meta);
+    }
+
+    /**
+     * Polls {@code GET /v1/documents/results/{correlationId}} until a terminal
+     * status. Shared by {@link #processDocument}, {@link #addExtractionsAndWait}
+     * and {@link #waitForProcessingResult}. {@code initialResult} seeds the
+     * value carried by {@link GeminaTimeoutException} when the deadline passes
+     * before the first successful poll — the submit result for uploads,
+     * {@code null} otherwise. {@code startNanos} is when the caller's deadline
+     * started (before the submit, for uploads, so the timeout covers submit +
+     * poll).
      */
     private DocumentProcessingResultOutDTO pollUntilTerminal(
             UUID correlationId,
             DocumentProcessingResultOutDTO initialResult,
             ProcessDocumentOptions opts,
             long startNanos) throws ApiException {
-        long timeoutMillis = (long) (opts.getTimeoutSeconds() * 1000.0);
+        DocumentProcessingResultOutDTO result = pollUntil(
+                budgetNanos -> {
+                    DocumentApi api = documents();
+                    okhttp3.Call call = api.getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+                    try {
+                        return executeWithin(api.getApiClient(), call, DocumentProcessingResultOutDTO.class,
+                                budgetNanos);
+                    } catch (ApiException e) {
+                        if (!SubmitResponses.isFinalPollFailure(e)) {
+                            throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
+                        }
+                        throw e;
+                    }
+                },
+                SubmitResponses::isFinalPollFailure,
+                GeminaClient::isTerminal,
+                initialResult,
+                lastResult -> new GeminaTimeoutException(correlationId, lastResult),
+                "document processing (correlationId=" + correlationId + ")",
+                opts,
+                startNanos);
+        if (result.getStatus() == ResponseStatus.FAILED) {
+            throw new GeminaProcessingException(result);
+        }
+        return result;
+    }
+
+    private static boolean isTerminal(DocumentProcessingResultOutDTO result) {
+        if (result == null) {
+            return false;
+        }
+        ResponseStatus status = result.getStatus();
+        return status == ResponseStatus.FAILED
+                || status == ResponseStatus.SUCCESS
+                || status == ResponseStatus.PARTIAL
+                || status == ResponseStatus.EMPTY;
+    }
+
+    /**
+     * One attempt of a wait, given the nanoseconds left before the deadline
+     * (more than 0); its {@link ApiException} counts as a transient failure.
+     */
+    @FunctionalInterface
+    private interface PollAttempt<T> {
+        T poll(long budgetNanos) throws ApiException;
+    }
+
+    /**
+     * Sends one request of a wait on {@code client}, as the generated typed
+     * method sends it, with OkHttp's whole-call timeout cut to
+     * {@code budgetNanos}: a request still running at the deadline is cut
+     * off and fails with an {@link ApiException}, like any failed attempt.
+     * A shorter call timeout the client already set is kept; {@code 0} (none)
+     * takes the budget.
+     */
+    private static <T> T executeWithin(ApiClient client, okhttp3.Call call, Type returnType, long budgetNanos)
+            throws ApiException {
+        long configuredNanos = call.timeout().timeoutNanos(); // the OkHttp client's callTimeout
+        call.timeout().timeout(configuredNanos > 0 ? Math.min(configuredNanos, budgetNanos) : budgetNanos,
+                TimeUnit.NANOSECONDS);
+        return client.<T>execute(call, returnType).getData();
+    }
+
+    /**
+     * The waits' one schedule. Elapsed time is the real (monotonic) time since
+     * {@code startNanos} plus, for each wait, the part of it the
+     * {@link Sleeper} did not really spend (none in production; a fake
+     * Sleeper's whole wait, so tests stay deterministic). Each round: if the
+     * deadline has passed, the timeout error; else wait the nominal interval
+     * (starting at {@code initialIntervalSeconds}, growing x1.5 per attempt,
+     * capped at {@code maxIntervalSeconds}) times a random jitter factor in
+     * [0.8, 1.2], cut to the time left; then, if the deadline has passed, the
+     * timeout error, so nothing is sent after it; else one attempt, cut off by
+     * OkHttp when the time left runs out. An {@link ApiException} from the
+     * attempt that {@code isFinalFailure} accepts is rethrown unchanged at
+     * once. Any other one ends the wait as the timeout error (with the failure as its
+     * cause) when the deadline has passed by then; otherwise it is a
+     * transient failure: the wait goes on with the same schedule and
+     * deadline, and the 3rd in a row is rethrown unchanged; any other
+     * exception propagates at once. A successful attempt resets the count and
+     * is returned when {@code isFinal} accepts it ({@code isFinal} may throw
+     * to end the wait with an error).
+     *
+     * @param isFinalFailure which attempt failures end the wait at once, unchanged
+     * @param initial    the value the timeout carries if no attempt succeeds
+     * @param timeout    builds the error for the deadline, from the last value
+     * @param waitingFor what is awaited, for the interruption message
+     * @param startNanos when the deadline started
+     */
+    private <T> T pollUntil(
+            PollAttempt<T> attempt,
+            Predicate<ApiException> isFinalFailure,
+            Predicate<T> isFinal,
+            T initial,
+            Function<T, GeminaException> timeout,
+            String waitingFor,
+            ProcessDocumentOptions opts,
+            long startNanos) throws ApiException {
+        long timeoutNanos = (long) (opts.getTimeoutSeconds() * 1e9);
+        // ProcessDocumentOptions refuses an initial interval above the cap, so
+        // the first wait honours maxIntervalSeconds too.
         double intervalSeconds = opts.getInitialIntervalSeconds();
-        long virtualElapsedMillis = 0; // sum of requested waits; keeps fake-Sleeper tests deterministic
+        long unsleptNanos = 0; // requested wait a fake Sleeper did not really spend
         Random random = opts.getRandom();
-        int consecutivePollFailures = 0;
-        DocumentProcessingResultOutDTO result = initialResult;
+        int consecutiveFailures = 0;
+        T last = initial;
 
         while (true) {
-            if (result != null) {
-                ResponseStatus status = result.getStatus();
-                if (status == ResponseStatus.FAILED) {
-                    throw new GeminaProcessingException(result);
-                }
-                if (status == ResponseStatus.SUCCESS
-                        || status == ResponseStatus.PARTIAL
-                        || status == ResponseStatus.EMPTY) {
-                    return result;
-                }
-            }
-
-            long realElapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
-            long elapsedMillis = Math.max(realElapsedMillis, virtualElapsedMillis);
-            if (elapsedMillis >= timeoutMillis) {
-                throw new GeminaTimeoutException(correlationId, result);
+            long remainingNanos = timeoutNanos - elapsedNanos(startNanos, unsleptNanos);
+            if (remainingNanos <= 0) {
+                throw timeout.apply(last);
             }
 
             double jitter = JITTER_MIN + random.nextDouble() * JITTER_SPAN;
-            long waitMillis = Math.round(intervalSeconds * jitter * 1000.0);
+            // Rounded up, so a wait cut to the time left reaches the deadline.
+            long waitMillis = Math.min(Math.round(intervalSeconds * jitter * 1000.0), ceilMillis(remainingNanos));
+            long sleepStarted = System.nanoTime();
             try {
                 opts.getSleeper().sleep(waitMillis);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw new GeminaException("Interrupted while waiting for document processing "
-                        + "(correlationId=" + correlationId + ")", e);
+                throw new GeminaException("Interrupted while waiting for " + waitingFor, e);
             }
-            virtualElapsedMillis += waitMillis;
+            unsleptNanos += Math.max(0, TimeUnit.MILLISECONDS.toNanos(waitMillis) - (System.nanoTime() - sleepStarted));
             intervalSeconds = Math.min(intervalSeconds * BACKOFF_MULTIPLIER, opts.getMaxIntervalSeconds());
 
+            remainingNanos = timeoutNanos - elapsedNanos(startNanos, unsleptNanos);
+            if (remainingNanos <= 0) {
+                throw timeout.apply(last); // never a request after the deadline
+            }
+
+            T polled;
             try {
-                result = documents().getDocumentProcessingResultByCorrelationId(correlationId);
-                consecutivePollFailures = 0; // successful poll resets the counter
+                polled = attempt.poll(remainingNanos);
             } catch (ApiException e) {
-                throwIfFailedResult(e); // terminal failed-result body -> GeminaProcessingException, never retried
-                // Transient poll failure (connection error / 5xx with a
-                // non-result body): the document is already submitted, so keep
-                // polling on the same backoff schedule and overall deadline.
-                consecutivePollFailures++;
-                if (consecutivePollFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
+                if (isFinalFailure.test(e)) {
+                    throw e; // not a transient failure, whenever it comes
+                }
+                // A failure at the deadline (the attempt cut off by its
+                // budget, say) ends the wait as the timeout, the failure its cause.
+                if (elapsedNanos(startNanos, unsleptNanos) >= timeoutNanos) {
+                    GeminaException expired = timeout.apply(last);
+                    expired.initCause(e);
+                    throw expired;
+                }
+                // Transient failure (connection error / 5xx with a non-result
+                // body): keep going on the same backoff schedule and overall
+                // deadline; the 3rd in a row is rethrown unchanged.
+                consecutiveFailures++;
+                if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
                     throw e;
                 }
+                continue;
+            }
+            consecutiveFailures = 0; // a successful attempt resets the counter
+            last = polled;
+            if (isFinal.test(polled)) {
+                return polled;
             }
         }
     }
 
+    /** The wait's elapsed time: real time since {@code startNanos} plus the waits not really spent. */
+    private static long elapsedNanos(long startNanos, long unsleptNanos) {
+        return System.nanoTime() - startNanos + unsleptNanos;
+    }
+
+    private static long ceilMillis(long nanos) {
+        return (nanos + 999_999L) / 1_000_000L;
+    }
+
     /**
-     * The API serves a terminally-failed processing result as an HTTP 500
-     * whose body IS a {@code DocumentProcessingResultOutDTO} with
-     * {@code status=failed} — the generated client surfaces that as an
-     * {@link ApiException} before our terminal handling. If the error body
-     * parses as such a failed result, surface it as
-     * {@link GeminaProcessingException}; anything else simply returns so the
-     * caller can rethrow the original {@link ApiException} unchanged.
+     * The poll's mapping. The API serves a terminally-failed processing
+     * result as an HTTP 500 whose body IS a {@code DocumentProcessingResultOutDTO}
+     * with {@code status=failed} — the generated client surfaces that as an
+     * {@link ApiException} before our terminal handling. Such a body becomes
+     * {@link GeminaProcessingException}; any other body, the API's generic
+     * error envelope with {@code meta: null} (a 401 or 429) included, simply
+     * returns so the caller can rethrow the original {@link ApiException}
+     * unchanged (see {@link SubmitResponses#failedPollResult}).
      */
     private static void throwIfFailedResult(ApiException e) {
-        String body = e.getResponseBody();
-        if (body == null || body.isEmpty()) {
-            return;
-        }
-        DocumentProcessingResultOutDTO parsed;
-        try {
-            parsed = DocumentProcessingResultOutDTO.fromJson(body); // generated Gson infra
-        } catch (Exception notAProcessingResult) {
-            return; // plain HTTP error — propagate the original ApiException
-        }
-        if (parsed != null && parsed.getStatus() == ResponseStatus.FAILED) {
-            throw new GeminaProcessingException(parsed);
+        DocumentProcessingResultOutDTO failed = SubmitResponses.failedPollResult(e.getResponseBody());
+        if (failed != null) {
+            throw new GeminaProcessingException(failed);
         }
     }
 
@@ -719,35 +1017,12 @@ public class GeminaClient {
         }
     }
 
-    /** {@link #processDocument}'s submit, through the document group's typed methods. */
-    private DocumentProcessingResultOutDTO submit(
-            GeminaDocumentSource source,
-            List<UploadExtractionTypeEnum> extractionTypes,
-            ProcessDocumentOptions opts) throws ApiException {
-        String externalId = externalIdOf(opts);
-        if (source.isUrl()) {
-            return documents().createWebDocumentProcessingRequest(webUpload(source, extractionTypes, opts, externalId));
-        }
-
-        return documents().createDocumentProcessingRequest(
-                externalId,
-                extractionTypes,
-                source.getFile(),
-                opts.getCorrection(),
-                opts.getEndUserId(),
-                opts.getEvaluation(),
-                opts.getIncludeCoordinates(),
-                opts.getModelType(),
-                opts.getTemplateId(),
-                opts.getThinking());
-    }
-
     /** external_id is a required form field (1-100 chars); generate one when unset. */
     private static String externalIdOf(ProcessDocumentOptions opts) {
         return opts.getExternalId() != null ? opts.getExternalId() : UUID.randomUUID().toString();
     }
 
-    /** The URL submit's body, shared by {@link #processDocument} and {@link #submitDocument}. */
+    /** The URL submit's body, for {@link #submitDocument}. */
     private static WebDocumentUploadInDTO webUpload(
             GeminaDocumentSource source,
             List<UploadExtractionTypeEnum> extractionTypes,

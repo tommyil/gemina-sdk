@@ -314,7 +314,7 @@ namespace Gemina.Sdk.Api
         public FilesUploadInstructionsOutDTO CreateUpload(FilesCreateUploadInDTO filesCreateUploadInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FilesUploadInstructionsOutDTO> localVarResponse = CreateUploadWithHttpInfo(filesCreateUploadInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateUpload");
         }
 
         /// <summary>
@@ -392,7 +392,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FilesUploadInstructionsOutDTO> CreateUploadAsync(FilesCreateUploadInDTO filesCreateUploadInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FilesUploadInstructionsOutDTO> localVarResponse = await CreateUploadWithHttpInfoAsync(filesCreateUploadInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateUpload");
         }
 
         /// <summary>
@@ -472,7 +472,7 @@ namespace Gemina.Sdk.Api
         public FileTagResultOutDTO TagFile(string fileId, TagFileBodyDTO tagFileBodyDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = TagFileWithHttpInfo(fileId, tagFileBodyDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagFile");
         }
 
         /// <summary>
@@ -559,7 +559,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagResultOutDTO> TagFileAsync(string fileId, TagFileBodyDTO tagFileBodyDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = await TagFileWithHttpInfoAsync(fileId, tagFileBodyDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagFile");
         }
 
         /// <summary>
@@ -646,7 +646,7 @@ namespace Gemina.Sdk.Api
         public FileTagResultOutDTO TagUrl(TagUrlInDTO tagUrlInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = TagUrlWithHttpInfo(tagUrlInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagUrl");
         }
 
         /// <summary>
@@ -724,7 +724,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<FileTagResultOutDTO> TagUrlAsync(TagUrlInDTO tagUrlInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<FileTagResultOutDTO> localVarResponse = await TagUrlWithHttpInfoAsync(tagUrlInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "TagUrl");
         }
 
         /// <summary>

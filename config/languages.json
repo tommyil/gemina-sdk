@@ -9,7 +9,8 @@
           "from": "src",
           "to": "sdks/typescript/src/generated"
         }
-      ]
+      ],
+      "templates": "config/templates/typescript"
     },
     "python": {
       "generator": "python",

@@ -17,6 +17,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -28,14 +29,25 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.OngoingStubbing;
+
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
 
 import co.gemina.sdk.generated.ApiException;
+import co.gemina.sdk.generated.JSON;
 import co.gemina.sdk.generated.api.DocumentApi;
 import co.gemina.sdk.generated.model.DocumentProcessingMetaOutDTO;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.WebDocumentUploadInDTO;
+
+import okhttp3.MediaType;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /**
  * Contract §3 unit tests — mocked at the generated-API boundary, no network,
@@ -48,6 +60,8 @@ class GeminaClientTest {
 
     private GeminaClient client;
     private DocumentApi documentApi;
+    private okhttp3.Call submitCall;
+    private MockedPolls results;
     private RecordingSleeper sleeper;
 
     /** Records requested waits without sleeping. */
@@ -74,16 +88,59 @@ class GeminaClientTest {
                 .meta(new DocumentProcessingMetaOutDTO().correlationId(correlationId));
     }
 
+    /**
+     * The submit's answers, in order. processDocument submits as submitDocument
+     * does: it builds the call with the document group's {@code create...Call}
+     * builder and reads the response itself.
+     */
+    private OngoingStubbing<Response> whenSubmitted() throws IOException {
+        return when(submitCall.execute());
+    }
+
+    private static Response reply(int status, String json) {
+        return new Response.Builder()
+                .request(new Request.Builder().url("http://localhost:1/").build())
+                .protocol(Protocol.HTTP_1_1)
+                .code(status)
+                .message("HTTP " + status)
+                .body(ResponseBody.create(json, MediaType.get("application/json")))
+                .build();
+    }
+
+    /** A 202 whose body is {@code result} as the API serializes it ({@code data} always present). */
+    private static Response accepted(DocumentProcessingResultOutDTO result) {
+        JsonObject body = JSON.getGson().toJsonTree(result).getAsJsonObject();
+        if (!body.has("data")) {
+            body.add("data", JsonNull.INSTANCE);
+        }
+        return reply(202, body.toString());
+    }
+
     private ProcessDocumentOptions.Builder options() {
         return ProcessDocumentOptions.builder()
                 .sleeper(sleeper)
                 .random(new MidpointRandom());
     }
 
+    /**
+     * Waits 2000 ms, then the rest of a 4.9 s deadline: 2900 ms less the real
+     * time the test spent, which counts too.
+     */
+    private static void assertCutSecondWait(List<Long> sleeps) {
+        assertEquals(2, sleeps.size(), sleeps.toString());
+        assertEquals(Long.valueOf(2000L), sleeps.get(0));
+        assertTrue(sleeps.get(1) > 2_500 && sleeps.get(1) <= 2_900, sleeps.toString());
+    }
+
     @BeforeEach
-    void setUp() {
+    void setUp() throws Exception {
         client = new GeminaClient("test-api-key", "http://localhost:1");
         documentApi = mock(DocumentApi.class);
+        results = MockedPolls.results(documentApi);
+        submitCall = mock(okhttp3.Call.class);
+        when(documentApi.createDocumentProcessingRequestCall(any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any())).thenReturn(submitCall);
+        when(documentApi.createWebDocumentProcessingRequestCall(any(), any())).thenReturn(submitCall);
         client.setDocumentsApi(documentApi);
         sleeper = new RecordingSleeper();
     }
@@ -94,40 +151,36 @@ class GeminaClientTest {
         File file = new File("invoice.png");
         DocumentProcessingResultOutDTO success = result(ResponseStatus.SUCCESS, correlationId);
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.IN_PROCESS, correlationId))
-                .thenReturn(success);
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.IN_PROCESS, correlationId)))
+                .thenReturn(MockedPolls.ok(success));
 
         DocumentProcessingResultOutDTO returned = client.processDocument(
                 GeminaDocumentSource.fromFile(file), TYPES, options().build());
 
         assertSame(success, returned);
         assertEquals(ResponseStatus.SUCCESS, returned.getStatus());
-        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationId(correlationId);
-        verify(documentApi).createDocumentProcessingRequest(
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
+        verify(documentApi).createDocumentProcessingRequestCall(
                 anyString(), eq(TYPES), eq(file), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull());
+                isNull(), isNull(), isNull(), isNull(), isNull());
         assertEquals(3, sleeper.sleeps.size());
     }
 
     @Test
     void terminalOnSubmit_returnsWithoutPolling() throws Exception {
         DocumentProcessingResultOutDTO partial = result(ResponseStatus.PARTIAL, UUID.randomUUID());
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(partial);
+        whenSubmitted()
+                .thenReturn(accepted(partial));
 
         DocumentProcessingResultOutDTO returned = client.processDocument(
                 GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES, options().build());
 
-        assertSame(partial, returned);
-        verify(documentApi, never()).getDocumentProcessingResultByCorrelationId(any());
+        assertEquals(partial, returned);
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationIdCall(any(), any());
         assertTrue(sleeper.sleeps.isEmpty());
     }
 
@@ -138,12 +191,10 @@ class GeminaClientTest {
                 .errors(Collections.singletonList(
                         Collections.singletonMap("message", (Object) "could not read document")));
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(failed);
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(failed));
 
         GeminaProcessingException exception = assertThrows(GeminaProcessingException.class,
                 () -> client.processDocument(
@@ -158,14 +209,12 @@ class GeminaClientTest {
         UUID correlationId = UUID.randomUUID();
         DocumentProcessingResultOutDTO pending = result(ResponseStatus.PENDING, correlationId);
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(pending);
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(pending); // never terminal
+        whenSubmitted()
+                .thenReturn(accepted(pending));
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(pending)); // never terminal
 
-        // Jitter fixed at 1.0 -> waits 2000, 3000; virtual elapsed hits 5000ms >= 4.9s.
+        // Jitter fixed at 1.0 -> waits 2000, then the 2900 ms left of the 4.9 s.
         GeminaTimeoutException exception = assertThrows(GeminaTimeoutException.class,
                 () -> client.processDocument(
                         GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES,
@@ -174,25 +223,23 @@ class GeminaClientTest {
         assertEquals(correlationId, exception.getCorrelationId());
         assertNotNull(exception.getLastResult());
         assertEquals(ResponseStatus.PENDING, exception.getLastResult().getStatus());
-        assertEquals(Arrays.asList(2000L, 3000L), sleeper.sleeps);
+        assertCutSecondWait(sleeper.sleeps);
     }
 
     @Test
     void backoffSchedule_growsByOnePointFiveCappedAt15sExactWithoutJitter() throws Exception {
         UUID correlationId = UUID.randomUUID();
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.SUCCESS, correlationId));
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.SUCCESS, correlationId)));
 
         client.processDocument(
                 GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES,
@@ -208,18 +255,16 @@ class GeminaClientTest {
     void backoffSchedule_jitterStaysWithinBoundsWithSeededRandom() throws Exception {
         UUID correlationId = UUID.randomUUID();
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId))
-                .thenReturn(result(ResponseStatus.SUCCESS, correlationId));
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.PENDING, correlationId)))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.SUCCESS, correlationId)));
 
         client.processDocument(
                 GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES,
@@ -239,10 +284,10 @@ class GeminaClientTest {
     @Test
     void urlSource_routesToWebEndpointWithSubmissionOptions() throws Exception {
         UUID correlationId = UUID.randomUUID();
-        when(documentApi.createWebDocumentProcessingRequest(any(WebDocumentUploadInDTO.class)))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
-                .thenReturn(result(ResponseStatus.SUCCESS, correlationId));
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.SUCCESS, correlationId)));
 
         DocumentProcessingResultOutDTO returned = client.processDocument(
                 GeminaDocumentSource.fromUrl("https://example.com/invoice.pdf"), TYPES,
@@ -251,15 +296,15 @@ class GeminaClientTest {
         assertEquals(ResponseStatus.SUCCESS, returned.getStatus());
         ArgumentCaptor<WebDocumentUploadInDTO> captor =
                 ArgumentCaptor.forClass(WebDocumentUploadInDTO.class);
-        verify(documentApi).createWebDocumentProcessingRequest(captor.capture());
+        verify(documentApi).createWebDocumentProcessingRequestCall(captor.capture(), isNull());
         WebDocumentUploadInDTO body = captor.getValue();
         assertEquals(URI.create("https://example.com/invoice.pdf"), body.getUrl());
         assertEquals("invoice-42", body.getExternalId());
         assertEquals(TYPES, body.getExtractionTypes());
         assertEquals("end-user-7", body.getEndUserId());
-        verify(documentApi, never()).createDocumentProcessingRequest(
+        verify(documentApi, never()).createDocumentProcessingRequestCall(
                 anyString(), anyList(), any(File.class), any(), any(), any(),
-                any(), any(), any(), any());
+                any(), any(), any(), any(), any());
     }
 
     @Test
@@ -268,15 +313,13 @@ class GeminaClientTest {
                 .status(ResponseStatus.PENDING)
                 .meta(new DocumentProcessingMetaOutDTO()); // no correlationId
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(malformed);
+        whenSubmitted()
+                .thenReturn(accepted(malformed));
 
         assertThrows(GeminaException.class,
                 () -> client.processDocument(
                         GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES, options().build()));
-        verify(documentApi, never()).getDocumentProcessingResultByCorrelationId(any());
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationIdCall(any(), any());
     }
 
     /** HTTP 500 whose body IS a failed DocumentProcessingResultOutDTO (API behavior for terminal failures). */
@@ -296,11 +339,9 @@ class GeminaClientTest {
     void failedResultServedAs500OnPoll_throwsProcessingExceptionWithParsedResult() throws Exception {
         UUID correlationId = UUID.randomUUID();
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
                 .thenThrow(http500(failedResultJson(correlationId)));
 
         GeminaProcessingException exception = assertThrows(GeminaProcessingException.class,
@@ -312,7 +353,7 @@ class GeminaClientTest {
         assertEquals(1, exception.getResult().getErrors().size());
         assertEquals("processing blew up", exception.getResult().getErrors().get(0).get("message"));
         // A failed-result body is terminal — never treated as transient, no retry.
-        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(1)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
     }
 
     @Test
@@ -320,20 +361,18 @@ class GeminaClientTest {
         UUID correlationId = UUID.randomUUID();
         DocumentProcessingResultOutDTO success = result(ResponseStatus.SUCCESS, correlationId);
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
                 .thenThrow(http500("upstream connect error"))
                 .thenThrow(http500("upstream connect error"))
-                .thenReturn(success);
+                .thenReturn(MockedPolls.ok(success));
 
         DocumentProcessingResultOutDTO returned = client.processDocument(
                 GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES, options().build());
 
         assertSame(success, returned);
-        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
         // Backoff keeps growing x1.5 across the failed attempts (jitter pinned to 1.0).
         assertEquals(Arrays.asList(2000L, 3000L, 4500L), sleeper.sleeps);
     }
@@ -345,11 +384,9 @@ class GeminaClientTest {
         ApiException second = http500("blip 2");
         ApiException third = http500("blip 3");
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
                 .thenThrow(first)
                 .thenThrow(second)
                 .thenThrow(third);
@@ -359,7 +396,7 @@ class GeminaClientTest {
                         GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES, options().build()));
 
         assertSame(third, thrown);
-        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(3)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
     }
 
     @Test
@@ -367,25 +404,23 @@ class GeminaClientTest {
         UUID correlationId = UUID.randomUUID();
         DocumentProcessingResultOutDTO success = result(ResponseStatus.SUCCESS, correlationId);
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
         // 2 failures, a successful (non-terminal) poll resets the counter,
         // then 2 more failures — never 3 consecutive — then success.
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        results.whenSent()
                 .thenThrow(http500("blip 1"))
                 .thenThrow(http500("blip 2"))
-                .thenReturn(result(ResponseStatus.IN_PROCESS, correlationId))
+                .thenReturn(MockedPolls.ok(result(ResponseStatus.IN_PROCESS, correlationId)))
                 .thenThrow(http500("blip 3"))
                 .thenThrow(http500("blip 4"))
-                .thenReturn(success);
+                .thenReturn(MockedPolls.ok(success));
 
         DocumentProcessingResultOutDTO returned = client.processDocument(
                 GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES, options().build());
 
         assertSame(success, returned);
-        verify(documentApi, times(6)).getDocumentProcessingResultByCorrelationId(correlationId);
+        verify(documentApi, times(6)).getDocumentProcessingResultByCorrelationIdCall(correlationId, null);
         assertEquals(Arrays.asList(2000L, 3000L, 4500L, 6750L, 10125L, 15000L), sleeper.sleeps);
     }
 
@@ -393,17 +428,15 @@ class GeminaClientTest {
     void failedResultServedAs500OnSubmit_throwsProcessingExceptionWithParsedResult() throws Exception {
         UUID correlationId = UUID.randomUUID();
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenThrow(http500(failedResultJson(correlationId)));
+        whenSubmitted()
+                .thenReturn(reply(500, failedResultJson(correlationId)));
 
         GeminaProcessingException exception = assertThrows(GeminaProcessingException.class,
                 () -> client.processDocument(
                         GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES, options().build()));
 
         assertEquals(ResponseStatus.FAILED, exception.getResult().getStatus());
-        verify(documentApi, never()).getDocumentProcessingResultByCorrelationId(any());
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationIdCall(any(), any());
     }
 
     @Test
@@ -411,11 +444,9 @@ class GeminaClientTest {
         UUID correlationId = UUID.randomUUID();
         ApiException plainError = http500("{\"detail\":\"upstream blew up\"}");
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
                 .thenThrow(plainError);
 
         ApiException thrown = assertThrows(ApiException.class,
@@ -432,11 +463,9 @@ class GeminaClientTest {
         ApiException oddError = http500("{\"data\":null,\"meta\":{\"correlationId\":\""
                 + correlationId + "\"},\"status\":\"pending\"}");
 
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.PENDING, correlationId));
-        when(documentApi.getDocumentProcessingResultByCorrelationId(correlationId))
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.PENDING, correlationId)));
+        results.whenSent()
                 .thenThrow(oddError);
 
         ApiException thrown = assertThrows(ApiException.class,
@@ -457,18 +486,16 @@ class GeminaClientTest {
     @Test
     void fileSubmit_generatesExternalIdWhenUnset() throws Exception {
         UUID correlationId = UUID.randomUUID();
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
-                .thenReturn(result(ResponseStatus.SUCCESS, correlationId));
+        whenSubmitted()
+                .thenReturn(accepted(result(ResponseStatus.SUCCESS, correlationId)));
 
         client.processDocument(GeminaDocumentSource.fromFile(new File("invoice.png")), TYPES,
                 options().build());
 
         ArgumentCaptor<String> externalId = ArgumentCaptor.forClass(String.class);
-        verify(documentApi).createDocumentProcessingRequest(
+        verify(documentApi).createDocumentProcessingRequestCall(
                 externalId.capture(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull());
+                isNull(), isNull(), isNull(), isNull(), isNull());
         // Auto-generated external id is a UUID string (parseable, 36 chars).
         assertEquals(36, externalId.getValue().length());
         UUID.fromString(externalId.getValue());
@@ -481,12 +508,10 @@ class GeminaClientTest {
         // accepted result, and neither a wait nor a poll happens.
         UUID correlationId = UUID.randomUUID();
         DocumentProcessingResultOutDTO accepted = result(ResponseStatus.IN_PROCESS, correlationId);
-        when(documentApi.createDocumentProcessingRequest(
-                anyString(), anyList(), any(File.class), isNull(), isNull(), isNull(),
-                isNull(), isNull(), isNull(), isNull()))
+        whenSubmitted()
                 .thenAnswer(invocation -> {
                     Thread.sleep(300);
-                    return accepted;
+                    return accepted(accepted);
                 });
 
         GeminaTimeoutException timeout = assertThrows(GeminaTimeoutException.class,
@@ -494,9 +519,9 @@ class GeminaClientTest {
                         options().timeoutSeconds(0.2).build()));
 
         assertEquals(correlationId, timeout.getCorrelationId());
-        assertSame(accepted, timeout.getLastResult());
+        assertEquals(accepted, timeout.getLastResult());
         assertTrue(sleeper.sleeps.isEmpty());
-        verify(documentApi, never()).getDocumentProcessingResultByCorrelationId(any());
+        verify(documentApi, never()).getDocumentProcessingResultByCorrelationIdCall(any(), any());
     }
 
     @Test

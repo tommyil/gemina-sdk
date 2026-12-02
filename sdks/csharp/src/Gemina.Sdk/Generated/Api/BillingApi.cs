@@ -346,7 +346,7 @@ namespace Gemina.Sdk.Api
         public InvoiceOutDTO GetInvoice(Guid invoiceId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<InvoiceOutDTO> localVarResponse = GetInvoiceWithHttpInfo(invoiceId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetInvoice");
         }
 
         /// <summary>
@@ -428,7 +428,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<InvoiceOutDTO> GetInvoiceAsync(Guid invoiceId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<InvoiceOutDTO> localVarResponse = await GetInvoiceWithHttpInfoAsync(invoiceId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetInvoice");
         }
 
         /// <summary>
@@ -511,7 +511,7 @@ namespace Gemina.Sdk.Api
         public InvoicePdfOutDTO GetInvoicePdf(Guid invoiceId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<InvoicePdfOutDTO> localVarResponse = GetInvoicePdfWithHttpInfo(invoiceId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetInvoicePdf");
         }
 
         /// <summary>
@@ -593,7 +593,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<InvoicePdfOutDTO> GetInvoicePdfAsync(Guid invoiceId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<InvoicePdfOutDTO> localVarResponse = await GetInvoicePdfWithHttpInfoAsync(invoiceId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetInvoicePdf");
         }
 
         /// <summary>
@@ -677,7 +677,7 @@ namespace Gemina.Sdk.Api
         public InvoiceListOutDTO GetUserInvoices(int? skip = default, int? limit = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<InvoiceListOutDTO> localVarResponse = GetUserInvoicesWithHttpInfo(skip, limit);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetUserInvoices");
         }
 
         /// <summary>
@@ -768,7 +768,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<InvoiceListOutDTO> GetUserInvoicesAsync(int? skip = default, int? limit = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<InvoiceListOutDTO> localVarResponse = await GetUserInvoicesWithHttpInfoAsync(skip, limit, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetUserInvoices");
         }
 
         /// <summary>
@@ -858,7 +858,7 @@ namespace Gemina.Sdk.Api
         public WebhookResponseDTO PaddleWebhook(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookResponseDTO> localVarResponse = PaddleWebhookWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PaddleWebhook");
         }
 
         /// <summary>
@@ -921,7 +921,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<WebhookResponseDTO> PaddleWebhookAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<WebhookResponseDTO> localVarResponse = await PaddleWebhookWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PaddleWebhook");
         }
 
         /// <summary>

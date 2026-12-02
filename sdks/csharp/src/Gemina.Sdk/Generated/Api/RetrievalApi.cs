@@ -350,7 +350,7 @@ namespace Gemina.Sdk.Api
         public RetrievalAggregateOutDTO RetrievalAggregate(RetrievalAggregateInDTO retrievalAggregateInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalAggregateOutDTO> localVarResponse = RetrievalAggregateWithHttpInfo(retrievalAggregateInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalAggregate");
         }
 
         /// <summary>
@@ -444,7 +444,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<RetrievalAggregateOutDTO> RetrievalAggregateAsync(RetrievalAggregateInDTO retrievalAggregateInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalAggregateOutDTO> localVarResponse = await RetrievalAggregateWithHttpInfoAsync(retrievalAggregateInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalAggregate");
         }
 
         /// <summary>
@@ -538,7 +538,7 @@ namespace Gemina.Sdk.Api
         public RetrievalFieldsOutDTO RetrievalFields(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalFieldsOutDTO> localVarResponse = RetrievalFieldsWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalFields");
         }
 
         /// <summary>
@@ -622,7 +622,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<RetrievalFieldsOutDTO> RetrievalFieldsAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalFieldsOutDTO> localVarResponse = await RetrievalFieldsWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalFields");
         }
 
         /// <summary>
@@ -708,7 +708,7 @@ namespace Gemina.Sdk.Api
         public RetrievalQueryOutDTO RetrievalQuery(RetrievalQueryInDTO retrievalQueryInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalQueryOutDTO> localVarResponse = RetrievalQueryWithHttpInfo(retrievalQueryInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalQuery");
         }
 
         /// <summary>
@@ -802,7 +802,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<RetrievalQueryOutDTO> RetrievalQueryAsync(RetrievalQueryInDTO retrievalQueryInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalQueryOutDTO> localVarResponse = await RetrievalQueryWithHttpInfoAsync(retrievalQueryInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalQuery");
         }
 
         /// <summary>
@@ -896,7 +896,7 @@ namespace Gemina.Sdk.Api
         public RetrievalStatusOutDTO RetrievalStatus(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalStatusOutDTO> localVarResponse = RetrievalStatusWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalStatus");
         }
 
         /// <summary>
@@ -980,7 +980,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<RetrievalStatusOutDTO> RetrievalStatusAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<RetrievalStatusOutDTO> localVarResponse = await RetrievalStatusWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "RetrievalStatus");
         }
 
         /// <summary>

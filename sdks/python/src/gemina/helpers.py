@@ -18,14 +18,20 @@ import random
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Optional, Tuple, TypeVar, Union
 from uuid import UUID
 
 import httpx
 import pydantic
 
 from gemina._version import __version__
-from gemina.errors import GeminaError, GeminaProcessingError, GeminaTimeoutError
+from gemina.errors import (
+    GeminaError,
+    GeminaIndexingError,
+    GeminaIndexingReason,
+    GeminaProcessingError,
+    GeminaTimeoutError,
+)
 from gemina.generated.api_client import ApiClient, RequestSerialized
 from gemina.generated.api_response import ApiResponse
 from gemina.generated.configuration import Configuration
@@ -39,7 +45,10 @@ from gemina.generated.models.document_processing_result_out_dto import (
 )
 from gemina.generated.models.upload_extraction_type_enum import UploadExtractionTypeEnum
 from gemina.generated.models.model_type import ModelType
+from gemina.generated.models.query_meta_dto import QueryMetaDTO
 from gemina.generated.models.response_status import ResponseStatus
+from gemina.generated.models.retrieval_filters_dto import RetrievalFiltersDTO
+from gemina.generated.models.retrieval_query_in_dto import RetrievalQueryInDTO
 from gemina.generated.models.web_document_upload_in_dto import WebDocumentUploadInDTO
 
 DEFAULT_BASE_URL = "https://api.gemina.co"
@@ -95,8 +104,16 @@ _TERMINAL_STATUSES = frozenset(
 # Module-level indirection so unit tests can substitute a fake clock.
 _monotonic = time.monotonic
 
+#: The wait knobs' defaults, shared by every helper that waits.
+_DEFAULT_TIMEOUT_SECONDS = 300.0
+_DEFAULT_INITIAL_INTERVAL_SECONDS = 2.0
+_DEFAULT_MAX_INTERVAL_SECONDS = 15.0
+
 #: Transient poll failures tolerated in a row before the error is rethrown.
 _MAX_CONSECUTIVE_POLL_FAILURES = 3
+
+#: What one poll of a wait returns: a processing result or a query's meta.
+_Polled = TypeVar("_Polled")
 
 
 @dataclass(frozen=True)
@@ -180,9 +197,10 @@ class _SubmitResponseView:
 
     - The response is kept, as ``response``, for the helper's error rule. The
       view belongs to one call, so overlapping submits never share it.
-    - Any 2xx body is read as the result. The generated submit maps list only
-      202 and 422, so a 200 or 201 result would come back as ``None``; the
-      deserializer's ``2XX`` fallback reads it.
+    - Any 2xx body is read as the result, in one validation pass
+      (``_read_result``). The generated submit maps list only 202 and 422,
+      so its deserializer would return ``None`` for a 200 or 201, and its
+      ``from_dict`` can raise ``TypeError`` for a body of the wrong shape.
     - A body that says ``failed`` is left unread for the helper: the result
       model requires a ``meta`` object, which the API's failed envelope may
       send as null.
@@ -220,22 +238,20 @@ class _SubmitResponseView:
         envelope = _json_object(body)
         if envelope is None:
             raise _malformed("the submit response body is not a JSON object", self.response)
-        if envelope.get("status") == ResponseStatus.FAILED.value:
-            return ApiResponse(
-                status_code=response_data.status,
-                data=None,
-                headers=response_data.headers,
-                raw_data=response_data.data,
-            )
-        try:
-            return self._api_client.response_deserialize(
-                response_data,
-                {**response_types_map, "2XX": "DocumentProcessingResultOutDTO"},
-            )
-        except pydantic.ValidationError as exc:
-            raise _malformed(
-                "the result model can't read the submit response", self.response
-            ) from exc
+        result: Optional[DocumentProcessingResultOutDTO] = None
+        if envelope.get("status") != ResponseStatus.FAILED.value:
+            try:
+                result = _read_result(envelope)
+            except pydantic.ValidationError as exc:
+                raise _malformed(
+                    "the result model can't read the submit response", self.response
+                ) from exc
+        return ApiResponse(
+            status_code=response_data.status,
+            data=result,
+            headers=response_data.headers,
+            raw_data=response_data.data,
+        )
 
 
 def _form_text(value: Any) -> Any:
@@ -530,9 +546,9 @@ class GeminaClient:
         correction: Optional[bool] = None,
         include_coordinates: Optional[bool] = None,
         end_user_id: Optional[str] = None,
-        timeout_seconds: float = 300.0,
-        initial_interval_seconds: float = 2.0,
-        max_interval_seconds: float = 15.0,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        initial_interval_seconds: float = _DEFAULT_INITIAL_INTERVAL_SECONDS,
+        max_interval_seconds: float = _DEFAULT_MAX_INTERVAL_SECONDS,
         _sleep: Any = asyncio.sleep,
         _random: Any = random.random,
     ) -> DocumentProcessingResultOutDTO:
@@ -551,12 +567,16 @@ class GeminaClient:
                 API requires one; a random UUID hex is generated if omitted.
             timeout_seconds: Overall polling deadline (default 300s). On
                 expiry a ``GeminaTimeoutError`` is raised carrying the
-                ``correlation_id`` so you can resume polling yourself.
+                ``correlation_id``, so you can resume with
+                ``wait_for_processing_result``. No wait runs past it and no
+                poll starts after it; each poll's HTTP timeout is the time
+                left.
             initial_interval_seconds / max_interval_seconds: Poll backoff
                 knobs — the wait starts at ``initial_interval_seconds``
                 (default 2.0), grows x1.5 per attempt, is capped at
-                ``max_interval_seconds`` (default 15.0), and each wait is
-                multiplied by a random jitter factor in [0.8, 1.2].
+                ``max_interval_seconds`` (default 15.0) from the first wait
+                on, and each wait is multiplied by a random jitter factor in
+                [0.8, 1.2].
 
         Returns:
             The terminal ``DocumentProcessingResultOutDTO`` for ``success``,
@@ -566,45 +586,47 @@ class GeminaClient:
         Raises:
             GeminaProcessingError: Terminal ``failed`` status (``.result``
                 carries the full result; its ``errors`` list has details).
+                A submit refused with the API's failed envelope (any HTTP
+                status, ``meta`` or not, as ``submit_document`` reads it)
+                raises it too, with ``http_status``, ``response_body`` and
+                the generated ``ApiException`` as ``__cause__``.
             GeminaTimeoutError: ``timeout_seconds`` exceeded
                 (``.correlation_id`` + ``.last_result``).
-            GeminaError: Malformed server response (non-terminal submit
-                response without a correlation ID).
+            GeminaError: Malformed server response, read as
+                ``submit_document`` reads it: a submit body it can't read (with
+                ``http_status`` and ``response_body``), or a non-terminal
+                submit response without a correlation ID.
 
         Transient poll failures (connection errors, 5xx responses that do
         not carry a terminal ``failed`` result) are retried on the same
         backoff schedule and overall deadline; after 3 consecutive failures
         the last error is rethrown unchanged. Submit errors are never
-        retried.
+        retried. A poll the API answers with its lookup 404 (the
+        correlation is missing or not this API key's) or its 403 rejecting
+        the API key (``ACCESS_DENIED_ERROR``, ``IP_NOT_ALLOWED``) ends the
+        wait at once with that generated ``ApiException``, unchanged.
         """
-        try:
-            result = await self._post_document(
-                source,
-                extraction_types,
-                external_id,
-                dict(
-                    template_id=template_id,
-                    model_type=model_type,
-                    thinking=thinking,
-                    evaluation=evaluation,
-                    correction=correction,
-                    include_coordinates=include_coordinates,
-                    end_user_id=end_user_id,
-                ),
-            )
-        except ApiException as exc:
-            _raise_if_failed_result(exc)
-            raise
-
+        # The submit is submit_document's, rules and all: a failed
+        # envelope (any status) is the processing error, a body it can't
+        # read is malformed, and a non-final result has a correlation id.
+        result = await self.submit_document(
+            source,
+            extraction_types,
+            external_id=external_id,
+            template_id=template_id,
+            model_type=model_type,
+            thinking=thinking,
+            evaluation=evaluation,
+            correction=correction,
+            include_coordinates=include_coordinates,
+            end_user_id=end_user_id,
+        )
         if result.status in _TERMINAL_STATUSES:
-            return _finish(result)
-
+            return result
         correlation_id = result.meta.correlation_id if result.meta else None
         if correlation_id is None:
-            raise GeminaError(
-                "Malformed server response: non-terminal submit response "
-                "without a correlationId"
-            )
+            # submit_document guarantees one; a subclass's override may not.
+            raise _malformed("a non-final submit response has no meta.correlationId", None)
 
         return await self._poll_until_terminal(
             correlation_id,
@@ -631,8 +653,8 @@ class GeminaClient:
         end_user_id: Optional[str] = None,
     ) -> DocumentProcessingResultOutDTO:
         """Submit a document once and return the accepted result without
-        waiting, so you can save ``meta.correlation_id`` before you read the
-        result yourself
+        waiting, so you can save ``meta.correlation_id`` before you wait for
+        the result (``wait_for_processing_result``) or read it yourself
         (``client.documents.get_document_processing_result_by_correlation_id``).
 
         The request is exactly ``process_document``'s: the same endpoints,
@@ -751,9 +773,9 @@ class GeminaClient:
         evaluation: Optional[bool] = None,
         correction: Optional[bool] = None,
         include_coordinates: Optional[bool] = None,
-        timeout_seconds: float = 300.0,
-        initial_interval_seconds: float = 2.0,
-        max_interval_seconds: float = 15.0,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        initial_interval_seconds: float = _DEFAULT_INITIAL_INTERVAL_SECONDS,
+        max_interval_seconds: float = _DEFAULT_MAX_INTERVAL_SECONDS,
         _sleep: Any = asyncio.sleep,
         _random: Any = random.random,
     ) -> DocumentProcessingResultOutDTO:
@@ -788,9 +810,8 @@ class GeminaClient:
         Raises:
             GeminaProcessingError: Terminal ``failed`` status (``.result``
                 carries the full result).
-            GeminaTimeoutError: ``timeout_seconds`` exceeded; ``.correlation_id``
-                lets you resume polling via
-                ``client.documents.get_document_processing_result_by_correlation_id``.
+            GeminaTimeoutError: ``timeout_seconds`` exceeded; resume with
+                ``wait_for_processing_result(error.correlation_id)``.
             GeminaError: Malformed server response.
             ApiException: The add-on request itself was rejected -- e.g. 404
                 (unknown document), 409 (a requested type already exists), 410
@@ -799,7 +820,9 @@ class GeminaClient:
 
         Polling uses the response's ``poll_correlation_id`` (the document's
         owning correlation), so a transient blip during polling is retried on
-        the same schedule as ``process_document``.
+        the same schedule as ``process_document``, and the poll's lookup 404
+        or rejected-key 403 ends the wait at once with its ``ApiException``,
+        as there.
         """
         if not extraction_types:
             raise ValueError("extraction_types must be a non-empty list")
@@ -827,6 +850,189 @@ class GeminaClient:
             _random=_random,
         )
 
+    async def wait_for_processing_result(
+        self,
+        correlation_id: Union[UUID, str],
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        initial_interval_seconds: float = _DEFAULT_INITIAL_INTERVAL_SECONDS,
+        max_interval_seconds: float = _DEFAULT_MAX_INTERVAL_SECONDS,
+        _sleep: Any = asyncio.sleep,
+        _random: Any = random.random,
+    ) -> DocumentProcessingResultOutDTO:
+        """Wait for a request you submitted earlier, by the
+        ``meta.correlation_id`` you saved (from ``submit_document``, or a
+        ``GeminaTimeoutError``), and return its terminal result.
+
+        It polls exactly as ``process_document`` does after its submit, with
+        a deadline that starts now: the first poll after the first wait, the
+        same backoff knobs, terminal handling and transient-failure retries.
+        Nothing is submitted.
+
+        Args:
+            correlation_id: The request's correlation id, as a ``UUID`` or
+                its text.
+            timeout_seconds / initial_interval_seconds / max_interval_seconds:
+                Poll backoff knobs, identical to ``process_document``.
+
+        Returns:
+            The terminal ``DocumentProcessingResultOutDTO`` for ``success``,
+            ``partial`` and ``empty`` (check ``result.status``).
+
+        Raises:
+            ValueError: ``correlation_id`` is not a UUID (nothing is sent).
+            GeminaProcessingError: Terminal ``failed`` status.
+            GeminaTimeoutError: ``timeout_seconds`` exceeded;
+                ``.correlation_id`` is the id as a ``UUID``, ``.last_result``
+                the last result polled, or ``None``.
+            ApiException: The API's lookup 404 (the correlation is missing
+                or not this API key's) or its 403 rejecting the API key
+                (``ACCESS_DENIED_ERROR``, ``IP_NOT_ALLOWED``), at once and
+                unchanged.
+            ApiException / httpx.HTTPError: The last of 3 consecutive poll
+                failures, unchanged.
+        """
+        return await self._poll_until_terminal(
+            UUID(str(correlation_id)),
+            timeout_seconds=timeout_seconds,
+            initial_interval_seconds=initial_interval_seconds,
+            max_interval_seconds=max_interval_seconds,
+            _sleep=_sleep,
+            _random=_random,
+        )
+
+    async def wait_for_indexing_ready(
+        self,
+        external_id: str,
+        end_user_id: Optional[str] = None,
+        *,
+        timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
+        initial_interval_seconds: float = _DEFAULT_INITIAL_INTERVAL_SECONDS,
+        max_interval_seconds: float = _DEFAULT_MAX_INTERVAL_SECONDS,
+        _sleep: Any = asyncio.sleep,
+        _random: Any = random.random,
+    ) -> QueryMetaDTO:
+        """Wait until the documents with ``external_id`` for ``end_user_id``
+        are searchable, so a search or a chat question finds them.
+
+        Readiness is per exact scope: every document uploaded with that
+        ``external_id`` and that ``end_user_id`` has finished processing and
+        has its search vectors. Only documents uploaded with an end-user id
+        report it, and the end user is stored from the upload: pass
+        ``end_user_id=`` to ``process_document`` / ``submit_document`` (the
+        submit routes take an API key and read the end user from the
+        request). A scope no document matches reads as still preparing, so a
+        wrong pair waits until the timeout.
+
+        Each attempt is one structured retrieval query (``limit`` 1, exact
+        ``externalId`` and ``endUserId`` filters), which counts against the
+        retrieval rate limit. Attempts follow ``process_document``'s poll
+        schedule: the first after the first wait, the same backoff knobs, and
+        transport/HTTP failures retried until 3 in a row.
+
+        Args:
+            external_id: The ``external_id`` the documents were uploaded with.
+            end_user_id: Their ``end_user_id``. Leave it out only when this
+                wait runs on a client whose session token is pinned to that
+                end user: the pin supplies the end user to the query, never
+                to the upload.
+            timeout_seconds / initial_interval_seconds / max_interval_seconds:
+                Poll backoff knobs, identical to ``process_document``.
+
+        Returns:
+            The query's ``QueryMetaDTO``, with ``indexing_state`` ``ready``.
+
+        Raises:
+            ValueError: ``external_id`` is empty (nothing is sent).
+            GeminaIndexingError: ``reason`` ``unavailable`` (readiness failed
+                for the scope: it will not become ready, though a search may
+                still find results already indexed), ``no_state`` (the query
+                carried no state: no end user given or pinned),
+                ``unknown_state``, or ``timeout``. Each carries the scope and
+                the last meta.
+            GeminaError: Malformed server response: a query response the
+                model can't read, such as one without ``meta`` or a body of
+                JSON ``null``.
+            ApiException / httpx.HTTPError: The last of 3 consecutive query
+                failures, unchanged.
+        """
+        if not external_id:
+            raise ValueError("external_id must be a non-empty string")
+        scope = {"external_id": external_id}
+        if end_user_id is not None:
+            scope["end_user_id"] = end_user_id
+        query = RetrievalQueryInDTO(
+            mode="structured", limit=1, filters=RetrievalFiltersDTO(**scope)
+        )
+
+        async def query_meta(budget: float) -> QueryMetaDTO:
+            try:
+                response = await self.retrieval.retrieval_query(
+                    query, _request_timeout=budget
+                )
+            except pydantic.ValidationError as exc:
+                # The arguments are valid by construction, so the generated
+                # decoder refused the response body.
+                raise _malformed(_unreadable_query_reason(exc), None) from exc
+            if response is None:
+                # A body of JSON null decodes to no response at all.
+                raise _malformed(_QUERY_WITHOUT_META, None)
+            return response.meta
+
+        def indexing_error(
+            reason: GeminaIndexingReason, message: str, meta: Optional[QueryMetaDTO]
+        ) -> GeminaIndexingError:
+            return GeminaIndexingError(
+                reason,
+                f"{message} ({_describe_scope(external_id, end_user_id)})",
+                external_id=external_id,
+                end_user_id=end_user_id,
+                last_meta=meta,
+            )
+
+        def is_ready(meta: QueryMetaDTO) -> bool:
+            state = meta.indexing_state
+            if state == "ready":
+                return True
+            if state == "preparing":
+                return False
+            if state == "unavailable":
+                raise indexing_error(
+                    "unavailable",
+                    "Readiness failed for this scope and it will not become ready (a "
+                    "failed extraction, no indexable content, or indexing skipped); a "
+                    "search may still find results already indexed",
+                    meta,
+                )
+            if state is None:
+                raise indexing_error(
+                    "no_state",
+                    "The query reported no indexing state: readiness is reported only "
+                    "for an external id with an end user. Pass end_user_id, or use a "
+                    "session token pinned to the end user",
+                    meta,
+                )
+            raise indexing_error(
+                "unknown_state",
+                f"The query reported an indexing state this SDK doesn't know: {state!r}",
+                meta,
+            )
+
+        return await self._poll(
+            query_meta,
+            is_ready,
+            lambda last: indexing_error(
+                "timeout",
+                f"Timed out after {timeout_seconds}s waiting for the documents to become searchable",
+                last,
+            ),
+            timeout_seconds=timeout_seconds,
+            initial_interval_seconds=initial_interval_seconds,
+            max_interval_seconds=max_interval_seconds,
+            _sleep=_sleep,
+            _random=_random,
+        )
+
     async def _poll_until_terminal(
         self,
         correlation_id: UUID,
@@ -838,47 +1044,126 @@ class GeminaClient:
         _random: Any,
         last_result: Optional[DocumentProcessingResultOutDTO] = None,
     ) -> DocumentProcessingResultOutDTO:
-        """Poll ``GET /v1/documents/results/{correlation_id}`` with jittered
-        exponential backoff until a terminal status. Shared by
-        ``process_document`` and ``add_extractions_and_wait``.
+        """Poll ``GET /v1/documents/results/{correlation_id}`` until a terminal
+        status. Shared by ``process_document``, ``add_extractions_and_wait`` and
+        ``wait_for_processing_result``.
 
         ``last_result`` seeds the value carried by ``GeminaTimeoutError`` if the
         deadline passes before the first successful poll -- the submit result
-        for ``process_document``; ``None`` for the add-on path, whose submit
-        response is a document view, not a processing result.
+        for ``process_document``; ``None`` otherwise.
+        """
+
+        async def read_result(budget: float) -> DocumentProcessingResultOutDTO:
+            try:
+                return await self.documents.get_document_processing_result_by_correlation_id(
+                    correlation_id, _request_timeout=budget
+                )
+            except ApiException as exc:
+                # Terminal `failed` served as an HTTP error: the contract
+                # error at once, never retried as a blip. A final poll
+                # failure (the lookup 404, the rejected key's 403) is no
+                # result: the poll rethrows it as it is.
+                if not _is_final_poll_failure(exc):
+                    _raise_if_failed_result(exc)
+                raise
+
+        result = await self._poll(
+            read_result,
+            lambda polled: polled.status in _TERMINAL_STATUSES,
+            lambda last: GeminaTimeoutError(correlation_id, last),
+            timeout_seconds=timeout_seconds,
+            initial_interval_seconds=initial_interval_seconds,
+            max_interval_seconds=max_interval_seconds,
+            _sleep=_sleep,
+            _random=_random,
+            last=last_result,
+            is_final_failure=_is_final_poll_failure,
+        )
+        return _finish(result)
+
+    async def _poll(
+        self,
+        poll: Callable[[float], Awaitable[_Polled]],
+        is_done: Callable[[_Polled], bool],
+        timeout_error: Callable[[Optional[_Polled]], GeminaError],
+        *,
+        timeout_seconds: float,
+        initial_interval_seconds: float,
+        max_interval_seconds: float,
+        _sleep: Any,
+        _random: Any,
+        last: Optional[_Polled] = None,
+        is_final_failure: Callable[[Exception], bool] = lambda exc: False,
+    ) -> _Polled:
+        """The one wait schedule behind every helper that waits: wait with
+        jittered exponential backoff, then ``poll``, until ``is_done`` says
+        so; ``timeout_error(last)`` is raised once ``timeout_seconds`` pass,
+        with the last value polled (or ``last`` when none was).
+
+        Each wait starts at ``initial_interval_seconds``, grows x1.5 and is
+        capped at ``max_interval_seconds`` (the first one too), times a
+        jitter factor in [0.8, 1.2], and is cut to the time left. The
+        deadline is checked before each wait and again before each poll, so
+        no poll starts after it, and each poll is cut off when it passes (a
+        response that keeps trickling in would otherwise keep the wait):
+        ``poll`` gets the seconds left, its HTTP timeout, and is cancelled
+        once they run out, which raises the timeout error. A transport or
+        HTTP error from ``poll`` that ``is_final_failure`` picks out is
+        rethrown at once, unchanged. Any other one once the deadline has
+        passed (the ``httpx.TimeoutException`` that budget raises, say)
+        raises the timeout error, chained to it. Before the deadline it is a
+        transient failure: the schedule continues, and after
+        ``_MAX_CONSECUTIVE_POLL_FAILURES`` in a row the last is rethrown
+        unchanged. Anything else ``poll`` or ``is_done`` raises propagates at
+        once.
         """
         deadline = _monotonic() + timeout_seconds
-        interval = initial_interval_seconds
+        interval = min(initial_interval_seconds, max_interval_seconds)
         consecutive_poll_failures = 0
         while True:
-            if _monotonic() >= deadline:
-                raise GeminaTimeoutError(correlation_id, last_result)
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                raise timeout_error(last)
             jitter = 0.8 + 0.4 * _random()
-            await _sleep(min(interval, max_interval_seconds) * jitter)
+            await _sleep(min(interval * jitter, remaining))
+            interval = min(interval * 1.5, max_interval_seconds)
+            remaining = deadline - _monotonic()
+            if remaining <= 0:
+                raise timeout_error(last)
             try:
-                result = await self.documents.get_document_processing_result_by_correlation_id(
-                    correlation_id
-                )
+                # float(): the generated calls accept only a float timeout.
+                # The HTTP timeout restarts with every chunk received, so the
+                # whole poll is bounded by the time left as well.
+                polled = await asyncio.wait_for(poll(float(remaining)), remaining)
+            except asyncio.TimeoutError as exc:
+                raise timeout_error(last) from exc
             except (ApiException, httpx.HTTPError) as exc:
-                if isinstance(exc, ApiException):
-                    # Terminal `failed` served as an HTTP error: raise the
-                    # contract error immediately — never retried.
-                    _raise_if_failed_result(exc)
-                # Transient poll failure (connection blip, 5xx with a
-                # non-result body): the document is already submitted, so
-                # keep polling on the same backoff schedule and overall
-                # deadline. Rethrow unchanged after
-                # _MAX_CONSECUTIVE_POLL_FAILURES failures in a row.
+                if is_final_failure(exc):
+                    raise
+                # A poll that fails once the deadline has passed (one cut off
+                # by its budget, say) ends the wait as the timeout.
+                if _monotonic() >= deadline:
+                    raise timeout_error(last) from exc
+                # Transient failure (a connection blip, a 5xx): keep waiting
+                # on the same schedule and deadline, up to the limit.
                 consecutive_poll_failures += 1
                 if consecutive_poll_failures >= _MAX_CONSECUTIVE_POLL_FAILURES:
                     raise
-                interval = min(interval * 1.5, max_interval_seconds)
                 continue
             consecutive_poll_failures = 0
-            last_result = result
-            if result.status in _TERMINAL_STATUSES:
-                return _finish(result)
-            interval = min(interval * 1.5, max_interval_seconds)
+            last = polled
+            if is_done(polled):
+                return polled
+
+
+def _describe_scope(external_id: str, end_user_id: Optional[str]) -> str:
+    """The retrieval scope a readiness error is about, for its message."""
+    end_user = (
+        f"end_user_id {end_user_id!r}"
+        if end_user_id is not None
+        else "the session token's end user"
+    )
+    return f"external_id {external_id!r}, {end_user}"
 
 
 def _finish(result: DocumentProcessingResultOutDTO) -> DocumentProcessingResultOutDTO:
@@ -888,26 +1173,70 @@ def _finish(result: DocumentProcessingResultOutDTO) -> DocumentProcessingResultO
     return result
 
 
+#: The poll's final failures: per HTTP status, the error codes of the API's
+#: failed envelope that end the wait at once, by policy.
+_FINAL_POLL_FAILURE_CODES: Dict[int, FrozenSet[str]] = {
+    # The correlation is missing or not the caller's (a wrong id or API key).
+    404: frozenset({"CORRELATION_NOT_FOUND_ERROR"}),
+    # The API key is rejected (revoked, unknown or the console's, or its user
+    # disabled or unverified), or the source IP is outside its allowlist.
+    403: frozenset({"ACCESS_DENIED_ERROR", "IP_NOT_ALLOWED"}),
+}
+
+
+def _is_final_poll_failure(exc: Exception) -> bool:
+    """Whether a poll failure is final: the API's failed envelope with one of
+    ``_FINAL_POLL_FAILURE_CODES`` for its HTTP status in its ``errors``.
+
+    - 404 ``CORRELATION_NOT_FOUND_ERROR``: the correlation is missing or not
+      the caller's. The first one ends the wait: an accepted correlation is
+      already in the primary database the API reads, and the wait doesn't
+      poll on in the hope that another key reaches it.
+    - 403 ``ACCESS_DENIED_ERROR`` or ``IP_NOT_ALLOWED``: the API rejects the
+      key or the caller's IP. The first one ends the wait, which doesn't poll
+      on in the hope that the key or the IP changes.
+
+    Both envelopes carry a non-null ``meta`` (the 403's an object of nulls),
+    so they would otherwise read as a failed result. Not any 404 or 403: a
+    processing failure replayed with its own status carries another code (a
+    real failed result), and one without the envelope (a proxy, say) is a
+    blip.
+    """
+    if not isinstance(exc, ApiException) or exc.body is None:
+        return False
+    codes = _FINAL_POLL_FAILURE_CODES.get(exc.status)
+    envelope = None if codes is None else _json_object(exc.body)
+    if codes is None or envelope is None:
+        return False
+    errors = envelope.get("errors")
+    return isinstance(errors, list) and any(
+        isinstance(error, dict) and error.get("error_code") in codes for error in errors
+    )
+
+
 def _raise_if_failed_result(exc: ApiException) -> None:
-    """Convert an HTTP-error response that carries a terminal ``failed``
-    processing result into ``GeminaProcessingError``.
+    """The poll's rule: convert an HTTP-error response that carries a
+    terminal ``failed`` processing result into ``GeminaProcessingError``.
 
     The API serves terminal ``failed`` results with an error status code
     (e.g. 500), which makes the generated client raise ``ApiException``
     before the result body reaches the terminal handling. If the exception
     body parses as a ``DocumentProcessingResultOutDTO`` with status
     ``failed``, raise the contract's ``GeminaProcessingError`` carrying the
-    typed result. Anything else (real transport/HTTP errors, validation
-    errors) passes through unwrapped.
+    typed result. Anything else (real transport/HTTP errors, a body that is
+    not JSON or that the model can't read) passes through unwrapped. The
+    model requires ``meta``, so the API's error envelope with ``meta: null``
+    (a 401 or 429, say) stays a transient poll failure; a submit reads its
+    response with ``_raise_if_failed_envelope`` instead.
     """
     body = getattr(exc, "body", None)
     if not body:
         return
     try:
-        parsed = DocumentProcessingResultOutDTO.from_json(body)
-    except Exception:
+        parsed = _read_result(json.loads(body))
+    except (json.JSONDecodeError, pydantic.ValidationError):
         return
-    if parsed is not None and parsed.status == ResponseStatus.FAILED:
+    if parsed.status == ResponseStatus.FAILED:
         raise GeminaProcessingError(parsed) from exc
 
 
@@ -974,7 +1303,7 @@ def _raise_if_failed_envelope(
         "meta": envelope["meta"] if envelope.get("meta") is not None else {},
     }
     try:
-        result = DocumentProcessingResultOutDTO.from_dict(readable)
+        result = _read_result(readable)
     except pydantic.ValidationError as exc:
         raise _malformed("the result model can't read the failed submit response", response) from exc
     raise GeminaProcessingError(
@@ -989,6 +1318,29 @@ def _malformed(reason: str, response: Optional[_SubmitResponse]) -> GeminaError:
         http_status=response.status if response is not None else None,
         response_body=response.body if response is not None else None,
     )
+
+
+def _read_result(value: Any) -> DocumentProcessingResultOutDTO:
+    """A decoded body as the result model, in one validation pass.
+
+    The generated ``from_dict`` builds the nested models first, so a body of
+    the wrong shape can raise ``TypeError`` there (``data.extractions`` that
+    is a number, say); ``model_validate`` reports every shape the model can't
+    read as one ``pydantic.ValidationError``.
+    """
+    return DocumentProcessingResultOutDTO.model_validate(value)
+
+
+_QUERY_WITHOUT_META = "the retrieval query response has no meta"
+
+
+def _unreadable_query_reason(exc: pydantic.ValidationError) -> str:
+    """Why the generated client couldn't read a retrieval query response: no
+    ``meta`` (the model requires it; missing and null read alike), or another
+    shape the model refuses."""
+    if any(error["loc"] == ("meta",) and error["input"] is None for error in exc.errors()):
+        return _QUERY_WITHOUT_META
+    return "the result model can't read the retrieval query response"
 
 
 def _json_object(body: str) -> Optional[Dict[str, Any]]:

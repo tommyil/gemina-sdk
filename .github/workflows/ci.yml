@@ -49,6 +49,14 @@ jobs:
       # vector through dist/index.js and dist/index.cjs. On Node 18 both use
       # the node:crypto fallback, which proves the dynamic import survives tsup.
       - run: node test/dist-entry-check.mjs && node test/dist-entry-check.cjs
+      # The published types as a consumer compiles them, with skipLibCheck
+      # off: the npm-packed tarball (it must ship dist/index.d.cts) installed
+      # into a temp project and imported as @gemina/sdk, so `files` and the
+      # `exports` conditions are what resolve. A Node project without the DOM
+      # lib on this Node's @types/node, under NodeNext and Node16, ESM
+      # (dist/index.d.ts) and CommonJS (dist/index.d.cts); and a browser
+      # project with the DOM lib and no Node types.
+      - run: node test/types-consumer/check.mjs
 
   python:
     runs-on: ubuntu-latest
@@ -96,6 +104,9 @@ jobs:
         run: |
           php -r 'require "vendor/autoload.php"; $v = Composer\InstalledVersions::getVersion("guzzlehttp/psr7"); echo "guzzlehttp/psr7 $v\n"; exit(str_starts_with($v, "2.") ? 0 : 1);'
       - run: vendor/bin/phpunit tests
+      # The generated models' PHPDoc, read by PHPStan through a probe of
+      # ordinary caller code (phpstan.neon.dist): an enum reference is a string.
+      - run: vendor/bin/phpstan analyse --no-progress
 
   # composer.json still allows guzzlehttp/psr7 1.x, whose multipart writer and
   # MimeType table differ. Composer blocks every 1.x release for advisories,

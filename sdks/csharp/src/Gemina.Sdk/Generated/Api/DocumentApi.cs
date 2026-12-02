@@ -1944,7 +1944,7 @@ namespace Gemina.Sdk.Api
         public DocumentAddExtractionsOutDTO AddDocumentExtractions(Guid documentId, AddExtractionsInDTO addExtractionsInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentAddExtractionsOutDTO> localVarResponse = AddDocumentExtractionsWithHttpInfo(documentId, addExtractionsInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "AddDocumentExtractions");
         }
 
         /// <summary>
@@ -2025,7 +2025,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentAddExtractionsOutDTO> AddDocumentExtractionsAsync(Guid documentId, AddExtractionsInDTO addExtractionsInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentAddExtractionsOutDTO> localVarResponse = await AddDocumentExtractionsWithHttpInfoAsync(documentId, addExtractionsInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "AddDocumentExtractions");
         }
 
         /// <summary>
@@ -2107,7 +2107,7 @@ namespace Gemina.Sdk.Api
         public DocumentAddExtractionsOutDTO AddDocumentExtractionsByUser(Guid documentId, AddExtractionsInDTO addExtractionsInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentAddExtractionsOutDTO> localVarResponse = AddDocumentExtractionsByUserWithHttpInfo(documentId, addExtractionsInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "AddDocumentExtractionsByUser");
         }
 
         /// <summary>
@@ -2199,7 +2199,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentAddExtractionsOutDTO> AddDocumentExtractionsByUserAsync(Guid documentId, AddExtractionsInDTO addExtractionsInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentAddExtractionsOutDTO> localVarResponse = await AddDocumentExtractionsByUserWithHttpInfoAsync(documentId, addExtractionsInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "AddDocumentExtractionsByUser");
         }
 
         /// <summary>
@@ -2300,7 +2300,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO CreateDocumentProcessingRequest(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = CreateDocumentProcessingRequestWithHttpInfo(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateDocumentProcessingRequest");
         }
 
         /// <summary>
@@ -2438,7 +2438,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> CreateDocumentProcessingRequestAsync(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await CreateDocumentProcessingRequestWithHttpInfoAsync(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateDocumentProcessingRequest");
         }
 
         /// <summary>
@@ -2577,7 +2577,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO CreateDocumentProcessingRequestByUser(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = CreateDocumentProcessingRequestByUserWithHttpInfo(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateDocumentProcessingRequestByUser");
         }
 
         /// <summary>
@@ -2731,7 +2731,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> CreateDocumentProcessingRequestByUserAsync(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await CreateDocumentProcessingRequestByUserWithHttpInfoAsync(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateDocumentProcessingRequestByUser");
         }
 
         /// <summary>
@@ -2877,7 +2877,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO CreateWebDocumentProcessingRequest(WebDocumentUploadInDTO webDocumentUploadInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = CreateWebDocumentProcessingRequestWithHttpInfo(webDocumentUploadInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateWebDocumentProcessingRequest");
         }
 
         /// <summary>
@@ -2955,7 +2955,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> CreateWebDocumentProcessingRequestAsync(WebDocumentUploadInDTO webDocumentUploadInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await CreateWebDocumentProcessingRequestWithHttpInfoAsync(webDocumentUploadInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateWebDocumentProcessingRequest");
         }
 
         /// <summary>
@@ -3034,7 +3034,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO CreateWebDocumentProcessingRequestByUser(WebDocumentUploadInDTO webDocumentUploadInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = CreateWebDocumentProcessingRequestByUserWithHttpInfo(webDocumentUploadInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateWebDocumentProcessingRequestByUser");
         }
 
         /// <summary>
@@ -3128,7 +3128,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> CreateWebDocumentProcessingRequestByUserAsync(WebDocumentUploadInDTO webDocumentUploadInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await CreateWebDocumentProcessingRequestByUserWithHttpInfoAsync(webDocumentUploadInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateWebDocumentProcessingRequestByUser");
         }
 
         /// <summary>
@@ -3231,7 +3231,7 @@ namespace Gemina.Sdk.Api
         public ExtractionsViewOutDTO FindDocumentExtractions(int? skip = default, int? limit = default, DateTime? fromDate = default, DateTime? toDate = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, bool? withPurged = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionsViewOutDTO> localVarResponse = FindDocumentExtractionsWithHttpInfo(skip, limit, fromDate, toDate, sortField, sortMethod, externalId, endUserId, withPurged);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocumentExtractions");
         }
 
         /// <summary>
@@ -3353,7 +3353,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionsViewOutDTO> FindDocumentExtractionsAsync(int? skip = default, int? limit = default, DateTime? fromDate = default, DateTime? toDate = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, bool? withPurged = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionsViewOutDTO> localVarResponse = await FindDocumentExtractionsWithHttpInfoAsync(skip, limit, fromDate, toDate, sortField, sortMethod, externalId, endUserId, withPurged, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocumentExtractions");
         }
 
         /// <summary>
@@ -3477,7 +3477,7 @@ namespace Gemina.Sdk.Api
         public ExtractionsViewOutDTO FindDocumentExtractionsByUser(int? skip = default, int? limit = default, DateTime? fromDate = default, DateTime? toDate = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, Guid? extractionId = default, bool? withPurged = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionsViewOutDTO> localVarResponse = FindDocumentExtractionsByUserWithHttpInfo(skip, limit, fromDate, toDate, sortField, sortMethod, externalId, endUserId, extractionId, withPurged);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocumentExtractionsByUser");
         }
 
         /// <summary>
@@ -3616,7 +3616,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionsViewOutDTO> FindDocumentExtractionsByUserAsync(int? skip = default, int? limit = default, DateTime? fromDate = default, DateTime? toDate = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, Guid? extractionId = default, bool? withPurged = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionsViewOutDTO> localVarResponse = await FindDocumentExtractionsByUserWithHttpInfoAsync(skip, limit, fromDate, toDate, sortField, sortMethod, externalId, endUserId, extractionId, withPurged, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocumentExtractionsByUser");
         }
 
         /// <summary>
@@ -3754,7 +3754,7 @@ namespace Gemina.Sdk.Api
         public DocumentsViewOutDTO FindDocuments(int? skip = default, int? limit = default, string searchQuery = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, bool? withPurged = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentsViewOutDTO> localVarResponse = FindDocumentsWithHttpInfo(skip, limit, searchQuery, sortField, sortMethod, externalId, endUserId, withPurged);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocuments");
         }
 
         /// <summary>
@@ -3870,7 +3870,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentsViewOutDTO> FindDocumentsAsync(int? skip = default, int? limit = default, string searchQuery = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, bool? withPurged = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentsViewOutDTO> localVarResponse = await FindDocumentsWithHttpInfoAsync(skip, limit, searchQuery, sortField, sortMethod, externalId, endUserId, withPurged, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocuments");
         }
 
         /// <summary>
@@ -3987,7 +3987,7 @@ namespace Gemina.Sdk.Api
         public DocumentsViewOutDTO FindDocumentsByUser(int? skip = default, int? limit = default, string searchQuery = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, bool? withPurged = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentsViewOutDTO> localVarResponse = FindDocumentsByUserWithHttpInfo(skip, limit, searchQuery, sortField, sortMethod, externalId, endUserId, withPurged);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocumentsByUser");
         }
 
         /// <summary>
@@ -4114,7 +4114,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentsViewOutDTO> FindDocumentsByUserAsync(int? skip = default, int? limit = default, string searchQuery = default, string sortField = default, SortMethodModel? sortMethod = default, string externalId = default, string endUserId = default, bool? withPurged = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentsViewOutDTO> localVarResponse = await FindDocumentsByUserWithHttpInfoAsync(skip, limit, searchQuery, sortField, sortMethod, externalId, endUserId, withPurged, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "FindDocumentsByUser");
         }
 
         /// <summary>
@@ -4235,7 +4235,7 @@ namespace Gemina.Sdk.Api
         public DocumentPrimaryViewOutDTO GetDocument(Guid documentId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPrimaryViewOutDTO> localVarResponse = GetDocumentWithHttpInfo(documentId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocument");
         }
 
         /// <summary>
@@ -4306,7 +4306,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPrimaryViewOutDTO> GetDocumentAsync(Guid documentId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPrimaryViewOutDTO> localVarResponse = await GetDocumentWithHttpInfoAsync(documentId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocument");
         }
 
         /// <summary>
@@ -4378,7 +4378,7 @@ namespace Gemina.Sdk.Api
         public DocumentPrimaryViewOutDTO GetDocumentByUser(Guid documentId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPrimaryViewOutDTO> localVarResponse = GetDocumentByUserWithHttpInfo(documentId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentByUser");
         }
 
         /// <summary>
@@ -4460,7 +4460,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPrimaryViewOutDTO> GetDocumentByUserAsync(Guid documentId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPrimaryViewOutDTO> localVarResponse = await GetDocumentByUserWithHttpInfoAsync(documentId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentByUser");
         }
 
         /// <summary>
@@ -4543,7 +4543,7 @@ namespace Gemina.Sdk.Api
         public ExtractionPrimaryViewOutDTO GetDocumentExtraction(Guid documentExtractionId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionPrimaryViewOutDTO> localVarResponse = GetDocumentExtractionWithHttpInfo(documentExtractionId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentExtraction");
         }
 
         /// <summary>
@@ -4630,7 +4630,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionPrimaryViewOutDTO> GetDocumentExtractionAsync(Guid documentExtractionId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionPrimaryViewOutDTO> localVarResponse = await GetDocumentExtractionWithHttpInfoAsync(documentExtractionId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentExtraction");
         }
 
         /// <summary>
@@ -4718,7 +4718,7 @@ namespace Gemina.Sdk.Api
         public ExtractionPrimaryViewOutDTO GetDocumentExtractionByUser(Guid documentExtractionId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionPrimaryViewOutDTO> localVarResponse = GetDocumentExtractionByUserWithHttpInfo(documentExtractionId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentExtractionByUser");
         }
 
         /// <summary>
@@ -4800,7 +4800,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionPrimaryViewOutDTO> GetDocumentExtractionByUserAsync(Guid documentExtractionId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionPrimaryViewOutDTO> localVarResponse = await GetDocumentExtractionByUserWithHttpInfoAsync(documentExtractionId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentExtractionByUser");
         }
 
         /// <summary>
@@ -4883,7 +4883,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO GetDocumentProcessingResultByCorrelationId(Guid correlationId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = GetDocumentProcessingResultByCorrelationIdWithHttpInfo(correlationId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentProcessingResultByCorrelationId");
         }
 
         /// <summary>
@@ -4954,7 +4954,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> GetDocumentProcessingResultByCorrelationIdAsync(Guid correlationId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await GetDocumentProcessingResultByCorrelationIdWithHttpInfoAsync(correlationId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentProcessingResultByCorrelationId");
         }
 
         /// <summary>
@@ -5026,7 +5026,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO GetDocumentProcessingResultByCorrelationIdByUser(Guid correlationId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = GetDocumentProcessingResultByCorrelationIdByUserWithHttpInfo(correlationId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentProcessingResultByCorrelationIdByUser");
         }
 
         /// <summary>
@@ -5113,7 +5113,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> GetDocumentProcessingResultByCorrelationIdByUserAsync(Guid correlationId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await GetDocumentProcessingResultByCorrelationIdByUserWithHttpInfoAsync(correlationId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetDocumentProcessingResultByCorrelationIdByUser");
         }
 
         /// <summary>
@@ -5201,7 +5201,7 @@ namespace Gemina.Sdk.Api
         public ExtractionCostOutResultDTO GetExtractionCost(Guid documentExtractionId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionCostOutResultDTO> localVarResponse = GetExtractionCostWithHttpInfo(documentExtractionId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetExtractionCost");
         }
 
         /// <summary>
@@ -5272,7 +5272,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionCostOutResultDTO> GetExtractionCostAsync(Guid documentExtractionId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionCostOutResultDTO> localVarResponse = await GetExtractionCostWithHttpInfoAsync(documentExtractionId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetExtractionCost");
         }
 
         /// <summary>
@@ -5344,7 +5344,7 @@ namespace Gemina.Sdk.Api
         public ExtractionCostsOutDTO GetExtractionCosts(List<Guid?> ids, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionCostsOutDTO> localVarResponse = GetExtractionCostsWithHttpInfo(ids);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetExtractionCosts");
         }
 
         /// <summary>
@@ -5421,7 +5421,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionCostsOutDTO> GetExtractionCostsAsync(List<Guid?> ids, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionCostsOutDTO> localVarResponse = await GetExtractionCostsWithHttpInfoAsync(ids, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetExtractionCosts");
         }
 
         /// <summary>
@@ -5498,7 +5498,7 @@ namespace Gemina.Sdk.Api
         public NumberOfStoredDocumentsOutDTO GetTotalNumberOfStoredDocumentsByUser(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<NumberOfStoredDocumentsOutDTO> localVarResponse = GetTotalNumberOfStoredDocumentsByUserWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetTotalNumberOfStoredDocumentsByUser");
         }
 
         /// <summary>
@@ -5577,7 +5577,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<NumberOfStoredDocumentsOutDTO> GetTotalNumberOfStoredDocumentsByUserAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<NumberOfStoredDocumentsOutDTO> localVarResponse = await GetTotalNumberOfStoredDocumentsByUserWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetTotalNumberOfStoredDocumentsByUser");
         }
 
         /// <summary>
@@ -5658,7 +5658,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocument(Guid targetDocumentId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentWithHttpInfo(targetDocumentId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocument");
         }
 
         /// <summary>
@@ -5729,7 +5729,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentAsync(Guid targetDocumentId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentWithHttpInfoAsync(targetDocumentId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocument");
         }
 
         /// <summary>
@@ -5801,7 +5801,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentByUser(Guid targetDocumentId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentByUserWithHttpInfo(targetDocumentId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentByUser");
         }
 
         /// <summary>
@@ -5883,7 +5883,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentByUserAsync(Guid targetDocumentId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentByUserWithHttpInfoAsync(targetDocumentId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentByUser");
         }
 
         /// <summary>
@@ -5966,7 +5966,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentExtraction(Guid targetDocumentExtractionId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentExtractionWithHttpInfo(targetDocumentExtractionId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentExtraction");
         }
 
         /// <summary>
@@ -6037,7 +6037,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentExtractionAsync(Guid targetDocumentExtractionId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentExtractionWithHttpInfoAsync(targetDocumentExtractionId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentExtraction");
         }
 
         /// <summary>
@@ -6109,7 +6109,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentExtractionByUser(Guid targetDocumentExtractionId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentExtractionByUserWithHttpInfo(targetDocumentExtractionId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentExtractionByUser");
         }
 
         /// <summary>
@@ -6191,7 +6191,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentExtractionByUserAsync(Guid targetDocumentExtractionId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentExtractionByUserWithHttpInfoAsync(targetDocumentExtractionId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentExtractionByUser");
         }
 
         /// <summary>
@@ -6274,7 +6274,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentsWithEndUserId(string targetEndUserId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentsWithEndUserIdWithHttpInfo(targetEndUserId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithEndUserId");
         }
 
         /// <summary>
@@ -6351,7 +6351,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentsWithEndUserIdAsync(string targetEndUserId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentsWithEndUserIdWithHttpInfoAsync(targetEndUserId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithEndUserId");
         }
 
         /// <summary>
@@ -6429,7 +6429,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentsWithEndUserIdByUser(string targetEndUserId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentsWithEndUserIdByUserWithHttpInfo(targetEndUserId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithEndUserIdByUser");
         }
 
         /// <summary>
@@ -6517,7 +6517,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentsWithEndUserIdByUserAsync(string targetEndUserId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentsWithEndUserIdByUserWithHttpInfoAsync(targetEndUserId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithEndUserIdByUser");
         }
 
         /// <summary>
@@ -6606,7 +6606,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentsWithExternalId(string targetDocumentExternalId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentsWithExternalIdWithHttpInfo(targetDocumentExternalId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithExternalId");
         }
 
         /// <summary>
@@ -6683,7 +6683,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentsWithExternalIdAsync(string targetDocumentExternalId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentsWithExternalIdWithHttpInfoAsync(targetDocumentExternalId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithExternalId");
         }
 
         /// <summary>
@@ -6761,7 +6761,7 @@ namespace Gemina.Sdk.Api
         public DocumentPurgingResultOutDTO PurgeDocumentsWithExternalIdByUser(string targetDocumentExternalId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = PurgeDocumentsWithExternalIdByUserWithHttpInfo(targetDocumentExternalId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithExternalIdByUser");
         }
 
         /// <summary>
@@ -6849,7 +6849,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentPurgingResultOutDTO> PurgeDocumentsWithExternalIdByUserAsync(string targetDocumentExternalId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentPurgingResultOutDTO> localVarResponse = await PurgeDocumentsWithExternalIdByUserWithHttpInfoAsync(targetDocumentExternalId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "PurgeDocumentsWithExternalIdByUser");
         }
 
         /// <summary>
@@ -6939,7 +6939,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO ResumeTutorialRequest(Guid attemptId, System.IO.Stream file = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = ResumeTutorialRequestWithHttpInfo(attemptId, file);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ResumeTutorialRequest");
         }
 
         /// <summary>
@@ -7017,7 +7017,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> ResumeTutorialRequestAsync(Guid attemptId, System.IO.Stream file = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await ResumeTutorialRequestWithHttpInfoAsync(attemptId, file, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ResumeTutorialRequest");
         }
 
         /// <summary>
@@ -7104,7 +7104,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO UploadDocument(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = UploadDocumentWithHttpInfo(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UploadDocument");
         }
 
         /// <summary>
@@ -7242,7 +7242,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> UploadDocumentAsync(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await UploadDocumentWithHttpInfoAsync(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UploadDocument");
         }
 
         /// <summary>
@@ -7381,7 +7381,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO UploadDocumentByUser(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = UploadDocumentByUserWithHttpInfo(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UploadDocumentByUser");
         }
 
         /// <summary>
@@ -7535,7 +7535,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> UploadDocumentByUserAsync(string externalId, List<UploadExtractionTypeEnum> extractionTypes, System.IO.Stream file, bool? correction = default, string endUserId = default, bool? evaluation = default, bool? includeCoordinates = default, ModelType? modelType = default, Guid? templateId = default, bool? thinking = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await UploadDocumentByUserWithHttpInfoAsync(externalId, extractionTypes, file, correction, endUserId, evaluation, includeCoordinates, modelType, templateId, thinking, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UploadDocumentByUser");
         }
 
         /// <summary>
@@ -7681,7 +7681,7 @@ namespace Gemina.Sdk.Api
         public DocumentProcessingResultOutDTO UploadWebDocument(WebDocumentUploadInDTO webDocumentUploadInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = UploadWebDocumentWithHttpInfo(webDocumentUploadInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UploadWebDocument");
         }
 
         /// <summary>
@@ -7759,7 +7759,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<DocumentProcessingResultOutDTO> UploadWebDocumentAsync(WebDocumentUploadInDTO webDocumentUploadInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<DocumentProcessingResultOutDTO> localVarResponse = await UploadWebDocumentWithHttpInfoAsync(webDocumentUploadInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UploadWebDocument");
         }
 
         /// <summary>
@@ -7839,7 +7839,7 @@ namespace Gemina.Sdk.Api
         public ExtractionValidationResultOutDTO ValidateDocumentExtraction(Guid targetDocumentExtractionId, ExtractionValidationInDTO extractionValidationInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionValidationResultOutDTO> localVarResponse = ValidateDocumentExtractionWithHttpInfo(targetDocumentExtractionId, extractionValidationInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ValidateDocumentExtraction");
         }
 
         /// <summary>
@@ -7936,7 +7936,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<ExtractionValidationResultOutDTO> ValidateDocumentExtractionAsync(Guid targetDocumentExtractionId, ExtractionValidationInDTO extractionValidationInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<ExtractionValidationResultOutDTO> localVarResponse = await ValidateDocumentExtractionWithHttpInfoAsync(targetDocumentExtractionId, extractionValidationInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ValidateDocumentExtraction");
         }
 
         /// <summary>

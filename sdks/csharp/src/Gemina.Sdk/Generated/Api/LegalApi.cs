@@ -209,7 +209,7 @@ namespace Gemina.Sdk.Api
         public TOSOutDTO GetCurrentTos(int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TOSOutDTO> localVarResponse = GetCurrentTosWithHttpInfo();
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetCurrentTos");
         }
 
         /// <summary>
@@ -272,7 +272,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TOSOutDTO> GetCurrentTosAsync(int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TOSOutDTO> localVarResponse = await GetCurrentTosWithHttpInfoAsync(operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetCurrentTos");
         }
 
         /// <summary>

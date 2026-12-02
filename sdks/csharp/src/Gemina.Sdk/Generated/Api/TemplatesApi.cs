@@ -762,7 +762,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO ActivateTemplate(Guid templateId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = ActivateTemplateWithHttpInfo(templateId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ActivateTemplate");
         }
 
         /// <summary>
@@ -844,7 +844,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> ActivateTemplateAsync(Guid templateId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await ActivateTemplateWithHttpInfoAsync(templateId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ActivateTemplate");
         }
 
         /// <summary>
@@ -927,7 +927,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO CreateTemplate(CreateTemplateInDTO createTemplateInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = CreateTemplateWithHttpInfo(createTemplateInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateTemplate");
         }
 
         /// <summary>
@@ -1016,7 +1016,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> CreateTemplateAsync(CreateTemplateInDTO createTemplateInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await CreateTemplateWithHttpInfoAsync(createTemplateInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "CreateTemplate");
         }
 
         /// <summary>
@@ -1106,7 +1106,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO DeactivateTemplate(Guid templateId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = DeactivateTemplateWithHttpInfo(templateId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "DeactivateTemplate");
         }
 
         /// <summary>
@@ -1188,7 +1188,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> DeactivateTemplateAsync(Guid templateId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await DeactivateTemplateWithHttpInfoAsync(templateId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "DeactivateTemplate");
         }
 
         /// <summary>
@@ -1434,7 +1434,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO GenerateTemplate(System.IO.Stream file, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = GenerateTemplateWithHttpInfo(file);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplate");
         }
 
         /// <summary>
@@ -1523,7 +1523,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> GenerateTemplateAsync(System.IO.Stream file, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await GenerateTemplateWithHttpInfoAsync(file, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplate");
         }
 
         /// <summary>
@@ -1613,7 +1613,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO GenerateTemplateAsync(System.IO.Stream file, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = GenerateTemplateAsyncWithHttpInfo(file);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplateAsync");
         }
 
         /// <summary>
@@ -1702,7 +1702,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> GenerateTemplateAsyncAsync(System.IO.Stream file, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await GenerateTemplateAsyncWithHttpInfoAsync(file, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplateAsync");
         }
 
         /// <summary>
@@ -1792,7 +1792,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO GenerateTemplateFromUrl(GenerateTemplateFromUrlInDTO generateTemplateFromUrlInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = GenerateTemplateFromUrlWithHttpInfo(generateTemplateFromUrlInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplateFromUrl");
         }
 
         /// <summary>
@@ -1881,7 +1881,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> GenerateTemplateFromUrlAsync(GenerateTemplateFromUrlInDTO generateTemplateFromUrlInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await GenerateTemplateFromUrlWithHttpInfoAsync(generateTemplateFromUrlInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplateFromUrl");
         }
 
         /// <summary>
@@ -1971,7 +1971,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO GenerateTemplateFromUrlAsync(GenerateTemplateFromUrlInDTO generateTemplateFromUrlInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = GenerateTemplateFromUrlAsyncWithHttpInfo(generateTemplateFromUrlInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplateFromUrlAsync");
         }
 
         /// <summary>
@@ -2060,7 +2060,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> GenerateTemplateFromUrlAsyncAsync(GenerateTemplateFromUrlInDTO generateTemplateFromUrlInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await GenerateTemplateFromUrlAsyncWithHttpInfoAsync(generateTemplateFromUrlInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GenerateTemplateFromUrlAsync");
         }
 
         /// <summary>
@@ -2150,7 +2150,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO GetTemplate(Guid templateId, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = GetTemplateWithHttpInfo(templateId);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetTemplate");
         }
 
         /// <summary>
@@ -2232,7 +2232,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> GetTemplateAsync(Guid templateId, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await GetTemplateWithHttpInfoAsync(templateId, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "GetTemplate");
         }
 
         /// <summary>
@@ -2317,7 +2317,7 @@ namespace Gemina.Sdk.Api
         public TemplateListOutDTO ListTemplates(int? skip = default, int? limit = default, bool? isActive = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateListOutDTO> localVarResponse = ListTemplatesWithHttpInfo(skip, limit, isActive);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListTemplates");
         }
 
         /// <summary>
@@ -2414,7 +2414,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateListOutDTO> ListTemplatesAsync(int? skip = default, int? limit = default, bool? isActive = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateListOutDTO> localVarResponse = await ListTemplatesWithHttpInfoAsync(skip, limit, isActive, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListTemplates");
         }
 
         /// <summary>
@@ -2512,7 +2512,7 @@ namespace Gemina.Sdk.Api
         public TemplateListOutDTO ListTemplatesByApiKey(int? skip = default, int? limit = default, bool? isActive = default, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateListOutDTO> localVarResponse = ListTemplatesByApiKeyWithHttpInfo(skip, limit, isActive);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListTemplatesByApiKey");
         }
 
         /// <summary>
@@ -2598,7 +2598,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateListOutDTO> ListTemplatesByApiKeyAsync(int? skip = default, int? limit = default, bool? isActive = default, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateListOutDTO> localVarResponse = await ListTemplatesByApiKeyWithHttpInfoAsync(skip, limit, isActive, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "ListTemplatesByApiKey");
         }
 
         /// <summary>
@@ -2684,7 +2684,7 @@ namespace Gemina.Sdk.Api
         public TemplateOutDTO UpdateTemplate(Guid templateId, UpdateTemplateInDTO updateTemplateInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = UpdateTemplateWithHttpInfo(templateId, updateTemplateInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UpdateTemplate");
         }
 
         /// <summary>
@@ -2776,7 +2776,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<TemplateOutDTO> UpdateTemplateAsync(Guid templateId, UpdateTemplateInDTO updateTemplateInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<TemplateOutDTO> localVarResponse = await UpdateTemplateWithHttpInfoAsync(templateId, updateTemplateInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "UpdateTemplate");
         }
 
         /// <summary>

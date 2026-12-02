@@ -12,7 +12,7 @@ Requires Java 8 or later.
 <dependency>
     <groupId>co.gemina</groupId>
     <artifactId>gemina-sdk</artifactId>
-    <version>0.18.0</version>
+    <version>0.19.0</version>
 </dependency>
 ```
 
@@ -575,12 +575,47 @@ DocumentProcessingResultOutDTO result = client.documents()
 ```
 
 The API's failure envelope throws `GeminaProcessingException`, and any other
-HTTP error the generated `ApiException`. That differs from `processDocument`,
-which maps a failed HTTP response only when it has a `meta` object: the API's
-409 for a guided upload with the wrong types (`meta: null`) is a
-`GeminaProcessingException` here and an `ApiException` there. The SDK's own
-exceptions from a submit also carry `getHttpStatus()` and
-`getResponseBody()`, the response exactly as received.
+HTTP error the generated `ApiException`. `processDocument` reads its submit
+the same way: the envelope, with any HTTP status and with or without a `meta`
+object (the API's 409 for a guided upload with the wrong types has
+`meta: null`), is a `GeminaProcessingException` from both. Only the polling
+reads a failed response its own way. The SDK's own exceptions from a submit
+also carry `getHttpStatus()` and `getResponseBody()`, the response exactly as
+received.
+
+**Waiting on a saved request and on search readiness.**
+`waitForProcessingResult` waits on a correlation id you saved (from
+`submitDocument`, or a `GeminaTimeoutException`) and returns the final
+result. It polls as `processDocument` does, with the same knobs and
+exceptions, on a deadline that starts at the call, and submits nothing:
+
+```java
+DocumentProcessingResultOutDTO result = client.waitForProcessingResult(correlationId);
+```
+
+`waitForIndexingReady` waits until search and chat find the documents
+uploaded with one `externalId` for one end user, and returns the query's
+`QueryMetaDTO`. Upload them with `endUserId`: readiness is reported only for
+documents uploaded with one. Leave `endUserId` out of the wait (the
+one-argument overload) only on a client whose session token is pinned to that
+end user. Each attempt is one retrieval query, which counts against the
+retrieval rate limit, and a pair that matches no document keeps waiting until
+the timeout.
+
+```java
+try {
+    QueryMetaDTO ready = client.waitForIndexingReady("invoice-2026-001", "customer-42");
+    // now search or chat over it
+} catch (GeminaIndexingException e) {
+    System.err.println(e.getReason() + ": " + e.getMessage()); // a GeminaIndexingReason constant
+}
+```
+
+`getReason()` is `unavailable` when readiness failed for that scope (a failed
+extraction, nothing to index, or indexing skipped: it will not become ready,
+though a search over results already indexed may still work), `no_state` when
+the query had no end user, `unknown_state` for a state this SDK doesn't know,
+and `timeout` at the deadline.
 
 **Polling knobs.** `processDocument` accepts options — including
 `timeoutSeconds` (default 300), `initialIntervalSeconds` (default 2.0, grows
@@ -602,8 +637,8 @@ DocumentProcessingResultOutDTO result = client.processDocument(source, types, op
 **Error handling.** A terminal `failed` throws `GeminaProcessingException`
 (the full result with its `errors` list is attached). Exceeding the deadline
 throws `GeminaTimeoutException`, which carries the `correlationId` so you can
-resume polling yourself. Transport/HTTP errors from the generated client pass
-through unwrapped as `ApiException`.
+wait again with `waitForProcessingResult`. Transport/HTTP errors from the
+generated client pass through unwrapped as `ApiException`.
 
 ```java
 try {
@@ -611,9 +646,8 @@ try {
 } catch (GeminaProcessingException e) {
     System.err.println("processing failed: " + e.getResult().getErrors());
 } catch (GeminaTimeoutException e) {
-    UUID correlationId = e.getCorrelationId(); // resume polling with this
-    DocumentProcessingResultOutDTO last = client.documents()
-            .getDocumentProcessingResultByCorrelationId(correlationId);
+    // Still processing: wait again on the correlation id.
+    DocumentProcessingResultOutDTO result = client.waitForProcessingResult(e.getCorrelationId());
 } catch (ApiException e) {
     System.err.println("HTTP " + e.getCode() + ": " + e.getResponseBody());
 }
@@ -624,6 +658,21 @@ try {
 ```java
 GeminaClient client = new GeminaClient(apiKey, "https://api.staging.gemina.co");
 ```
+
+**Upgrading to 0.19.0.** The helpers now send the generated `…Call`
+builders rather than calling the typed `DocumentApi` methods.
+`processDocument` submits through `createDocumentProcessingRequestCall` or
+`createWebDocumentProcessingRequestCall`, as `submitDocument` does;
+`addExtractionsAndWait` through `addDocumentExtractionsCall`; and every wait
+polls `getDocumentProcessingResultByCorrelationIdCall` (the readiness wait
+`retrievalQueryCall`) through the group's `ApiClient.execute`. A subclass or
+mock that overrides the typed methods (`createDocumentProcessingRequest`,
+`addDocumentExtractions`, `getDocumentProcessingResultByCorrelationId`) is no
+longer reached by the helpers: override or stub those `…Call` builders, or
+`ApiClient.execute` for the polls. `processDocument` throws
+`GeminaProcessingException` for the API's failure envelope on its submit,
+where a `meta: null` envelope (a 409, or a 401/429) was an `ApiException`;
+read its `getHttpStatus()`.
 
 ## Requirements & support
 

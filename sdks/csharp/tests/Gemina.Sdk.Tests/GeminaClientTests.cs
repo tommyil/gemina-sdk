@@ -285,10 +285,11 @@ namespace Gemina.Sdk.Tests
             var documents = new Mock<IDocumentApi>(MockBehavior.Strict);
             WebDocumentUploadInDTO submitted = null;
             documents
-                .Setup(d => d.CreateWebDocumentProcessingRequestAsync(
+                .Setup(d => d.CreateWebDocumentProcessingRequestWithHttpInfoAsync(
                     It.IsAny<WebDocumentUploadInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
                 .Callback<WebDocumentUploadInDTO, int, CancellationToken>((body, _, __) => submitted = body)
-                .ReturnsAsync(Result(ResponseStatus.Success, correlationId));
+                .ReturnsAsync(new ApiResponse<DocumentProcessingResultOutDTO>(
+                    System.Net.HttpStatusCode.OK, new Multimap<string, string>(), Result(ResponseStatus.Success, correlationId)));
 
             var client = ClientWith(transport.Object, documents.Object);
             var options = new ProcessDocumentOptions { ExternalId = "invoice-42", EndUserId = "user-7" };
@@ -360,6 +361,41 @@ namespace Gemina.Sdk.Tests
             {
                 var ex = await Assert.ThrowsAsync<GeminaException>(
                     () => client.ProcessDocumentAsync(stream, InvoiceHeaders, FakeDelayOptions(new List<TimeSpan>())));
+                Assert.Contains("correlationId", ex.Message);
+            }
+        }
+
+        // ---- A status this SDK doesn't know is not terminal (0.19.0 review round 1) ----
+
+        [Fact]
+        public async Task ProcessDocumentAsync_New_AnUnknownSubmitStatusWithACorrelationIdIsPolled()
+        {
+            var correlationId = Guid.NewGuid();
+            var success = Result(ResponseStatus.Success, correlationId);
+            var transport = TransportWithSubmit(Result(ResponseStatus.UnknownDefaultOpenApi, correlationId));
+            SetupPolls(transport, correlationId).ReturnsAsync(success);
+
+            var client = ClientWith(transport.Object);
+            using (var stream = new MemoryStream(new byte[] { 1 }))
+            {
+                var result = await client.ProcessDocumentAsync(stream, InvoiceHeaders, FakeDelayOptions(new List<TimeSpan>()));
+                Assert.Same(success, result);
+            }
+
+            transport.Verify(t => t.GetResultAsync(correlationId, It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task ProcessDocumentAsync_New_AnUnknownSubmitStatusWithoutACorrelationIdIsMalformed()
+        {
+            var transport = TransportWithSubmit(Result(ResponseStatus.UnknownDefaultOpenApi, correlationId: null));
+
+            var client = ClientWith(transport.Object);
+            using (var stream = new MemoryStream(new byte[] { 1 }))
+            {
+                var ex = await Assert.ThrowsAsync<GeminaException>(
+                    () => client.ProcessDocumentAsync(stream, InvoiceHeaders, FakeDelayOptions(new List<TimeSpan>())));
+                Assert.StartsWith("Malformed server response", ex.Message);
                 Assert.Contains("correlationId", ex.Message);
             }
         }
@@ -506,7 +542,7 @@ namespace Gemina.Sdk.Tests
                 "\"errors\":[{\"error_code\":\"PROCESSING_ERROR\",\"description\":\"boom\"}]}";
             var documents = new Mock<IDocumentApi>(MockBehavior.Strict);
             documents
-                .Setup(d => d.CreateWebDocumentProcessingRequestAsync(
+                .Setup(d => d.CreateWebDocumentProcessingRequestWithHttpInfoAsync(
                     It.IsAny<WebDocumentUploadInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new ApiException(500, "Error calling CreateWebDocumentProcessingRequest", failedBody));
 
@@ -525,7 +561,7 @@ namespace Gemina.Sdk.Tests
             var originalError = new ApiException(500, "Error calling CreateWebDocumentProcessingRequest", "{\"detail\":\"boom\"}");
             var documents = new Mock<IDocumentApi>(MockBehavior.Strict);
             documents
-                .Setup(d => d.CreateWebDocumentProcessingRequestAsync(
+                .Setup(d => d.CreateWebDocumentProcessingRequestWithHttpInfoAsync(
                     It.IsAny<WebDocumentUploadInDTO>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(originalError);
 

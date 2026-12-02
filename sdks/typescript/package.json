@@ -1,6 +1,6 @@
 {
   "name": "@gemina/sdk",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Official TypeScript/JavaScript SDK for the Gemina API — invoice OCR and document intelligence.",
   "license": "MIT",
   "repository": {
@@ -21,9 +21,14 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     }
   },
   "sideEffects": false,

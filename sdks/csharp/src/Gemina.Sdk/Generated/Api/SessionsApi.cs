@@ -262,7 +262,7 @@ namespace Gemina.Sdk.Api
         public SessionTokenOutDTO MintRetrievalToken(SessionTokenInDTO sessionTokenInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<SessionTokenOutDTO> localVarResponse = MintRetrievalTokenWithHttpInfo(sessionTokenInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "MintRetrievalToken");
         }
 
         /// <summary>
@@ -340,7 +340,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<SessionTokenOutDTO> MintRetrievalTokenAsync(SessionTokenInDTO sessionTokenInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<SessionTokenOutDTO> localVarResponse = await MintRetrievalTokenWithHttpInfoAsync(sessionTokenInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "MintRetrievalToken");
         }
 
         /// <summary>
@@ -419,7 +419,7 @@ namespace Gemina.Sdk.Api
         public SessionTokenOutDTO MintRetrievalTokenUser(SessionTokenInDTO sessionTokenInDTO, int operationIndex = 0)
         {
             Gemina.Sdk.Client.ApiResponse<SessionTokenOutDTO> localVarResponse = MintRetrievalTokenUserWithHttpInfo(sessionTokenInDTO);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "MintRetrievalTokenUser");
         }
 
         /// <summary>
@@ -513,7 +513,7 @@ namespace Gemina.Sdk.Api
         public async System.Threading.Tasks.Task<SessionTokenOutDTO> MintRetrievalTokenUserAsync(SessionTokenInDTO sessionTokenInDTO, int operationIndex = 0, System.Threading.CancellationToken cancellationToken = default)
         {
             Gemina.Sdk.Client.ApiResponse<SessionTokenOutDTO> localVarResponse = await MintRetrievalTokenUserWithHttpInfoAsync(sessionTokenInDTO, operationIndex, cancellationToken).ConfigureAwait(false);
-            return localVarResponse.Data;
+            return Gemina.Sdk.Client.GeneratedResponses.RequireData(localVarResponse, "MintRetrievalTokenUser");
         }
 
         /// <summary>

@@ -8,16 +8,19 @@ export type {
   DocumentSource,
   GeminaClientApis,
   GeminaClientOptions,
+  IndexingWaitOptions,
+  PollingOptions,
   ProcessDocumentOptions,
   SubmitDocumentOptions,
 } from './helpers';
 export {
   GeminaError,
+  GeminaIndexingError,
   GeminaProcessingError,
   GeminaTimeoutError,
   GeminaWebhookVerificationError,
 } from './errors';
-export type { GeminaErrorResponse, GeminaWebhookVerificationReason } from './errors';
+export type { GeminaErrorResponse, GeminaIndexingReason, GeminaWebhookVerificationReason } from './errors';
 export { unwrapWebhook, isExtractionCompleted, isWebhookTest } from './webhooks';
 export type {
   ExtractionCompletedWebhookEvent,

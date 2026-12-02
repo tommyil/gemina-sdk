@@ -22,6 +22,8 @@ the ``GeminaClient`` group accessors (``client.documents``, ``client.chat``,
 from gemina._version import __version__ as __version__
 from gemina.errors import (
     GeminaError as GeminaError,
+    GeminaIndexingError as GeminaIndexingError,
+    GeminaIndexingReason as GeminaIndexingReason,
     GeminaProcessingError as GeminaProcessingError,
     GeminaTimeoutError as GeminaTimeoutError,
     GeminaWebhookVerificationError as GeminaWebhookVerificationError,
@@ -90,6 +92,8 @@ __all__ = [
     "GeminaChatConversation",
     "UrlSource",
     "GeminaError",
+    "GeminaIndexingError",
+    "GeminaIndexingReason",
     "GeminaProcessingError",
     "GeminaTimeoutError",
     "GeminaWebhookVerificationError",

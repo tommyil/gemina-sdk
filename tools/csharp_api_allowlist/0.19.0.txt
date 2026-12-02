@@ -1,0 +1,23 @@
+# The public C# API changes from v0.18.0 to 0.19.0, exactly: one signature per line,
+# "- " removed and "+ " added, as tools/csharp_api_diff.py prints them.
+
+# Items 1 and 2: the two waits and the readiness error. Additions only.
++ Gemina.Sdk.GeminaClient::WaitForIndexingReadyAsync(System.String externalId, System.String endUserId = null, Gemina.Sdk.ProcessDocumentOptions options = null, System.Threading.CancellationToken cancellationToken = null) : System.Threading.Tasks.Task<Gemina.Sdk.Model.QueryMetaDTO> public
++ Gemina.Sdk.GeminaClient::WaitForProcessingResultAsync(System.Guid correlationId, Gemina.Sdk.ProcessDocumentOptions options = null, System.Threading.CancellationToken cancellationToken = null) : System.Threading.Tasks.Task<Gemina.Sdk.Model.DocumentProcessingResultOutDTO> public
++ Gemina.Sdk.GeminaIndexingException class : Gemina.Sdk.GeminaException, System.Runtime.Serialization.ISerializable
++ Gemina.Sdk.GeminaIndexingException::.ctor(System.String reason, System.String message, System.String externalId, System.String endUserId, Gemina.Sdk.Model.QueryMetaDTO lastMeta) public
++ Gemina.Sdk.GeminaIndexingException::get_EndUserId() : System.String public
++ Gemina.Sdk.GeminaIndexingException::get_ExternalId() : System.String public
++ Gemina.Sdk.GeminaIndexingException::get_LastMeta() : Gemina.Sdk.Model.QueryMetaDTO public
++ Gemina.Sdk.GeminaIndexingException::get_Reason() : System.String public
++ Gemina.Sdk.GeminaIndexingReason static class : System.Object
++ Gemina.Sdk.GeminaIndexingReason::NoState : System.String = "no_state" public
++ Gemina.Sdk.GeminaIndexingReason::Timeout : System.String = "timeout" public
++ Gemina.Sdk.GeminaIndexingReason::Unavailable : System.String = "unavailable" public
++ Gemina.Sdk.GeminaIndexingReason::UnknownState : System.String = "unknown_state" public
+
+# Item 3 changes behaviour, not signatures: the generated calls keep theirs.
+
+# The package version constant, which every release changes.
+- Gemina.Sdk.SdkVersion::Version : System.String = "0.18.0" public
++ Gemina.Sdk.SdkVersion::Version : System.String = "0.19.0" public
