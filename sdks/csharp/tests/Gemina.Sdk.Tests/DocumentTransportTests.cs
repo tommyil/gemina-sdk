@@ -141,6 +141,18 @@ namespace Gemina.Sdk.Tests
                 () => DocumentTransport.HandleResponse(500, CorrelationNotFoundEnvelope, null, "GetDocumentProcessingResultByCorrelationId"));
         }
 
+        [Fact]
+        public void HandleResponse_Guard_TheKeyRejectionErrorCodeWithAnotherStatusStaysTheProcessingError()
+        {
+            // The key rejection is recognised by its 403 and its code together, as the lookup 404 is.
+            const string accessDenied =
+                "{\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":null,\"userId\":null}," +
+                "\"data\":null,\"errors\":[{\"error_code\":\"ACCESS_DENIED_ERROR\",\"description\":\"Access Denied\"}]}";
+
+            Assert.Throws<GeminaProcessingException>(
+                () => DocumentTransport.HandleResponse(500, accessDenied, null, "GetDocumentProcessingResultByCorrelationId"));
+        }
+
         // ---- Success-path parsing ----
 
         [Fact]

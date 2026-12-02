@@ -370,9 +370,10 @@ namespace Gemina.Sdk
         /// <c>failed</c> results usually arrive as HTTP 500 whose body IS the
         /// result model (contract §2.4a): error responses whose body parses to
         /// a <c>failed</c> result throw <see cref="GeminaProcessingException"/>
-        /// carrying it, except the lookup 404
-        /// (<see cref="SubmitResponses.IsCorrelationNotFound"/>: a correlation
-        /// that is missing or not the caller's), which is no document's
+        /// carrying it, except a final poll failure
+        /// (<see cref="SubmitResponses.IsFinalPollFailure"/>: the lookup 404
+        /// for a correlation that is missing or not the caller's, or the 403
+        /// rejecting the API key or its source IP), which is no document's
         /// result; it and any other error body keep the plain
         /// <see cref="ApiException"/>, with the response's
         /// <paramref name="headers"/> (<c>Retry-After</c>, say). Internal +
@@ -383,7 +384,7 @@ namespace Gemina.Sdk
         {
             if (statusCode >= 400)
             {
-                if (SubmitResponses.IsCorrelationNotFound(statusCode, content))
+                if (SubmitResponses.IsFinalPollFailure(statusCode, content))
                 {
                     throw HttpError(statusCode, content, headers, operationName);
                 }
@@ -420,10 +421,12 @@ namespace Gemina.Sdk
         /// or bodies without <c>meta</c> (the caller keeps the original
         /// transport error then). The <c>meta</c> requirement distinguishes a
         /// genuine document result from Gemina's generic error envelope —
-        /// auth/quota errors also carry <c>status: "failed"</c> but always
+        /// auth/quota errors also carry <c>status: "failed"</c> but
         /// <c>meta: null</c>, and must surface as transport errors (matching
         /// the other language SDKs, whose stricter deserializers reject the
-        /// envelope outright).
+        /// envelope outright). The API key's 403 rejection, whose <c>meta</c>
+        /// is an object of nulls, is caught before this, by
+        /// <see cref="SubmitResponses.IsFinalPollFailure"/>.
         /// </summary>
         internal static DocumentProcessingResultOutDTO TryParseFailedResult(string content)
         {

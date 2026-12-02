@@ -127,6 +127,105 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(CorrelationNotFoundBody, error.ErrorContent);
         }
 
+        /// <summary>
+        /// The API's answer to a poll whose API key is revoked or unknown, as
+        /// production sends it: a 403 whose meta is an object of nulls.
+        /// </summary>
+        private const string RevokedKeyBody =
+            "{\"servedAt\":\"2026-12-02T10:00:00.000000\",\"servedAtTimestamp\":1796205600.0,\"createdAt\":null,\"createdAtTimestamp\":null,"
+            + "\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":null,\"userId\":null},\"data\":null,"
+            + "\"errors\":[{\"error_code\":\"ACCESS_DENIED_ERROR\",\"description\":\"Access Denied: API Key has been revoked or expired. Create a key at https://console.gemina.co/api-keys\"}]}";
+
+        /// <summary>The same 403 for a source IP outside the API key's allowlist.</summary>
+        private const string IpNotAllowedBody =
+            "{\"servedAt\":\"2026-12-02T10:00:00.000000\",\"servedAtTimestamp\":1796205600.0,\"createdAt\":null,\"createdAtTimestamp\":null,"
+            + "\"status\":\"failed\",\"meta\":{\"externalId\":null,\"correlationId\":null,\"userId\":null},\"data\":null,"
+            + "\"errors\":[{\"error_code\":\"IP_NOT_ALLOWED\",\"description\":\"IP Not Allowed: Access Denied: source IP not in this API key's IP allowlist. Add the IP to the allowlist or disable it. Manage keys at https://console.gemina.co/api-keys\"}]}";
+
+        [Theory]
+        [InlineData(RevokedKeyBody)]
+        [InlineData(IpNotAllowedBody)]
+        public async Task WaitForProcessingResult_New_ARejectedApiKeyIsTheHttpErrorAtOnce(string body)
+        {
+            // Review round 3 (#1): its meta is an object of nulls, so the poll's
+            // reader took the key rejection for a failed document.
+            ApiException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(403, body));
+
+            Assert.Single(requests); // CaptureRequestsAsync also fails on a 2nd
+            Assert.Equal(403, error.ErrorCode);
+            Assert.Equal(body, error.ErrorContent);
+            Assert.Equal("Error calling GetDocumentProcessingResultByCorrelationId: " + body, error.Message);
+        }
+
+        [Fact]
+        public async Task ProcessDocument_New_ARejectedApiKeyOnTheFirstPollIsTheHttpErrorAtOnce()
+        {
+            ApiException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).ProcessDocumentAsync(
+                        GeminaDocumentSource.FromStream(new MemoryStream(PngBytes)), Types, NoWait())),
+                new Reply(202, AcceptedBody),
+                new Reply(403, RevokedKeyBody));
+
+            Assert.Equal(("POST", "/api/v1/documents/requests"), (requests[0].Method, requests[0].Path));
+            Assert.Equal(("GET", $"/api/v1/documents/results/{AcceptedCorrelationId}"), (requests[1].Method, requests[1].Path));
+            Assert.Equal(403, error.ErrorCode);
+            Assert.Equal(RevokedKeyBody, error.ErrorContent);
+        }
+
+        [Fact]
+        public async Task GetProcessingResult_New_ARejectedApiKeyIsTheHttpError()
+        {
+            // The one-shot read shares the poll's reader.
+            ApiException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).GetProcessingResultAsync(AcceptedCorrelationId)),
+                new Reply(403, RevokedKeyBody));
+
+            Assert.Single(requests);
+            Assert.Equal(403, error.ErrorCode);
+            Assert.Equal(RevokedKeyBody, error.ErrorContent);
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_Guard_AFailedResultServedAs403UnderAnotherCodeStaysTheProcessingError()
+        {
+            // Only the key rejection's error codes are final: a failed result
+            // replayed as a 403 is still that document's result.
+            var body = FailedEnvelope("PROCESSING_ERROR", "unreadable document", AcceptedMeta);
+            GeminaProcessingException error = null;
+            var requests = await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<GeminaProcessingException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(403, body));
+
+            Assert.Single(requests);
+            Assert.Equal(AcceptedCorrelationId, error.Result.Meta.CorrelationId);
+        }
+
+        [Fact]
+        public async Task WaitForProcessingResult_Guard_A403WithoutTheEnvelopeIsRetriedThenRethrown()
+        {
+            // A 403 from a proxy or firewall (no envelope) stays a transient failure.
+            const string body = "<html><body><h1>403 Forbidden</h1></body></html>";
+            ApiException error = null;
+            await CaptureRequestsAsync(
+                async baseUrl => error = await Assert.ThrowsAsync<ApiException>(
+                    () => new GeminaClient("probe-key", baseUrl).WaitForProcessingResultAsync(AcceptedCorrelationId, NoWait())),
+                new Reply(403, body),
+                new Reply(403, body),
+                new Reply(403, body));
+
+            Assert.Equal(403, error.ErrorCode);
+            Assert.Equal(body, error.ErrorContent);
+        }
+
         [Fact]
         public async Task WaitForProcessingResult_KnownDifference_AnUnreadable200PollBodyIsRetriedThenRethrown()
         {

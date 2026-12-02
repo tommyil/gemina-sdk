@@ -531,7 +531,9 @@ namespace Gemina.Sdk
         /// <see cref="GeminaTimeoutException"/> carrying the id and the last
         /// result polled (null when no poll succeeded). A correlation that is
         /// missing or not this API key's (the API's 404 with error code
-        /// <c>CORRELATION_NOT_FOUND_ERROR</c>) throws that
+        /// <c>CORRELATION_NOT_FOUND_ERROR</c>), or an API key or source IP the
+        /// API rejects (its 403 with <c>ACCESS_DENIED_ERROR</c> or
+        /// <c>IP_NOT_ALLOWED</c>), throws that
         /// <see cref="ApiException"/> at once, unretried. Transient failures are
         /// retried; after 3 in a row the last is rethrown unchanged.
         /// Reuses <see cref="ProcessDocumentOptions"/>: only its polling knobs
@@ -746,18 +748,18 @@ namespace Gemina.Sdk
                 options,
                 stopwatch,
                 cancellationToken,
-                IsCorrelationNotFound).ConfigureAwait(false);
+                IsFinalPollFailure).ConfigureAwait(false);
             return HandleTerminal(result);
         }
 
         /// <summary>
-        /// Whether a failed poll is the lookup 404 (<see cref="SubmitResponses.IsCorrelationNotFound"/>):
-        /// a correlation that is missing or not the caller's, which no later poll finds.
+        /// Whether a failed poll is final (<see cref="SubmitResponses.IsFinalPollFailure"/>):
+        /// the lookup 404 or the API key's 403, which no later poll in this wait changes.
         /// </summary>
-        private static bool IsCorrelationNotFound(Exception pollFailure)
+        private static bool IsFinalPollFailure(Exception pollFailure)
         {
             return pollFailure is ApiException http
-                && SubmitResponses.IsCorrelationNotFound(http.ErrorCode, http.ErrorContent as string);
+                && SubmitResponses.IsFinalPollFailure(http.ErrorCode, http.ErrorContent as string);
         }
 
         /// <summary>
@@ -871,8 +873,8 @@ namespace Gemina.Sdk
                     }
                     catch (Exception ex) when (isFinalFailure != null && isFinalFailure(ex))
                     {
-                        // No later poll can succeed (the lookup 404): not a
-                        // transient blip, and not the deadline.
+                        // No later poll can succeed (the lookup 404, the API
+                        // key's 403): not a transient blip, and not the deadline.
                         throw;
                     }
                     catch (Exception)
@@ -920,7 +922,9 @@ namespace Gemina.Sdk
         /// <see cref="GeminaProcessingException"/> carrying the result, where
         /// the generated call throws a plain <c>ApiException</c>. A correlation
         /// that is missing or not this API key's (the 404 with error code
-        /// <c>CORRELATION_NOT_FOUND_ERROR</c>) throws that plain
+        /// <c>CORRELATION_NOT_FOUND_ERROR</c>) or an API key or source IP the
+        /// API rejects (the 403 with <c>ACCESS_DENIED_ERROR</c> or
+        /// <c>IP_NOT_ALLOWED</c>) throws that plain
         /// <c>ApiException</c>, as the generated call does. An
         /// extraction's <c>Meta.PurgeReason</c> is null until its content is
         /// purged.

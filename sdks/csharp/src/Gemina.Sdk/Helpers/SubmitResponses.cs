@@ -194,20 +194,42 @@ namespace Gemina.Sdk
         }
 
         /// <summary>
-        /// Whether an HTTP error response is the poll's lookup failure: a 404
-        /// whose body is a JSON object with an <c>errors</c> entry of
-        /// <c>error_code</c> <c>CORRELATION_NOT_FOUND_ERROR</c>, the API's answer
-        /// for a correlation that is missing or not the caller's. A failed
-        /// result replayed as a 404 carries another code, and a 404 from a
-        /// proxy no envelope.
+        /// Whether an HTTP error response to a result poll is final: an answer
+        /// no later poll in the same wait can change, recognised by its status
+        /// and an <c>errors</c> entry's <c>error_code</c> in a JSON-object body.
+        /// Two cases, both no document's result although <c>meta</c> is an object:
+        /// <list type="bullet">
+        /// <item>the lookup failure, a 404 with <c>CORRELATION_NOT_FOUND_ERROR</c>:
+        /// the correlation is missing or not the caller's;</item>
+        /// <item>the API key's rejection, a 403 with <c>ACCESS_DENIED_ERROR</c>
+        /// (the key is revoked, unknown or the console's, or its user is
+        /// disabled or unverified) or <c>IP_NOT_ALLOWED</c> (the source IP is
+        /// outside the key's allowlist): the client keeps its key and its IP
+        /// for the whole wait.</item>
+        /// </list>
+        /// A failed result replayed with that status carries another code, and
+        /// the same status from a proxy no envelope.
         /// </summary>
-        internal static bool IsCorrelationNotFound(int statusCode, string content)
+        internal static bool IsFinalPollFailure(int statusCode, string content)
         {
-            return statusCode == 404
-                && ParseObject(content)?["errors"] is JArray errors
+            switch (statusCode)
+            {
+                case 404:
+                    return HasErrorCode(content, "CORRELATION_NOT_FOUND_ERROR");
+                case 403:
+                    return HasErrorCode(content, "ACCESS_DENIED_ERROR", "IP_NOT_ALLOWED");
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>Whether the body is a JSON object with an <c>errors</c> entry whose <c>error_code</c> is one of <paramref name="codes"/>.</summary>
+        private static bool HasErrorCode(string content, params string[] codes)
+        {
+            return ParseObject(content)?["errors"] is JArray errors
                 && errors.Any(item => item is JObject error
                     && error["error_code"]?.Type == JTokenType.String
-                    && (string)error["error_code"] == "CORRELATION_NOT_FOUND_ERROR");
+                    && codes.Contains((string)error["error_code"]));
         }
 
         /// <summary>The body as a JSON object, or null when it is not JSON or not an object.</summary>
