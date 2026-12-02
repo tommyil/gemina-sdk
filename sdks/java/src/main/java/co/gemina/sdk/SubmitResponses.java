@@ -219,7 +219,8 @@ final class SubmitResponses {
      *   <li>the rejected API key: HTTP 403 with {@code ACCESS_DENIED_ERROR} (the
      *       key is revoked, unknown or not allowed to call) or
      *       {@code IP_NOT_ALLOWED} (the caller's IP is outside its allowlist).
-     *       This client keeps sending the same key from the same IP. Its body
+     *       The first one ends the wait, which doesn't poll on in the hope
+     *       that the key or the IP changes. Its body
      *       is the failed envelope with a {@code meta} object, so step 4a
      *       alone would read it as a failed document.</li>
      * </ul>

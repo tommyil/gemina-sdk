@@ -1161,8 +1161,9 @@ const FINAL_POLL_FAILURE_CODES: Readonly<Record<number, readonly string[]>> = {
   // the primary database, where it exists before the submit returns.
   404: ['CORRELATION_NOT_FOUND_ERROR'],
   // The API key is rejected (revoked, unknown or the console's, or its user
-  // disabled or unverified), or the source IP is outside its allowlist: this
-  // client keeps both for the whole wait.
+  // disabled or unverified), or the source IP is outside its allowlist. The
+  // first one ends the wait, also with an API key provider, which is called
+  // on every poll: the wait doesn't poll on in the hope the key changes.
   403: ['ACCESS_DENIED_ERROR', 'IP_NOT_ALLOWED'],
 };
 

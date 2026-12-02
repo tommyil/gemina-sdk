@@ -111,10 +111,14 @@ processDocument(source, extractionTypes, options?) -> DocumentProcessingResultOu
      from the primary database, where it exists before the submit returns;
    - the API key's rejection, 403 with `ACCESS_DENIED_ERROR` (a revoked,
      unknown or console key, a disabled or unverified account) or
-     `IP_NOT_ALLOWED` (a source IP outside the key's allowlist). The client
-     sends the same key from the same IP for the whole wait.
-   Neither changes within a wait, so retrying only delays the same answer
-   (the 403 is final rather than a retried auth error for that reason).
+     `IP_NOT_ALLOWED` (a source IP outside the key's allowlist). The first
+     such 403 ends the result wait, also when a credential provider is
+     configured (TypeScript calls its API key provider on every GET, so a
+     provider could hand a later poll another key): the wait doesn't poll
+     on in the hope that the key or the IP changes.
+   The lookup 404 can't change within a wait, so retrying it only delays
+   the same answer; the 403 is final by that policy, not a retried auth
+   error.
    Each leaves the wait at once as the native HTTP error, unchanged, before
    the deadline check. Both envelopes carry a `meta` object (the lookup's
    with the id, the 403's all nulls: the API builds it from the

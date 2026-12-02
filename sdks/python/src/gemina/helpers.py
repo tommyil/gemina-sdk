@@ -1192,7 +1192,8 @@ def _is_final_poll_failure(exc: Exception) -> bool:
       the caller's. The API reads it from the primary database, where it
       exists before the submit returns, so no later poll finds it.
     - 403 ``ACCESS_DENIED_ERROR`` or ``IP_NOT_ALLOWED``: the API rejects the
-      key or the caller's IP, and this client keeps both for the whole wait.
+      key or the caller's IP. The first one ends the wait, which doesn't poll
+      on in the hope that the key or the IP changes.
 
     Both envelopes carry a non-null ``meta`` (the 403's an object of nulls),
     so they would otherwise read as a failed result. Not any 404 or 403: a

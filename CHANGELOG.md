@@ -94,7 +94,8 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   allowlist (`IP_NOT_ALLOWED`) get a 403 failure envelope whose `meta` is an
   object of nulls, which every SDK also read as a failed document. The same
   helpers now rethrow that HTTP error after the one request, unretried: the
-  client sends the same key from the same IP for the whole wait. A 403
+  first such 403 ends the result wait, also when a credential provider is
+  configured (TypeScript calls its API key provider on every GET). A 403
   under another error code, or without the envelope, keeps its reading.
 
 ### Every language

@@ -204,8 +204,8 @@ namespace Gemina.Sdk
         /// <item>the API key's rejection, a 403 with <c>ACCESS_DENIED_ERROR</c>
         /// (the key is revoked, unknown or the console's, or its user is
         /// disabled or unverified) or <c>IP_NOT_ALLOWED</c> (the source IP is
-        /// outside the key's allowlist): the client keeps its key and its IP
-        /// for the whole wait.</item>
+        /// outside the key's allowlist): the first one ends the wait, which
+        /// doesn't poll on in the hope that the key or the IP changes.</item>
         /// </list>
         /// A failed result replayed with that status carries another code, and
         /// the same status from a proxy no envelope.
