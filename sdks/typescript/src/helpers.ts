@@ -495,7 +495,9 @@ export class GeminaClient {
    * - `success`, `partial`, `empty` → returns the result (check `status`).
    * - `failed` → throws {@link GeminaProcessingError} (carries the result).
    * - The API's lookup failure (a 404 whose `errors` hold
-   *   `CORRELATION_NOT_FOUND_ERROR`) → rethrows that `ResponseError` at once.
+   *   `CORRELATION_NOT_FOUND_ERROR`) or its rejection of the API key (a 403
+   *   with `ACCESS_DENIED_ERROR` or `IP_NOT_ALLOWED`) → rethrows that
+   *   `ResponseError` at once.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} (carries
    *   `correlationId` so you can resume polling yourself, with
    *   {@link GeminaClient.waitForProcessingResult}).
@@ -660,7 +662,8 @@ export class GeminaClient {
    * @throws ResponseError         if the add-on request itself is rejected —
    *   404 (unknown document), 409 (type already present), 410 (content purged),
    *   422 (`custom_template` without `templateId`), 429 (out of credits / over quota). Not retried.
-   *   Also, at once, the poll's lookup 404 (`CORRELATION_NOT_FOUND_ERROR`).
+   *   Also, at once, the poll's lookup 404 (`CORRELATION_NOT_FOUND_ERROR`) and
+   *   its 403 for a rejected API key (`ACCESS_DENIED_ERROR`, `IP_NOT_ALLOWED`).
    */
   async addExtractionsAndWait(
     documentId: string,
@@ -708,7 +711,9 @@ export class GeminaClient {
    *   `meta` an object.
    * - The API's lookup failure (a 404 whose `errors` hold
    *   `CORRELATION_NOT_FOUND_ERROR`: the id is unknown, or belongs to
-   *   another API key) → rethrows that `ResponseError` at once, before the
+   *   another API key) or its rejection of the API key (a 403 with
+   *   `ACCESS_DENIED_ERROR`: revoked, unknown or not allowed; or
+   *   `IP_NOT_ALLOWED`) → rethrows that `ResponseError` at once, before the
    *   deadline check.
    * - Deadline exceeded → throws {@link GeminaTimeoutError} with
    *   `correlationId` and the last polled result (`undefined` if no poll
@@ -856,8 +861,9 @@ export class GeminaClient {
         // HTTP 202 and 200 both carry the result body.
         poll: (signal) => this.documents.getDocumentProcessingResultByCorrelationId({ correlationId }, { signal }),
         isDone: (polled) => isTerminal(polled.status),
-        // The lookup 404 and a terminal `failed` delivered as an HTTP error
-        // body end the wait at once — not transient.
+        // A final poll failure (the lookup 404, the rejected key's 403) and
+        // a terminal `failed` delivered as an HTTP error body end the wait at
+        // once — not transient.
         terminalFailure: resultPollFailure,
         timeoutError: (lastResult) => new GeminaTimeoutError(correlationId, lastResult),
       },
@@ -1086,9 +1092,8 @@ async function submitFailure(error: unknown): Promise<unknown> {
  * - a `GeminaProcessingError` the poll itself threw (an injected
  *   `DocumentApi` or a middleware that already classified the answer) →
  *   that error, unchanged: it is terminal, as it was in 0.18.0;
- * - the API's lookup failure (a 404 whose body's `errors` list holds
- *   `CORRELATION_NOT_FOUND_ERROR`: the correlation is missing or not the
- *   caller's) → `error` itself, the native `ResponseError`;
+ * - a final poll failure ({@link isFinalPollFailure}: the lookup 404 or the
+ *   rejected API key's 403) → `error` itself, the native `ResponseError`;
  * - a terminally-failed document, which the API reports as an HTTP error
  *   (500, or the failure's own status) whose body IS a
  *   `DocumentProcessingResultOutDTO` with `status: "failed"` and `meta` a
@@ -1111,7 +1116,7 @@ async function resultPollFailure(error: unknown): Promise<ResponseError | Gemina
   if (json === undefined) {
     return undefined;
   }
-  if (error.response.status === 404 && hasErrorCode(json, CORRELATION_NOT_FOUND_ERROR)) {
+  if (isFinalPollFailure(error.response.status, json)) {
     return error;
   }
   if (json.status !== ResponseStatus.Failed || !isJsonObject(json.meta)) {
@@ -1121,12 +1126,37 @@ async function resultPollFailure(error: unknown): Promise<ResponseError | Gemina
   return read.ok ? new GeminaProcessingError(read.result) : undefined;
 }
 
-/** The API's error code for a correlation that is missing or not the caller's. */
-const CORRELATION_NOT_FOUND_ERROR = 'CORRELATION_NOT_FOUND_ERROR';
+/**
+ * The poll's final failures: per HTTP status, the error codes of the API's
+ * failed envelope that no later poll in the same wait can change.
+ */
+const FINAL_POLL_FAILURE_CODES: Readonly<Record<number, readonly string[]>> = {
+  // The correlation is missing or not the caller's. The API reads it from
+  // the primary database, where it exists before the submit returns.
+  404: ['CORRELATION_NOT_FOUND_ERROR'],
+  // The API key is rejected (revoked, unknown or the console's, or its user
+  // disabled or unverified), or the source IP is outside its allowlist: this
+  // client keeps both for the whole wait.
+  403: ['ACCESS_DENIED_ERROR', 'IP_NOT_ALLOWED'],
+};
 
-/** Whether `json`'s `errors` list holds an object with this `error_code`. */
-function hasErrorCode(json: Record<string, unknown>, errorCode: string): boolean {
-  return Array.isArray(json.errors) && json.errors.some((entry) => isJsonObject(entry) && entry.error_code === errorCode);
+/**
+ * Whether an error response is a final poll failure: `json`'s `errors` list
+ * holds an object whose `error_code` is one of `status`'s
+ * {@link FINAL_POLL_FAILURE_CODES}. Both envelopes carry a `meta` object (the
+ * 403's all nulls), so they would otherwise read as a failed result. The same
+ * status under another code (a failed result replayed with its own status)
+ * or without the envelope (a proxy's page) is not one.
+ */
+function isFinalPollFailure(status: number, json: Record<string, unknown>): boolean {
+  const codes = FINAL_POLL_FAILURE_CODES[status];
+  return (
+    codes !== undefined &&
+    Array.isArray(json.errors) &&
+    json.errors.some(
+      (entry) => isJsonObject(entry) && typeof entry.error_code === 'string' && codes.includes(entry.error_code),
+    )
+  );
 }
 
 /**

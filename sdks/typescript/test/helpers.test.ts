@@ -2549,6 +2549,31 @@ describe('pollUntil — the deadline', () => {
 // The poll's reading of a failed body (contract §2 step 4a, 0.19.0)
 // ---------------------------------------------------------------------------
 
+/** The API's 403 bodies for a rejected API key, as production sends them. */
+function credential403(errorCode: string, description: string): string {
+  return JSON.stringify({
+    servedAt: '2026-12-02T10:00:00.000000',
+    servedAtTimestamp: 1796205600.0,
+    createdAt: null,
+    createdAtTimestamp: null,
+    status: 'failed',
+    meta: { externalId: null, correlationId: null, userId: null },
+    data: null,
+    errors: [{ error_code: errorCode, description }],
+  });
+}
+
+const CREDENTIAL_403_BODIES = {
+  'revoked key': credential403(
+    'ACCESS_DENIED_ERROR',
+    'Access Denied: API Key has been revoked or expired. Create a key at https://console.gemina.co/api-keys',
+  ),
+  'source IP outside the allowlist': credential403(
+    'IP_NOT_ALLOWED',
+    "IP Not Allowed: Access Denied: source IP not in this API key's IP allowlist. Add the IP to the allowlist or disable it. Manage keys at https://console.gemina.co/api-keys",
+  ),
+};
+
 describe('polling a failed body: only a result with meta is terminal', () => {
   /** processDocument's fake: the submit is accepted, the polls follow `script`. */
   function acceptedThenPolls(script: Array<Error | DocumentProcessingResultOutDTO>): {
@@ -2620,6 +2645,50 @@ describe('polling a failed body: only a result with meta is terminal', () => {
       expect(nativeError(error).response.status).toBe(404);
       expect(await nativeError(error).response.text()).toBe(lookupBody);
       expect(polls).toHaveLength(1);
+    });
+
+    for (const [name, body] of Object.entries(CREDENTIAL_403_BODIES)) {
+      it(`new: ${helper} rethrows the 403 for a ${name} at once, as the native error`, async () => {
+        // The API's answer when it rejects the API key (production strips
+        // `detail`): `meta` is built from the key fingerprint detail, so it
+        // is an object of nulls, yet it is no processing result.
+        const rejected = httpErrorWithBody(body, 403);
+        const { documents, polls } = acceptedThenPolls([rejected, makeResult(ResponseStatus.Success, SAVED_CORRELATION_ID)]);
+
+        const error = await run(documents).catch((e: unknown) => e);
+
+        expect(error).toBe(rejected);
+        expect(nativeError(error).response.status).toBe(403);
+        expect(await nativeError(error).response.text()).toBe(body);
+        expect(polls).toHaveLength(1);
+      });
+    }
+
+    it(`new: ${helper} keeps a failed result served as a 403 under another error code as the processing error`, async () => {
+      const failedBody = {
+        status: 'failed',
+        data: null,
+        meta: { correlationId: SAVED_CORRELATION_ID },
+        errors: [{ error_code: 'EXTRACTION_ERROR', description: 'The model refused the page.' }],
+      };
+      const { documents, polls } = acceptedThenPolls([httpErrorWithBody(failedBody, 403)]);
+
+      const error = await run(documents).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(GeminaProcessingError);
+      expect((error as GeminaProcessingError).result.errors).toEqual(failedBody.errors);
+      expect(polls).toHaveLength(1);
+    });
+
+    it(`guard: ${helper} retries a 403 without the envelope, and the third in a row is rethrown unchanged`, async () => {
+      const page = () => httpErrorWithBody('<html>Forbidden</html>', 403);
+      const last = page();
+      const { documents, polls } = acceptedThenPolls([page(), page(), last]);
+
+      const error = await run(documents).catch((e: unknown) => e);
+
+      expect(error).toBe(last);
+      expect(polls).toHaveLength(3);
     });
 
     it(`new: ${helper} keeps a failed result served as a 404 under another error code as the processing error`, async () => {
