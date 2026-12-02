@@ -300,6 +300,10 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
 - `addExtractionsAndWait`: a 2xx add-on response without
   `pollCorrelationId` is the malformed-response error only in Java;
   Python, TypeScript, C# and PHP keep 0.18.0's behaviour for it.
+- TypeScript: a synchronous API key provider that returns after the
+  deadline can still let one poll request go out.
+- TypeScript: after a timeout, an abandoned poll attempt may still start
+  reading a late error body.
 
 ## v0.18.0 — 2026-11-30
 
