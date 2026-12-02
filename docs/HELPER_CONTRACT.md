@@ -314,7 +314,9 @@ decides, read from its raw body before any model validation:
 **`processDocument`'s submit is `submitDocument`'s**, rules 1 to 4, on the
 SDK's own transport (Python, TypeScript, Java and PHP call
 `submitDocument`, PHP except for an injected `documents` group's URL
-submit, whose `ApiException` it reads by rule 1; C# shares its reading).
+submit, whose `ApiException` it reads by rule 1, as `submitDocument` reads
+one its HTTP client raises before the response is read; C# shares its
+reading).
 It then returns a final result or polls the accepted one by its
 correlation id (rule 4 guarantees one); an unknown status is polled. So on the submit: the API's failed envelope, whatever its
 status and whether `meta` is null or not, raises `GeminaProcessingError`

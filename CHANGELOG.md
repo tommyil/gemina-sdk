@@ -256,7 +256,10 @@ malformed-response error. Spec snapshot unchanged (`gemina-1.12.0.json`).
   HTTP error chains the generated `ApiException` (`getPrevious()`), as
   `processDocument`'s does: `processDocument` now submits through
   `submitDocument` (an injected `apis['documents']` URL submit is still
-  called as it is).
+  called as it is). Both read the `ApiException` raised before the response
+  is read (a Guzzle handler that throws `RequestException` for the error
+  status) by the same rule: the failed envelope is the processing error,
+  chaining it, and any other body rethrows it.
 
 ### Not changed, known
 
