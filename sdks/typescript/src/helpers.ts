@@ -1053,6 +1053,9 @@ async function submitFailure(error: unknown): Promise<unknown> {
  * The result poll's reading of an error (contract §2 step 4a), for
  * `terminalFailure`: the error that ends the wait now, or `undefined` for a
  * transient failure. In order:
+ * - a `GeminaProcessingError` the poll itself threw (an injected
+ *   `DocumentApi` or a middleware that already classified the answer) →
+ *   that error, unchanged: it is terminal, as it was in 0.18.0;
  * - the API's lookup failure (a 404 whose body's `errors` list holds
  *   `CORRELATION_NOT_FOUND_ERROR`: the correlation is missing or not the
  *   caller's) → `error` itself, the native `ResponseError`;
@@ -1067,6 +1070,9 @@ async function submitFailure(error: unknown): Promise<unknown> {
  * its `response` now the buffered copy `readErrorBody` leaves.
  */
 async function resultPollFailure(error: unknown): Promise<ResponseError | GeminaProcessingError | undefined> {
+  if (error instanceof GeminaProcessingError) {
+    return error;
+  }
   if (!(error instanceof ResponseError)) {
     return undefined;
   }

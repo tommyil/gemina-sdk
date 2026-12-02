@@ -2627,6 +2627,21 @@ describe('polling a failed body: only a result with meta is terminal', () => {
 
     expect(error).toBe(lookup);
   });
+
+  for (const [helper, run] of Object.entries(waits)) {
+    it(`regression (0.18.0): ${helper} ends at once on a GeminaProcessingError the poll itself throws`, async () => {
+      // An injected DocumentApi (or middleware) that already classified the
+      // poll's answer: the wait must not retry it into a later success.
+      const thrown = new GeminaProcessingError(makeResult(ResponseStatus.Failed, SAVED_CORRELATION_ID));
+      const success = makeResult(ResponseStatus.Success, SAVED_CORRELATION_ID);
+      const { documents, polls } = acceptedThenPolls([thrown, success]);
+
+      const error = await run(documents).catch((e: unknown) => e);
+
+      expect(error).toBe(thrown);
+      expect(polls).toHaveLength(1);
+    });
+  }
 });
 
 describe('polling a 200 result the result model cannot read', () => {
