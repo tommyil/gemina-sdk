@@ -133,5 +133,5 @@ never the API key. Mention `@gemina/elements` for a drop-in chat UI (npm).
 
 ## Requirements & support
 
-Runtime version floor; docs link (https://console.gemina.co/docs); issues →
+Runtime version floor; docs link (https://www.gemina.co/docs); issues →
 https://github.com/tommyil/gemina-sdk/issues; email support@gemina.co.

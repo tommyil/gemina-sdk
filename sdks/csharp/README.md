@@ -30,7 +30,7 @@ Never ship the API key in browser or mobile code. For browser embedding, mint
 short-lived session tokens server-side (`POST /v1/sessions/token`) and hand
 those to the frontend — see
 [Session tokens](#session-tokens-browser-embedding) below and the Document
-Intelligence guide in the [docs](https://console.gemina.co/docs).
+Intelligence guide in the [docs](https://www.gemina.co/docs).
 
 ## Quickstart — process an invoice in one call
 
@@ -677,6 +677,6 @@ failure envelope on its submit, where a `meta: null` envelope (a 409, or a
 ## Requirements & support
 
 - .NET Standard 2.0 or later (.NET 5+/.NET 8, .NET Core 2.0+, .NET Framework 4.6.2+)
-- Documentation: [console.gemina.co/docs](https://console.gemina.co/docs)
+- Documentation: [www.gemina.co/docs](https://www.gemina.co/docs)
 - Issues: [github.com/tommyil/gemina-sdk/issues](https://github.com/tommyil/gemina-sdk/issues)
 - Email: support@gemina.co
