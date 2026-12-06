@@ -9,6 +9,129 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.20.0 — unreleased
+
+Webhook endpoint filters and document list dates. Spec snapshot
+`gemina-1.14.0.json` (API 1.14.0). It also carries API 1.13.0, which no SDK
+release had: dates on the documents list and a document filter on the
+extractions list.
+
+### Breaking (C#): five webhook model constructors
+
+The generated C# models take every property as a constructor argument, in
+alphabetical order. With the filter fields, five constructors change:
+`WebhookEndpointCreateInDTO`, `WebhookEndpointUpdateInDTO`,
+`WebhookEndpointOutDTO`, `CreatedWebhookEndpointOutDTO` and
+`WebhookEndpointListOutDTO`. The create model's was
+`(description, url)` and is now
+`(apiKeyIds, description, includeConnectedApps, scope, url)`.
+
+- **Binary:** an assembly compiled against an earlier SDK that constructs
+  any of the five fails at run time with this one until it is recompiled,
+  however it passed its arguments.
+- **Source:** after recompiling, a call that passes arguments by position is
+  wrong, and not always loudly. Most stop compiling. Some still compile and
+  bind to the wrong parameter: `new WebhookEndpointCreateInDTO(null, url)`
+  was valid and now passes `url` as the description, then throws at run time
+  because the URL is null. Look at every positional construction of the five
+  models rather than relying on the build, and use named arguments, as the
+  README's sample does. Code that uses named arguments, or only reads
+  responses, is unaffected.
+- **The unknown member moves.** `DisabledReasonEnum` on `WebhookEndpointOutDTO`
+  and `CreatedWebhookEndpointOutDTO` gains `NoActiveKeys` as 6, and
+  `UnknownDefaultOpenApi` moves from 6 to 7. Code compiled against an earlier
+  SDK that compares a reason with the unknown member must be recompiled
+  (which the constructor change already requires).
+
+### Breaking (C#, Java, PHP, Python): two document list calls gain parameters
+
+From API 1.13.0. `findDocumentExtractionsByUser` gains `documentId` (the
+extractions of one document, by the parent document's id), inserted before
+`withPurged`. `findDocumentsByUser` gains `fromDate` and `toDate` (whole UTC
+days, inclusive), after `withPurged`. TypeScript passes a request object and
+is unaffected.
+
+- **C#:** every overload of both calls on `DocumentApi` and on its
+  `IDocumentApiSync` and `IDocumentApiAsync` interfaces changes. Code
+  compiled against an earlier SDK must be recompiled. A call that passes
+  `withPurged` or `operationIndex` by position no longer compiles, and a class
+  that implements one of the interfaces must add the parameters. Named
+  arguments are unaffected.
+- **Java:** the parameters are positional, so every call to the two methods
+  (and their `WithHttpInfo`, `Async` and `Call` forms) stops compiling until
+  it passes them; pass `null` to leave them out.
+- **PHP:** a `$with_purged` passed by position to
+  `findDocumentExtractionsByUser` (and its `WithHttpInfo`, `Async` and
+  `Request` forms) is now sent as `document_id`, and the API refuses it with a
+  422. A `$contentType` passed by position moves one place on both calls. Use
+  named arguments (`with_purged: true`).
+- **Python:** a `with_purged` passed by position to
+  `find_document_extractions_by_user` is now read as `document_id` and
+  refused by validation before anything is sent. Pass it by keyword.
+
+### Every language
+
+- **Webhook endpoint filters.** The endpoint create, update and response
+  models have `scope` (`"all"` or `"selected"`), `apiKeyIds` (ids of API keys
+  you created on the account) and `includeConnectedApps` (also receive the
+  results of AI apps signed in to your account). The endpoints list has
+  `maxEndpoints`, how many endpoints the account may have (up to 10). See
+  "Receiving webhooks" in each README for a sample that adds an endpoint for
+  one API key.
+- **Send `scope` on every create, also when it is `"all"`.** The API refuses
+  (409) a create without `scope` when the account already has an endpoint. An
+  SDK older than 0.20.0 has no filter fields, so a create made through its
+  model never sends `scope`: it can make an account's first endpoint (which
+  listens to everything) and is refused for any other. TypeScript, C# and
+  Java do not compile the README's sample with an older SDK; Python, PHP and
+  plain JavaScript drop the three fields without an error. (Java's models
+  can carry extra properties in a request body; a create that carries
+  `scope` that way is read as one that sends a filter.)
+- **A create is not idempotent.** A repeated create adds another endpoint
+  with the same URL, and both receive every matching result. If a create's
+  answer was lost, list the endpoints before trying again.
+- **A new `disabledReason`, `no_active_keys`:** every API key a `"selected"`
+  endpoint listens to was revoked and it does not listen to connected apps.
+  Only an account that uses filters can see it. Before upgrading, an
+  installed SDK reads it as the unknown value (TypeScript passes the string
+  through under a type that lists only the five earlier values, so a lookup
+  table of exactly those five returns `undefined` for it: give it a
+  fallback). After upgrading, code that lists every value must add the new
+  one: a TypeScript `Record` over the exported union stops compiling, and so
+  does a Java `switch` expression with no `default`.
+- **Document list dates (API 1.13.0).** `findDocumentsByUser` takes
+  `fromDate` and `toDate`; `findDocumentExtractionsByUser` takes `documentId`.
+  The date descriptions on both extractions lists now say what the API does:
+  whole UTC days, both ends inclusive.
+- **The 422 on the three list routes** (`GET /documents/user`,
+  `/documents/extractions` and `/documents/extractions/user`) can now also be
+  the API's failure envelope (`FoundationDTO`), for example when `from_date`
+  is after `to_date`, besides the validation error. Python and PHP read that
+  422's body as `PurgeChatSession422Response`, the union of the two that the
+  generated code already had for another route, instead of
+  `HTTPValidationError`: in Python the validation error is its
+  `actual_instance`. The other languages do not type error bodies.
+- The generated docs for the endpoint create, list and update calls describe
+  several endpoints and the filter, and the API description's docs link is
+  `https://www.gemina.co/docs`.
+
+### C#
+
+- **A `WebhooksApi` you construct yourself, before 0.20.0.** `client.Webhooks`
+  reads an enum value it does not know as `UnknownDefaultOpenApi`; a
+  generated API class you construct yourself keeps the generator's strict
+  reading. On an account with an endpoint disabled for `no_active_keys`,
+  such a class in 0.17.0 to 0.19.0 cannot read any answer that carries the
+  endpoint: the list, get, update, create and rotate. 0.17.0 to 0.18.0
+  return `null` with no error, and 0.19.0 throws. A rotation still happens on
+  the server, so its new secret is lost. Use `client.Webhooks`, or upgrade
+  before rotating. 0.20.0 knows the value.
+
+### Docs
+
+- The READMEs and package metadata link the docs at
+  `https://www.gemina.co/docs` (was `https://console.gemina.co/docs`).
+
 ## v0.19.0 — 2026-12-02
 
 Wait on a request you saved, wait until a document is searchable, waits
