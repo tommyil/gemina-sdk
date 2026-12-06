@@ -20,7 +20,7 @@ import { GeminaClient } from "@gemina/sdk";
 const client = new GeminaClient(process.env.GEMINA_API_KEY!);
 ```
 
-Never ship the API key in browser or mobile code. For browser embedding, mint short-lived session tokens server-side (`POST /v1/sessions/token`) and use `GeminaClient.withSessionToken(...)` — see [Session tokens](#session-tokens-browser-embedding) below and the Document Intelligence guide in the [docs](https://console.gemina.co/docs).
+Never ship the API key in browser or mobile code. For browser embedding, mint short-lived session tokens server-side (`POST /v1/sessions/token`) and use `GeminaClient.withSessionToken(...)` — see [Session tokens](#session-tokens-browser-embedding) below and the Document Intelligence guide in the [docs](https://www.gemina.co/docs).
 
 ## Quickstart — process an invoice in one call
 
@@ -527,6 +527,6 @@ const staging = new GeminaClient(apiKey, "https://api.staging.gemina.co");
 ## Requirements & support
 
 - Node.js >= 18, or any browser with `fetch` (the SDK has zero runtime dependencies).
-- Docs: https://console.gemina.co/docs
+- Docs: https://www.gemina.co/docs
 - Issues: https://github.com/tommyil/gemina-sdk/issues
 - Email: support@gemina.co

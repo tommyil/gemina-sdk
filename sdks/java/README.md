@@ -28,7 +28,7 @@ GeminaClient client = new GeminaClient(System.getenv("GEMINA_API_KEY"));
 Never ship the API key in browser or mobile code. For browser embedding, mint
 short-lived session tokens server-side (`POST /v1/sessions/token`) — see
 [Session tokens](#session-tokens-browser-embedding) below and the Document
-Intelligence guide at https://console.gemina.co/docs.
+Intelligence guide at https://www.gemina.co/docs.
 
 ## Quickstart — process an invoice in one call
 
@@ -677,6 +677,6 @@ read its `getHttpStatus()`.
 ## Requirements & support
 
 - Java 8+
-- Docs: https://console.gemina.co/docs
+- Docs: https://www.gemina.co/docs
 - Issues: https://github.com/tommyil/gemina-sdk/issues
 - Email: support@gemina.co

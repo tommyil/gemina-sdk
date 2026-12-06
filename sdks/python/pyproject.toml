@@ -38,7 +38,7 @@ dev = [
 [project.urls]
 Homepage = "https://gemina.co"
 Repository = "https://github.com/tommyil/gemina-sdk"
-Documentation = "https://console.gemina.co/docs"
+Documentation = "https://www.gemina.co/docs"
 
 [tool.setuptools.packages.find]
 where = ["src"]

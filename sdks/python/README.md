@@ -30,7 +30,7 @@ Never ship the API key in browser or mobile code. For browser embedding, mint
 short-lived session tokens server-side (`POST /v1/sessions/token`) and hand
 those to the frontend — see
 [Session tokens](#session-tokens-browser-embedding) below and the Document
-Intelligence guide at [console.gemina.co/docs](https://console.gemina.co/docs).
+Intelligence guide at [www.gemina.co/docs](https://www.gemina.co/docs).
 
 ## Quickstart — process an invoice in one call
 
@@ -651,6 +651,6 @@ result = asyncio.run(main())   # where main() is an async def using GeminaClient
 ## Requirements & support
 
 - Python >= 3.9
-- Docs: [console.gemina.co/docs](https://console.gemina.co/docs)
+- Docs: [www.gemina.co/docs](https://www.gemina.co/docs)
 - Issues: [github.com/tommyil/gemina-sdk/issues](https://github.com/tommyil/gemina-sdk/issues)
 - Email: support@gemina.co
