@@ -53,18 +53,21 @@ is unaffected.
 
 - **C#:** every overload of both calls on `DocumentApi` and on its
   `IDocumentApiSync` and `IDocumentApiAsync` interfaces changes. Code
-  compiled against an earlier SDK must be recompiled. A call that passes
-  `withPurged` or `operationIndex` by position no longer compiles, and a class
-  that implements one of the interfaces must add the parameters. Named
-  arguments are unaffected.
+  compiled against an earlier SDK must be recompiled, and a class that
+  implements one of the interfaces must add the parameters. On
+  `FindDocumentExtractionsByUser*`, a call that passes `withPurged` or
+  `operationIndex` by position no longer compiles; on `FindDocumentsByUser*`,
+  one that passes `operationIndex` (or the `…Async` forms' cancellation
+  token) by position no longer compiles. Named arguments are unaffected.
 - **Java:** the parameters are positional, so every call to the two methods
   (and their `WithHttpInfo`, `Async` and `Call` forms) stops compiling until
   it passes them; pass `null` to leave them out.
 - **PHP:** a `$with_purged` passed by position to
   `findDocumentExtractionsByUser` (and its `WithHttpInfo`, `Async` and
   `Request` forms) is now sent as `document_id`, and the API refuses it with a
-  422. A `$contentType` passed by position moves one place on both calls. Use
-  named arguments (`with_purged: true`).
+  422. A `$contentType` passed by position moves one place on that call and
+  two on `findDocumentsByUser`, which gains `$from_date` and `$to_date`
+  before it. Use named arguments (`with_purged: true`).
 - **Python:** a `with_purged` passed by position to
   `find_document_extractions_by_user` is now read as `document_id` and
   refused by validation before anything is sent. Pass it by keyword.

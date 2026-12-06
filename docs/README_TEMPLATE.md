@@ -105,6 +105,7 @@ never the API key. Mention `@gemina/elements` for a drop-in chat UI (npm).
 [One code sample: a minimal HTTP handler in the language's most common framework that reads the RAW body up to a size limit, calls the helper, stores the event under its id, and only then answers 200. Storing must be "complete, and only if absent": a repeat is stored once, and a half-written event is never left where a retry would find it. A failure to store answers 500. No undefined functions: the sample runs as printed.]
 [One paragraph below the sample: what the step that works through the inbox does.]
 [Five bullets: pass the raw body; answer within 15 seconds; a webhook can arrive twice; the result may be left out, and which credential fetches it; managing endpoints needs the account-login JWT.]
+[Then "Adding an endpoint for one API key": one line saying the filter fields arrive in 0.20.0 and an account can have up to 10 endpoints; one sample that creates an endpoint with `scope: "selected"`, one key id and `includeConnectedApps` off, through the session-token client (C#: named arguments); then bullets: always send `scope`, also "all" (a create without it is refused with 409 once the account has an endpoint); `apiKeyIds` takes a key's id; the secret comes back once; what an SDK older than 0.20.0 does with the sample in this language; the `no_active_keys` reason and a fallback for later values.]
 
 ## Going deeper
 
