@@ -37,11 +37,13 @@ import com.google.gson.JsonObject;
 import co.gemina.sdk.generated.ApiException;
 import co.gemina.sdk.generated.JSON;
 import co.gemina.sdk.generated.api.DocumentApi;
+import co.gemina.sdk.generated.model.CreatedWebhookEndpointOutDTO;
 import co.gemina.sdk.generated.model.DocumentProcessingMetaOutDTO;
 import co.gemina.sdk.generated.model.DocumentProcessingResultOutDTO;
 import co.gemina.sdk.generated.model.UploadExtractionTypeEnum;
 import co.gemina.sdk.generated.model.ResponseStatus;
 import co.gemina.sdk.generated.model.WebDocumentUploadInDTO;
+import co.gemina.sdk.generated.model.WebhookEndpointCreateInDTO;
 
 import okhttp3.MediaType;
 import okhttp3.Protocol;
@@ -531,5 +533,38 @@ class GeminaClientTest {
         assertNotNull(webhooks);
         assertSame(webhooks, client.webhooks());
         assertSame(client.getApiClient(), webhooks.getApiClient());
+    }
+
+    @Test
+    void anEndpointCreateWithAFilterSendsTheThreeFieldsByTheirNames() throws Exception {
+        UUID keyId = UUID.fromString("0d3c1e52-58f1-4c0c-a7de-0d0a3a1b2c3d");
+        String created = "{\"id\":\"5f2b7c1e-2b6b-4f0e-9a1c-3d4e5f6a7b8c\",\"url\":\"https://example.com/gemina/webhook\","
+                + "\"enabled\":true,\"notBefore\":\"2026-12-04T10:00:00Z\",\"secret\":\"whsec_test\",\"scope\":\"selected\","
+                + "\"apiKeyIds\":[\"" + keyId + "\"],\"includeConnectedApps\":true,\"disabledReason\":null}";
+        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(201, created))) {
+            GeminaClient client = GeminaClient.withSessionToken("account-login-jwt", server.url());
+
+            CreatedWebhookEndpointOutDTO endpoint = client.webhooks().createWebhookEndpoint(new WebhookEndpointCreateInDTO()
+                    .url("https://example.com/gemina/webhook")
+                    .scope(WebhookEndpointCreateInDTO.ScopeEnum.SELECTED)
+                    .apiKeyIds(Collections.singletonList(keyId))
+                    .includeConnectedApps(true));
+
+            assertEquals(1, server.requests().size());
+            CaptureServer.Request request = server.requests().get(0);
+            assertEquals("POST", request.method);
+            assertEquals("/api/v1/webhooks/endpoints", request.path);
+            JsonObject sent = com.google.gson.JsonParser.parseString(request.bodyText()).getAsJsonObject();
+            assertEquals("selected", sent.get("scope").getAsString());
+            assertEquals(1, sent.getAsJsonArray("apiKeyIds").size());
+            assertEquals(keyId.toString(), sent.getAsJsonArray("apiKeyIds").get(0).getAsString());
+            assertTrue(sent.get("includeConnectedApps").getAsBoolean());
+            assertEquals("https://example.com/gemina/webhook", sent.get("url").getAsString());
+
+            assertEquals(CreatedWebhookEndpointOutDTO.ScopeEnum.SELECTED, endpoint.getScope());
+            assertEquals(Collections.singletonList(keyId), endpoint.getApiKeyIds());
+            assertTrue(endpoint.getIncludeConnectedApps());
+            assertEquals("whsec_test", endpoint.getSecret());
+        }
     }
 }

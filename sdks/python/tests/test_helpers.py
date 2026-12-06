@@ -1300,6 +1300,48 @@ def test_lazy_api_group_accessors(client):
         assert group.api_client is client.api_client
 
 
+async def test_endpoint_create_with_a_filter_sends_the_three_fields_by_their_names():
+    from gemina.generated.models.webhook_endpoint_create_in_dto import (
+        WebhookEndpointCreateInDTO,
+    )
+
+    key_id = "0d3c1e52-58f1-4c0c-a7de-0d0a3a1b2c3d"
+    sent: List[httpx.Request] = []
+    created = {
+        "id": "5f2b7c1e-2b6b-4f0e-9a1c-3d4e5f6a7b8c", "url": "https://example.com/gemina/webhook",
+        "enabled": True, "notBefore": "2026-12-04T10:00:00Z", "secret": "whsec_test",
+        "scope": "selected", "apiKeyIds": [key_id], "includeConnectedApps": True, "disabledReason": None,
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(201, json=created)
+
+    client = GeminaClient.with_session_token("account-login-jwt", base_url=BASE_URL)
+    client.api_client.rest_client.pool_manager = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+
+    endpoint = await client.webhooks.create_webhook_endpoint(
+        WebhookEndpointCreateInDTO(
+            url="https://example.com/gemina/webhook",
+            scope="selected",
+            api_key_ids=[key_id],
+            include_connected_apps=True,
+        )
+    )
+
+    assert len(sent) == 1
+    assert sent[0].method == "POST"
+    assert sent[0].url.path == "/api/v1/webhooks/endpoints"
+    assert json.loads(sent[0].content) == {
+        "url": "https://example.com/gemina/webhook",
+        "scope": "selected",
+        "apiKeyIds": [key_id],
+        "includeConnectedApps": True,
+    }
+    assert (endpoint.scope, [str(k) for k in endpoint.api_key_ids], endpoint.include_connected_apps,
+            endpoint.secret) == ("selected", [key_id], True, "whsec_test")
+
+
 # -- 6. add_extractions_and_wait (add-on twin of process_document) ------------
 
 import datetime as _dt

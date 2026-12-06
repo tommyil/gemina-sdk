@@ -1043,6 +1043,43 @@ describe('GeminaClient construction', () => {
     expect(client.webhooks).toBeInstanceOf(WebhooksApi);
     expect(client.webhooks).toBe(client.webhooks);
   });
+
+  it('an endpoint create with a filter sends scope, apiKeyIds and includeConnectedApps by those names', async () => {
+    const keyId = '0d3c1e52-58f1-4c0c-a7de-0d0a3a1b2c3d';
+    const sent: { url: string; method?: string; body: unknown }[] = [];
+    const fetchApi = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      sent.push({ url: String(url), method: init?.method, body: JSON.parse(String(init?.body)) });
+      const created = {
+        id: '5f2b7c1e-2b6b-4f0e-9a1c-3d4e5f6a7b8c', url: 'https://example.com/gemina/webhook', enabled: true,
+        notBefore: '2026-12-04T10:00:00Z', secret: 'whsec_test', scope: 'selected', apiKeyIds: [keyId],
+        includeConnectedApps: true, disabledReason: null,
+      };
+      return new Response(JSON.stringify(created), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    };
+    const client = GeminaClient.withSessionToken('account-login-jwt', 'https://api.example.test', { fetchApi });
+
+    const created = await client.webhooks.createWebhookEndpoint({
+      webhookEndpointCreateInDTO: {
+        url: 'https://example.com/gemina/webhook',
+        scope: 'selected',
+        apiKeyIds: [keyId],
+        includeConnectedApps: true,
+      },
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('POST');
+    expect(sent[0].url).toBe('https://api.example.test/api/v1/webhooks/endpoints');
+    expect(sent[0].body).toEqual({
+      url: 'https://example.com/gemina/webhook',
+      scope: 'selected',
+      apiKeyIds: [keyId],
+      includeConnectedApps: true,
+    });
+    expect([created.scope, created.apiKeyIds, created.includeConnectedApps, created.secret]).toEqual([
+      'selected', [keyId], true, 'whsec_test',
+    ]);
+  });
 });
 
 // -- addExtractionsAndWait (add-on twin of processDocument) -------------------
