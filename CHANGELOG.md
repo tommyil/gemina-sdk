@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.20.0 — unreleased
+## v0.20.0 — 2026-12-06
 
 Webhook endpoint filters and document list dates. Spec snapshot
 `gemina-1.14.0.json` (API 1.14.0). It also carries API 1.13.0, which no SDK
