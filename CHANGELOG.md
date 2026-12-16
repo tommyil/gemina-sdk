@@ -9,6 +9,117 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.21.0 — 2026-12-16
+
+When usage figures were last rebuilt, exact enterprise amounts and a time
+zone for the document list dates. Spec snapshot `gemina-1.18.0.json` (API
+1.18.0). It also carries API 1.15.0 to 1.17.1, which no SDK release had.
+
+### Breaking (C#, Java, PHP, Python): two document list calls gain `timezone`
+
+From API 1.17.0, on the same two calls 0.20.0 changed.
+`findDocumentExtractionsByUser` gains `timezone` after `toDate` and before
+`sortField`. `findDocumentsByUser` gains it last, after `toDate`. TypeScript
+passes a request object, so no argument moves there.
+
+**On `findDocumentExtractionsByUser`, every argument passed by position
+after `toDate` now lands on the parameter before the one it was meant for.**
+What happens then depends on the two parameters' types: the call stops
+compiling, raises before anything is sent, is refused by the API (a
+`sortField` read as `timezone` gets a 422, "Unknown time zone."), or
+succeeds and filters by the wrong thing. In C#, PHP and Python an
+`endUserId` passed by position with nulls before it is now sent as
+`external_id`, and a `documentId` as `extraction_id`: the call returns a
+different list with no error. Do not rely on an error to find these calls.
+Look at each one and name every argument after `toDate`.
+
+- **C#:** every overload of both calls on `DocumentApi` and on its
+  `IDocumentApiSync` and `IDocumentApiAsync` interfaces changes. Code
+  compiled against an earlier SDK must be recompiled, and a class that
+  implements one of the interfaces must add the parameter. On
+  `FindDocumentsByUser*`, a call that passes `operationIndex` (or the
+  `…Async` forms' cancellation token) by position normally no longer
+  compiles. Named arguments are unaffected.
+- **Java:** the parameters are positional, so every call to the two methods
+  (and their `WithHttpInfo`, `Async` and `Call` forms) stops compiling until
+  it passes the new one; pass `null` to leave it out. Code already compiled
+  against an earlier SDK fails on these calls with `NoSuchMethodError` until
+  it is recompiled. A subclass of `DocumentApi` that overrides one of these
+  methods must add the parameter too: with the old parameters it no longer
+  overrides anything.
+- **PHP:** the rule above holds for `findDocumentExtractionsByUser` and its
+  `WithHttpInfo`, `Async`, `AsyncWithHttpInfo` and `Request` forms. On
+  `findDocumentsByUser` only a `$contentType` passed by position moves. A
+  class that extends `DocumentApi` and overrides one of these methods with
+  the old parameter list must add the parameter, or PHP refuses to load it.
+  Use named arguments (`sort_field: 'created_at'`).
+- **Python:** the rule above holds for `find_document_extractions_by_user`
+  and its `_with_http_info` and `_without_preload_content` forms. On
+  `find_documents_by_user` (and its two forms), only the underscore request
+  options (`_request_timeout` and the rest) move, when they are passed by
+  position. Pass arguments by keyword.
+
+### Breaking (C#): two response model constructors
+
+The generated C# models take every property as a constructor argument, in
+alphabetical order. `UsageSummaryOutDTO` gains `dataRefreshedAt` (fourth,
+after `createdAtTimestamp`) and `EnterpriseTransactionOutDTO` gains
+`amountCentsDecimal` (second, after `amountCents`). Both are models the API
+returns, so only code that builds one itself, a test double for example, is
+affected: an assembly compiled against an earlier SDK that constructs either
+fails at run time until it is recompiled, and a construction that passes
+arguments by position must be checked. Use named arguments. Code that only
+reads responses is unaffected.
+
+### Every language
+
+- **When the usage figures were last rebuilt (API 1.18.0).**
+  `UsageSummaryOutDTO`, the answer of `getMyUsage`
+  (`GET /enterprise/me/usage`), has `dataRefreshedAt`. The API now answers
+  from daily summaries that it rebuilds in the background: today's every few
+  minutes, earlier days less often until they are final. `dataRefreshedAt`
+  is when the summaries for the period asked for were last rebuilt, in UTC;
+  while any of its days can still change, it is the oldest rebuild among
+  those days. Usage from the last few minutes may
+  not be included yet. It is null when that time is not known (the figures
+  are still returned), and absent on an API older than 1.18.0. Like the
+  API's other times it is sent without an offset
+  (`"2026-12-15T21:19:52.214325"`), and each language reads it as it reads
+  those: Java, through `GeminaClient`, as a UTC `OffsetDateTime`; Python as
+  a naive `datetime`; C# as a `DateTime` of `Kind` `Unspecified`, with the
+  value as sent; TypeScript as a `Date` in the machine's time zone and PHP
+  as a `\DateTime` in PHP's default time zone, so where that zone is not UTC
+  the instant is shifted by its offset (TypeScript also keeps milliseconds
+  only, and reads a null as `undefined`).
+- **Exact enterprise amounts (API 1.15.0).** `EnterpriseTransactionOutDTO`,
+  an item of `getMyTransactions`, has `amountCentsDecimal`: the exact charge
+  in cents as a decimal string (`"1.35"`). `amountCents` is the same charge
+  rounded up to a whole cent. The cycle invoice sums the exact amounts and
+  rounds up once, so a sum of `amountCents` can come out higher than the
+  invoice. Keep the value a string or parse it into a decimal type, not a
+  float. The API sends it on every transaction from 1.15.0; the type allows
+  null so that an answer without it still reads.
+- **A time zone for the list dates (API 1.17.0).** `findDocumentsByUser` and
+  `findDocumentExtractionsByUser` take `timezone`, an IANA name such as
+  `Asia/Jerusalem`. `fromDate` and `toDate` are then whole days in that zone,
+  both ends inclusive; without it they stay UTC days. The API refuses a zone
+  it does not know with a 422.
+- **Feedback docs (API 1.15.1 to 1.16.0).** The generated docs of the
+  feedback call (in PHP, only those of the model) and of
+  `ExtractionValidationInDTO.data` say which fields to send, what leaving a
+  field out means and how text and company names are compared. The READMEs'
+  feedback samples say the same: send every field you checked, with the
+  schema's keys unchanged. No code changes.
+
+### Java
+
+- **The two new fields are no longer additional properties.** On 0.20.0 a
+  response's `dataRefreshedAt` or `amountCentsDecimal` could only be read
+  from the additional properties. They are declared fields now and are not
+  put there: `getAdditionalProperty(...)` returns null for them, and
+  `getAdditionalProperties()` itself is null when nothing else is in it. Use
+  `getDataRefreshedAt()` and `getAmountCentsDecimal()`.
+
 ## v0.20.0 — 2026-12-06
 
 Webhook endpoint filters and document list dates. Spec snapshot
