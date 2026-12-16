@@ -9,6 +9,93 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.21.0 — unreleased
+
+When usage figures were last rebuilt, exact enterprise amounts and a time
+zone for the document list dates. Spec snapshot `gemina-1.18.0.json` (API
+1.18.0). It also carries API 1.15.0 to 1.17.1, which no SDK release had.
+
+### Breaking (C#, Java, PHP, Python): two document list calls gain `timezone`
+
+From API 1.17.0, on the same two calls 0.20.0 changed.
+`findDocumentExtractionsByUser` gains `timezone` after `toDate` and before
+`sortField`. `findDocumentsByUser` gains it last, after `toDate`. TypeScript
+passes a request object and is unaffected.
+
+- **C#:** every overload of both calls on `DocumentApi` and on its
+  `IDocumentApiSync` and `IDocumentApiAsync` interfaces changes. Code
+  compiled against an earlier SDK must be recompiled, and a class that
+  implements one of the interfaces must add the parameter. On
+  `FindDocumentExtractionsByUser*`, a `sortField` passed by position is now
+  read as `timezone`. A call that passes nothing after it still compiles,
+  and the API refuses it with a 422 ("Unknown time zone."); most calls that
+  pass more by position stop compiling. On `FindDocumentsByUser*`, a call
+  that passes `operationIndex` (or the `…Async` forms' cancellation token)
+  by position no longer compiles. Named arguments are unaffected.
+- **Java:** the parameters are positional, so every call to the two methods
+  (and their `WithHttpInfo`, `Async` and `Call` forms) stops compiling until
+  it passes the new one; pass `null` to leave it out.
+- **PHP:** on `findDocumentExtractionsByUser` (and its `WithHttpInfo`,
+  `Async`, `AsyncWithHttpInfo` and `Request` forms), every argument passed by
+  position after `$to_date` moves one place: a `$sort_field` is now sent as
+  `timezone`, and the API refuses it with a 422. On `findDocumentsByUser`
+  only a `$contentType` passed by position moves. Use named arguments
+  (`sort_field: 'created_at'`).
+- **Python:** on `find_document_extractions_by_user`, a `sort_field` passed
+  by position is now sent as `timezone`, and the call is refused: by the API
+  with a 422, or by validation before anything is sent when a later
+  argument no longer fits its place. Pass it by keyword.
+  `find_documents_by_user` gains the parameter after `to_date` and existing
+  calls are unaffected.
+
+### Breaking (C#): two response model constructors
+
+The generated C# models take every property as a constructor argument, in
+alphabetical order. `UsageSummaryOutDTO` gains `dataRefreshedAt` (fourth,
+after `createdAtTimestamp`) and `EnterpriseTransactionOutDTO` gains
+`amountCentsDecimal` (second, after `amountCents`). Both are models the API
+returns, so only code that builds one itself, a test double for example, is
+affected: an assembly compiled against an earlier SDK that constructs either
+fails at run time until it is recompiled, and a construction that passes
+arguments by position must be checked. Use named arguments. Code that only
+reads responses is unaffected.
+
+### Every language
+
+- **When the usage figures were last rebuilt (API 1.18.0).**
+  `UsageSummaryOutDTO`, the answer of `getMyUsage`
+  (`GET /enterprise/me/usage`), has `dataRefreshedAt`. The API rebuilds usage
+  figures every few minutes and no longer computes them on each request;
+  this is when the figures in the answer were last rebuilt, in UTC. Usage
+  from the last few minutes may not be included yet. It is null when that
+  time is not known (the figures are still returned), and absent on an API
+  older than 1.18.0. Like the API's other times it is sent without an
+  offset (`"2026-12-15T21:19:52.214325"`), and each language reads it as it
+  reads those: Java as a UTC `OffsetDateTime`; Python as a naive `datetime`;
+  C# as a `DateTime` of `Kind` `Unspecified`, with the value as sent;
+  TypeScript as a `Date` in the machine's time zone and PHP as a `\DateTime`
+  in PHP's default time zone, so where that zone is not UTC the instant is
+  shifted by its offset (TypeScript also keeps milliseconds only, and reads
+  a null as `undefined`).
+- **Exact enterprise amounts (API 1.15.0).** `EnterpriseTransactionOutDTO`,
+  an item of `getMyTransactions`, has `amountCentsDecimal`: the exact charge
+  in cents as a decimal string (`"1.35"`). `amountCents` is the same charge
+  rounded up to a whole cent. The cycle invoice sums the exact amounts and
+  rounds up once, so a sum of `amountCents` can come out higher than the
+  invoice. Keep the value a string or parse it into a decimal type, not a
+  float. The API sends it on every transaction from 1.15.0; the type allows
+  null so that an answer without it still reads.
+- **A time zone for the list dates (API 1.17.0).** `findDocumentsByUser` and
+  `findDocumentExtractionsByUser` take `timezone`, an IANA name such as
+  `Asia/Jerusalem`. `fromDate` and `toDate` are then whole days in that zone,
+  both ends inclusive; without it they stay UTC days. The API refuses a zone
+  it does not know with a 422.
+- **Feedback docs (API 1.15.1 to 1.16.0).** The generated docs of the
+  feedback call and of `ExtractionValidationInDTO.data` say which fields to
+  send, what leaving a field out means and how text and company names are
+  compared. The READMEs' feedback samples say the same: send every field you
+  checked, with the schema's keys unchanged. No code changes.
+
 ## v0.20.0 — 2026-12-06
 
 Webhook endpoint filters and document list dates. Spec snapshot
