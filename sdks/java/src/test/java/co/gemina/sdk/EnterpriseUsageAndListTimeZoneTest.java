@@ -142,7 +142,7 @@ class EnterpriseUsageAndListTimeZoneTest {
         try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(200, NO_EXTRACTIONS))) {
             GeminaClient client = GeminaClient.withSessionToken("account-login-jwt", server.url());
 
-            // skip, limit, fromDate, toDate, timezone, sortField, then the six filters after them.
+            // skip, limit, fromDate, toDate, timezone, sortField, then sortMethod and the five filters after them.
             ExtractionsViewOutDTO view = client.documents().findDocumentExtractionsByUser(null, null,
                     LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 15), "Asia/Jerusalem", "created_at",
                     null, null, null, null, null, null);
