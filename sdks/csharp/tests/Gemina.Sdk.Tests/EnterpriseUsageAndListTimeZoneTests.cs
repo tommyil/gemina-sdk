@@ -19,9 +19,9 @@ namespace Gemina.Sdk.Tests
     /// </summary>
     public class EnterpriseUsageAndListTimeZoneTests
     {
-        // A staging GET /api/v1/enterprise/me/usage body, verbatim.
+        // A staging GET /api/v1/enterprise/me/usage body, as sent but for the contract id.
         private const string Usage =
-            "{\"createdAt\":null,\"createdAtTimestamp\":null,\"contractId\":\"683f6c44-7dca-4b72-9c59-e6862df1fb85\"," +
+            "{\"createdAt\":null,\"createdAtTimestamp\":null,\"contractId\":\"0f6d2a41-3b7e-4c58-9a10-5d2e8c7b4f13\"," +
             "\"periodStart\":\"2026-12-01T00:00:00\",\"periodEnd\":\"2027-01-01T00:00:00\",\"totalUsageCents\":10," +
             "\"lineItems\":[{\"createdAt\":null,\"createdAtTimestamp\":null,\"operationType\":\"header\"," +
             "\"modelType\":\"velox\",\"featureType\":\"basic\",\"units\":6,\"totalCostCents\":9," +
