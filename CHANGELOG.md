@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.21.0 — unreleased
+## v0.21.0 — 2026-12-16
 
 When usage figures were last rebuilt, exact enterprise amounts and a time
 zone for the document list dates. Spec snapshot `gemina-1.18.0.json` (API
