@@ -23,7 +23,7 @@ From API 1.17.0, on the same two calls 0.20.0 changed.
 passes a request object, so no argument moves there.
 
 **On `findDocumentExtractionsByUser`, every argument passed by position
-after `toDate` now lands on the parameter after the one it was meant for.**
+after `toDate` now lands on the parameter before the one it was meant for.**
 What happens then depends on the two parameters' types: the call stops
 compiling, raises before anything is sent, is refused by the API (a
 `sortField` read as `timezone` gets a 422, "Unknown time zone."), or
@@ -44,7 +44,9 @@ Look at each one and name every argument after `toDate`.
   (and their `WithHttpInfo`, `Async` and `Call` forms) stops compiling until
   it passes the new one; pass `null` to leave it out. Code already compiled
   against an earlier SDK fails on these calls with `NoSuchMethodError` until
-  it is recompiled.
+  it is recompiled. A subclass of `DocumentApi` that overrides one of these
+  methods must add the parameter too: with the old parameters it no longer
+  overrides anything.
 - **PHP:** the rule above holds for `findDocumentExtractionsByUser` and its
   `WithHttpInfo`, `Async`, `AsyncWithHttpInfo` and `Request` forms. On
   `findDocumentsByUser` only a `$contentType` passed by position moves. A

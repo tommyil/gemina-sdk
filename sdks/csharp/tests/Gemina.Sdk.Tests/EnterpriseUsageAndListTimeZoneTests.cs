@@ -144,8 +144,8 @@ namespace Gemina.Sdk.Tests
             Assert.Equal(4, sent.Query.Count);
             Assert.Empty(sent.Result.Data.Extractions);
             // The two days. The generated client formats every DateTime with "o", so a day goes
-            // out as its midnight, not as YYYY-MM-DD. The API reads a midnight as that day and
-            // refuses any other time of day with a 422, so pass dates with no time part.
+            // out as its midnight, not as YYYY-MM-DD. The API reads a midnight as that day, and
+            // refuses a time of day such as 09:30 with a 422: pass dates with no time part.
             Assert.Equal(
                 new[] { "2026-12-01T00:00:00.0000000", "2026-12-15T00:00:00.0000000" },
                 new[] { Assert.Single(sent.Query["from_date"]), Assert.Single(sent.Query["to_date"]) });
