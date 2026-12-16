@@ -1342,6 +1342,147 @@ async def test_endpoint_create_with_a_filter_sends_the_three_fields_by_their_nam
             endpoint.secret) == ("selected", [key_id], True, "whsec_test")
 
 
+# The body staging answered GET /api/v1/enterprise/me/usage with on 2026-12-15,
+# verbatim: the times carry microseconds and no offset.
+USAGE_SUMMARY_BODY = (
+    '{"createdAt":null,"createdAtTimestamp":null,"contractId":"683f6c44-7dca-4b72-9c59-e6862df1fb85",'
+    '"periodStart":"2026-12-01T00:00:00","periodEnd":"2027-01-01T00:00:00","totalUsageCents":10,'
+    '"lineItems":[{"createdAt":null,"createdAtTimestamp":null,"operationType":"header","modelType":"velox",'
+    '"featureType":"basic","units":6,"totalCostCents":9,"totalBeforeDiscountCents":9,"totalDiscountCents":0},'
+    '{"createdAt":null,"createdAtTimestamp":null,"operationType":"index","modelType":"invictus",'
+    '"featureType":"basic","units":1,"totalCostCents":1,"totalBeforeDiscountCents":1,"totalDiscountCents":0}],'
+    '"dataRefreshedAt":"2026-12-15T21:19:52.214325"}'
+)
+
+
+def _session_client_answering(bodies: List[str], sent: List[httpx.Request]) -> GeminaClient:
+    """A session-token client (the account-login JWT) whose transport records
+    each request and answers 200 with the next JSON body."""
+    queue = list(bodies)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, content=queue.pop(0), headers={"Content-Type": "application/json"})
+
+    client = GeminaClient.with_session_token("account-login-jwt", base_url=BASE_URL)
+    client.api_client.rest_client.pool_manager = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    return client
+
+
+async def test_usage_summary_reads_the_refresh_time_and_reads_null_or_a_missing_key_as_none():
+    import datetime
+
+    from gemina.generated.api.enterprise_api import EnterpriseApi
+
+    with_null = json.loads(USAGE_SUMMARY_BODY)
+    with_null["dataRefreshedAt"] = None
+    without_key = json.loads(USAGE_SUMMARY_BODY)
+    del without_key["dataRefreshedAt"]  # an API older than 1.18.0
+    sent: List[httpx.Request] = []
+    client = _session_client_answering(
+        [USAGE_SUMMARY_BODY, json.dumps(with_null), json.dumps(without_key)], sent
+    )
+    # The facade has no enterprise accessor: the generated group, built on the
+    # client's api client as the facade builds its own groups.
+    enterprise = EnterpriseApi(client.api_client)
+
+    usage = await enterprise.get_my_usage()
+
+    assert len(sent) == 1
+    assert sent[0].method == "GET"
+    assert sent[0].url.path == "/api/v1/enterprise/me/usage"
+    assert sent[0].headers["Authorization"] == "Bearer account-login-jwt"
+    # The wire value has no offset and the model keeps it that way: a naive
+    # datetime with every microsecond, read as neither UTC nor local time.
+    assert usage.data_refreshed_at == datetime.datetime(2026, 12, 15, 21, 19, 52, 214325)
+    assert usage.data_refreshed_at.tzinfo is None
+    assert usage.total_usage_cents == 10
+    assert [(item.operation_type.value, item.units) for item in usage.line_items] == [("header", 6), ("index", 1)]
+
+    usage_with_null = await enterprise.get_my_usage()
+    usage_without_key = await enterprise.get_my_usage()
+
+    assert len(sent) == 3
+    assert usage_with_null.data_refreshed_at is None
+    assert usage_without_key.data_refreshed_at is None
+    assert (usage_with_null.total_usage_cents, usage_without_key.total_usage_cents) == (10, 10)
+    assert (len(usage_with_null.line_items), len(usage_without_key.line_items)) == (2, 2)
+
+
+async def test_enterprise_transaction_reads_the_exact_amount_as_a_string():
+    from gemina.generated.api.enterprise_api import EnterpriseApi
+
+    listed = {
+        "createdAt": None, "createdAtTimestamp": None,
+        "servedAt": "2026-12-15T21:24:10.401122", "servedAtTimestamp": 1797369850.401122,
+        "count": 2,
+        "transactions": [
+            {
+                "id": "9b1f4c1e-6a0d-4d53-8a55-2f7a1c0e4b11", "amountCents": 2, "amountCentsDecimal": "1.35",
+                "createdAt": "2026-12-15T21:10:03.512345", "createdAtTimestamp": 1797369003.512345,
+                "description": "header / velox / basic", "discountCents": 0, "discountPercent": None,
+                "referenceId": "3c8e2f7a-51d4-4b0a-9e6f-7d2b8a4c1e90",
+                "referenceExternalId": "po-1042", "referenceFilename": "invoice-1042.pdf",
+            },
+            {
+                "id": "c4d7a2b8-0f3e-4a61-b9d2-5e8f1a7c3d06", "amountCents": 5, "amountCentsDecimal": None,
+                "createdAt": "2026-12-14T09:02:41.118203", "createdAtTimestamp": 1797238961.118203,
+                "description": "line_item / invictus / thinking", "discountCents": None, "discountPercent": None,
+                "referenceId": None, "referenceExternalId": None, "referenceFilename": None,
+            },
+        ],
+    }
+    sent: List[httpx.Request] = []
+    client = _session_client_answering([json.dumps(listed)], sent)
+
+    page = await EnterpriseApi(client.api_client).get_my_transactions()
+
+    assert len(sent) == 1
+    assert sent[0].method == "GET"
+    assert sent[0].url.path == "/api/v1/enterprise/me/transactions"
+    assert page.count == 2
+    exact, older = page.transactions
+    # The exact charge stays the string the API sent, never a float.
+    assert isinstance(exact.amount_cents_decimal, str)
+    assert exact.amount_cents_decimal == "1.35"
+    assert exact.amount_cents == 2
+    assert older.amount_cents_decimal is None
+    assert older.amount_cents == 5
+
+
+async def test_extractions_list_puts_the_time_zone_on_the_wire_under_its_own_name():
+    import datetime
+
+    empty = {
+        "status": "success",
+        "meta": {"count": 0, "skip": 0, "limit": 100, "sortMethod": "desc", "filters": {}},
+        "data": {"extractions": []},
+    }
+    sent: List[httpx.Request] = []
+    client = _session_client_answering([json.dumps(empty)], sent)
+
+    listed = await client.documents.find_document_extractions_by_user(
+        from_date=datetime.date(2026, 12, 1),
+        to_date=datetime.date(2026, 12, 15),
+        timezone="Asia/Jerusalem",
+        sort_field="created_at",
+    )
+
+    assert len(sent) == 1
+    assert sent[0].method == "GET"
+    assert sent[0].url.path == "/api/v1/documents/extractions/user"
+    # timezone sits between to_date and sort_field in the signature: each
+    # value must land under its own name, and nothing else is sent.
+    assert sorted(sent[0].url.params.multi_items()) == [
+        ("from_date", "2026-12-01"),
+        ("sort_field", "created_at"),
+        ("timezone", "Asia/Jerusalem"),
+        ("to_date", "2026-12-15"),
+    ]
+    assert listed.data.extractions == []
+    assert listed.meta.count == 0
+
+
 # -- 6. add_extractions_and_wait (add-on twin of process_document) ------------
 
 import datetime as _dt

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   Configuration,
   DocumentApi,
+  EnterpriseApi,
   GeminaClient,
   GeminaError,
   GeminaIndexingError,
@@ -1079,6 +1080,152 @@ describe('GeminaClient construction', () => {
     expect([created.scope, created.apiKeyIds, created.includeConnectedApps, created.secret]).toEqual([
       'selected', [keyId], true, 'whsec_test',
     ]);
+  });
+});
+
+// The body staging answered GET /api/v1/enterprise/me/usage with on 2026-12-15,
+// verbatim: the times carry microseconds and no offset.
+const USAGE_SUMMARY_BODY =
+  '{"createdAt":null,"createdAtTimestamp":null,"contractId":"683f6c44-7dca-4b72-9c59-e6862df1fb85",' +
+  '"periodStart":"2026-12-01T00:00:00","periodEnd":"2027-01-01T00:00:00","totalUsageCents":10,' +
+  '"lineItems":[{"createdAt":null,"createdAtTimestamp":null,"operationType":"header","modelType":"velox",' +
+  '"featureType":"basic","units":6,"totalCostCents":9,"totalBeforeDiscountCents":9,"totalDiscountCents":0},' +
+  '{"createdAt":null,"createdAtTimestamp":null,"operationType":"index","modelType":"invictus",' +
+  '"featureType":"basic","units":1,"totalCostCents":1,"totalBeforeDiscountCents":1,"totalDiscountCents":0}],' +
+  '"dataRefreshedAt":"2026-12-15T21:19:52.214325"}';
+
+describe('spec 1.18.0 on the wire', () => {
+  interface SentRequest {
+    url: URL;
+    method?: string;
+    authorization: string | null;
+  }
+
+  /** A session-token client (the account-login JWT) whose fetch records each
+   *  request and answers 200 with the next JSON body. */
+  function sessionClientAnswering(bodies: string[], sent: SentRequest[]): GeminaClient {
+    const queue = [...bodies];
+    const fetchApi = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      sent.push({
+        url: new URL(String(url)),
+        method: init?.method,
+        authorization: new Headers(init?.headers).get('Authorization'),
+      });
+      return new Response(queue.shift(), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    return GeminaClient.withSessionToken('account-login-jwt', 'https://api.example.test', { fetchApi });
+  }
+
+  it('the usage summary reads the refresh time, and null or a missing key as undefined', async () => {
+    const withNull = JSON.stringify({ ...JSON.parse(USAGE_SUMMARY_BODY), dataRefreshedAt: null });
+    const { dataRefreshedAt: _dropped, ...older } = JSON.parse(USAGE_SUMMARY_BODY); // an API older than 1.18.0
+    const withoutKey = JSON.stringify(older);
+    expect([withNull.includes('"dataRefreshedAt":null'), withoutKey.includes('dataRefreshedAt')]).toEqual([true, false]);
+    const sent: SentRequest[] = [];
+    const client = sessionClientAnswering([USAGE_SUMMARY_BODY, withNull, withoutKey], sent);
+    // The facade has no enterprise accessor: the generated group, built on the
+    // client's configuration as the facade builds its own groups.
+    const enterprise = new EnterpriseApi(client.configuration);
+
+    const usage = await enterprise.getMyUsage();
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url.href).toBe('https://api.example.test/api/v1/enterprise/me/usage');
+    expect(sent[0].authorization).toBe('Bearer account-login-jwt');
+    const refreshedAt = usage.dataRefreshedAt as Date;
+    expect(refreshedAt).toBeInstanceOf(Date);
+    // The generated model does `new Date(wire)`, and the wire value has no
+    // offset: JavaScript reads that as LOCAL time, not as the UTC time the API
+    // means, so the instant is off by the machine's UTC offset wherever that
+    // is not zero. A Date also holds milliseconds only: .214325 becomes .214.
+    expect(refreshedAt.getTime()).toBe(new Date(2026, 11, 15, 21, 19, 52, 214).getTime());
+    expect(refreshedAt.getTime() - Date.UTC(2026, 11, 15, 21, 19, 52, 214)).toBe(
+      refreshedAt.getTimezoneOffset() * 60_000,
+    );
+    expect(usage.totalUsageCents).toBe(10);
+    expect(usage.lineItems?.map((item) => [item.operationType, item.units])).toEqual([['header', 6], ['index', 1]]);
+
+    const usageWithNull = await enterprise.getMyUsage();
+    const usageWithoutKey = await enterprise.getMyUsage();
+
+    expect(sent).toHaveLength(3);
+    // The generated reader turns a null and a missing key alike into undefined.
+    expect(usageWithNull.dataRefreshedAt).toBeUndefined();
+    expect(usageWithoutKey.dataRefreshedAt).toBeUndefined();
+    expect([usageWithNull.totalUsageCents, usageWithoutKey.totalUsageCents]).toEqual([10, 10]);
+    expect([usageWithNull.lineItems?.length, usageWithoutKey.lineItems?.length]).toEqual([2, 2]);
+  });
+
+  it('an enterprise transaction reads the exact amount as a string', async () => {
+    const listed = {
+      createdAt: null, createdAtTimestamp: null,
+      servedAt: '2026-12-15T21:24:10.401122', servedAtTimestamp: 1797369850.401122,
+      count: 2,
+      transactions: [
+        {
+          id: '9b1f4c1e-6a0d-4d53-8a55-2f7a1c0e4b11', amountCents: 2, amountCentsDecimal: '1.35',
+          createdAt: '2026-12-15T21:10:03.512345', createdAtTimestamp: 1797369003.512345,
+          description: 'header / velox / basic', discountCents: 0, discountPercent: null,
+          referenceId: '3c8e2f7a-51d4-4b0a-9e6f-7d2b8a4c1e90',
+          referenceExternalId: 'po-1042', referenceFilename: 'invoice-1042.pdf',
+        },
+        {
+          id: 'c4d7a2b8-0f3e-4a61-b9d2-5e8f1a7c3d06', amountCents: 5, amountCentsDecimal: null,
+          createdAt: '2026-12-14T09:02:41.118203', createdAtTimestamp: 1797238961.118203,
+          description: 'line_item / invictus / thinking', discountCents: null, discountPercent: null,
+          referenceId: null, referenceExternalId: null, referenceFilename: null,
+        },
+      ],
+    };
+    const sent: SentRequest[] = [];
+    const client = sessionClientAnswering([JSON.stringify(listed)], sent);
+
+    const page = await new EnterpriseApi(client.configuration).getMyTransactions();
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url.href).toBe('https://api.example.test/api/v1/enterprise/me/transactions');
+    expect(page.count).toBe(2);
+    const [exact, older] = page.transactions;
+    // The exact charge stays the string the API sent, never a number.
+    expect(typeof exact.amountCentsDecimal).toBe('string');
+    expect(exact.amountCentsDecimal).toBe('1.35');
+    expect(exact.amountCents).toBe(2);
+    // The generated reader turns the null into undefined.
+    expect(older.amountCentsDecimal).toBeUndefined();
+    expect(older.amountCents).toBe(5);
+  });
+
+  it('the extractions list puts the time zone on the wire under its own name', async () => {
+    const empty = {
+      status: 'success',
+      meta: { count: 0, skip: 0, limit: 100, sortMethod: 'desc', filters: {} },
+      data: { extractions: [] },
+    };
+    const sent: SentRequest[] = [];
+    const client = sessionClientAnswering([JSON.stringify(empty)], sent);
+
+    const listed = await client.documents.findDocumentExtractionsByUser({
+      // Date-only strings are UTC midnight; the generated client sends the UTC day.
+      fromDate: new Date('2026-12-01'),
+      toDate: new Date('2026-12-15'),
+      timezone: 'Asia/Jerusalem',
+      sortField: 'created_at',
+    });
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].method).toBe('GET');
+    expect(sent[0].url.origin + sent[0].url.pathname).toBe('https://api.example.test/api/v1/documents/extractions/user');
+    // Each value under its own name, and nothing else is sent.
+    expect([...sent[0].url.searchParams.entries()].sort()).toEqual([
+      ['from_date', '2026-12-01'],
+      ['sort_field', 'created_at'],
+      ['timezone', 'Asia/Jerusalem'],
+      ['to_date', '2026-12-15'],
+    ]);
+    expect(listed.data?.extractions).toEqual([]);
+    expect(listed.meta.count).toBe(0);
   });
 });
 
