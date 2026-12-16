@@ -38,8 +38,8 @@ Look at each one and name every argument after `toDate`.
   compiled against an earlier SDK must be recompiled, and a class that
   implements one of the interfaces must add the parameter. On
   `FindDocumentsByUser*`, a call that passes `operationIndex` (or the
-  `…Async` forms' cancellation token) by position no longer compiles. Named
-  arguments are unaffected.
+  `…Async` forms' cancellation token) by position normally no longer
+  compiles. Named arguments are unaffected.
 - **Java:** the parameters are positional, so every call to the two methods
   (and their `WithHttpInfo`, `Async` and `Call` forms) stops compiling until
   it passes the new one; pass `null` to leave it out. Code already compiled
@@ -50,9 +50,9 @@ Look at each one and name every argument after `toDate`.
 - **PHP:** the rule above holds for `findDocumentExtractionsByUser` and its
   `WithHttpInfo`, `Async`, `AsyncWithHttpInfo` and `Request` forms. On
   `findDocumentsByUser` only a `$contentType` passed by position moves. A
-  class that extends `DocumentApi` and overrides one of these methods must
-  add the parameter to its own signature, or PHP refuses to load it. Use
-  named arguments (`sort_field: 'created_at'`).
+  class that extends `DocumentApi` and overrides one of these methods with
+  the old parameter list must add the parameter, or PHP refuses to load it.
+  Use named arguments (`sort_field: 'created_at'`).
 - **Python:** the rule above holds for `find_document_extractions_by_user`
   and its `_with_http_info` and `_without_preload_content` forms. On
   `find_documents_by_user` (and its two forms), only the underscore request
