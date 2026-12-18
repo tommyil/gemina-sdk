@@ -77,6 +77,14 @@ alphabetical order. `answerFormat` is now the first parameter of
   For a markdown answer use the generated call, `chatQuery` with
   `answerFormat`, and pass the `sessionId` yourself in a multi-turn chat.
 
+### Java
+
+- **`answerFormat` is no longer an additional property.** On 0.21.0 a chat
+  answer's or a transcript message's `answerFormat` could only be read from
+  the additional properties. It is a declared field now and is not put
+  there: `getAdditionalProperty("answerFormat")` returns null. Use
+  `getAnswerFormat()` on `ChatQueryOutDTO` and `ChatMessageOutDTO`.
+
 ## v0.21.0 — 2026-12-16
 
 When usage figures were last rebuilt, exact enterprise amounts and a time
