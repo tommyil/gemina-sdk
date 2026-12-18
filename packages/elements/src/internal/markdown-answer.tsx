@@ -76,7 +76,10 @@ function chosenProps(tag: string, props: ParserProps, ownDirection: boolean): Re
   if (props?.key !== undefined && props.key !== null) {
     chosen.key = props.key;
   }
-  if (tag === 'pre') {
+  if (tag === 'pre' || tag === 'code') {
+    // Code reads left to right whatever is around it. On inline code this
+    // also keeps it apart from a Hebrew sentence: "+972 54 123 4567" keeps
+    // its groups in order.
     chosen.dir = 'ltr';
   } else if (ownDirection && OWN_DIRECTION.has(tag)) {
     chosen.dir = 'auto';
@@ -145,6 +148,9 @@ function parserOptions(ownDirection: boolean): ParserOptions {
   return {
     disableParsingRawHTML: true,
     disableAutoLink: true,
+    // An answer has no front matter. With detection on, "---" on the first
+    // line swallows everything down to the next "---".
+    disableFrontmatter: true,
     forceBlock: true,
     forceWrapper: true,
     wrapper: 'div',

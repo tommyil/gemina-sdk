@@ -26,11 +26,13 @@ vi.mock('@gemina/sdk', () => ({
  */
 function httpError(
   status: number,
-  opts: { errorCode?: string; description?: string; retryAfter?: number } = {},
+  opts: { errorCode?: string; description?: string; retryAfter?: number; body?: unknown } = {},
 ): Error {
   const error = new Error(`Response returned an error code (${status})`);
   const body =
-    opts.errorCode !== undefined || opts.description !== undefined
+    opts.body !== undefined
+      ? opts.body
+      : opts.errorCode !== undefined || opts.description !== undefined
       ? {
           status: 'failed',
           errors: [{ error_code: opts.errorCode, description: opts.description }],
@@ -290,6 +292,47 @@ describe('GeminaChat — answer format', () => {
     expect(chatQuery).toHaveBeenCalledWith({
       chatQueryInDTO: { message: 'Anything?', endUserId: 'end-user-7' },
     });
+  });
+
+  it('an API that does not know answerFormat: asks again without it, once, and stops sending it', async () => {
+    // What an API before 1.19.0 answers: the field is refused before anything runs.
+    const refused = httpError(422, {
+      body: {
+        detail: [
+          { loc: ['body', 'answerFormat'], msg: 'Extra inputs are not permitted', type: 'extra_forbidden' },
+        ],
+      },
+    });
+    chatQuery
+      .mockRejectedValueOnce(refused)
+      .mockResolvedValueOnce(answer('Plain **as before**.'))
+      .mockResolvedValueOnce(answer('Second answer.'));
+    renderChat({ endUserId: 'eu-1' });
+
+    await sendMessage('first');
+    expect(await screen.findByText('Plain **as before**.')).toBeTruthy();
+    await sendMessage('second');
+    expect(await screen.findByText('Second answer.')).toBeTruthy();
+
+    expect(chatQuery.mock.calls.map((call) => call[0].chatQueryInDTO)).toEqual([
+      { message: 'first', endUserId: 'eu-1', answerFormat: 'markdown' },
+      { message: 'first', endUserId: 'eu-1' },
+      { message: 'second', endUserId: 'eu-1', sessionId: 'sess-1' },
+    ]);
+  });
+
+  it.each([
+    ['a question the API could not answer', { errorCode: 'UNPROCESSABLE_ERROR' }],
+    ['another field refused', { body: { detail: [{ loc: ['body', 'message'], type: 'string_too_long' }] } }],
+    ['a body that is not the validation shape', { body: { detail: 'nope' } }],
+  ])('does not ask again on a 422 for %s', async (_label, opts) => {
+    chatQuery.mockRejectedValueOnce(httpError(422, opts));
+    renderChat();
+
+    await sendMessage('What?');
+
+    expect(await screen.findByText("We couldn't answer that. Try rephrasing your question.")).toBeTruthy();
+    expect(chatQuery).toHaveBeenCalledTimes(1);
   });
 
   it('hands onAnswer the server answer unchanged, markdown text included', async () => {

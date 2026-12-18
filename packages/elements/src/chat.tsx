@@ -15,7 +15,12 @@ import type * as React from 'react';
 import { GeminaClient } from '@gemina/sdk';
 import type { ChatQueryOutDTO } from '@gemina/sdk';
 import { MarkdownAnswer } from './internal/markdown-answer';
-import { getResponseLike, httpStatus, readErrorEnvelope } from './internal/response-like';
+import {
+  getResponseLike,
+  httpStatus,
+  readErrorEnvelope,
+  refusedUnknownField,
+} from './internal/response-like';
 import type { GeminaTokenManager } from './token-manager';
 import { VERSION } from './version';
 
@@ -761,6 +766,12 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   // trigger a re-render, and the send flow reads its latest value directly.
   // Distinct from the auth session TOKEN the token manager holds.
   const sessionIdRef = useRef<string | undefined>(undefined);
+  // Set once the API has refused `answerFormat` as a field it does not know
+  // (an API before 1.19.0). Tied to the API behind `baseUrl`.
+  const formatUnknownRef = useRef(false);
+  useEffect(() => {
+    formatUnknownRef.current = false;
+  }, [baseUrl]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -784,21 +795,35 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   }, []);
 
   const chatOnce = useCallback(
-    (token: string, message: string): Promise<ChatQueryOutDTO> => {
+    async (token: string, message: string): Promise<ChatQueryOutDTO> => {
       const client = GeminaClient.withSessionToken(token, baseUrl);
       const sessionId = sessionIdRef.current;
-      return client.chat.chatQuery({
-        // Thread the conversation id when we have one so follow-ups resolve
-        // referents ("what about the total?"); omit it to start a new one.
-        // Plain is the API's default, so it is not sent: the request stays
-        // the one every API version accepts.
-        chatQueryInDTO: {
-          message,
-          endUserId,
-          ...(answerFormat === MARKDOWN_ANSWER ? { answerFormat } : {}),
-          ...(sessionId ? { sessionId } : {}),
-        },
-      });
+      const ask = (withFormat: boolean): Promise<ChatQueryOutDTO> =>
+        client.chat.chatQuery({
+          // Thread the conversation id when we have one so follow-ups resolve
+          // referents ("what about the total?"); omit it to start a new one.
+          // Plain is the API's default, so it is not sent: the request stays
+          // the one every API version accepts.
+          chatQueryInDTO: {
+            message,
+            endUserId,
+            ...(withFormat ? { answerFormat: MARKDOWN_ANSWER } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          },
+        });
+      const askForMarkdown = answerFormat === MARKDOWN_ANSWER && !formatUnknownRef.current;
+      try {
+        return await ask(askForMarkdown);
+      } catch (error) {
+        // An API before 1.19.0 refuses a field it does not know, before
+        // anything runs. Ask again the way every version accepts and stop
+        // sending the field: the answers are plain, as they were.
+        if (!askForMarkdown || !(await refusedUnknownField(error, 'answerFormat'))) {
+          throw error;
+        }
+        formatUnknownRef.current = true;
+        return await ask(false);
+      }
     },
     [baseUrl, endUserId, answerFormat],
   );

@@ -88,3 +88,36 @@ export async function readErrorEnvelope(error: unknown): Promise<ErrorEnvelope> 
   }
   return info;
 }
+
+const UNPROCESSABLE = 422;
+const UNKNOWN_FIELD = 'extra_forbidden';
+
+/**
+ * Whether the server refused the request because it does not know `field`:
+ * a 422 whose validation body lists the field as one it does not accept,
+ * `{ "detail": [{ "loc": ["body", "<field>"], "type": "extra_forbidden" }] }`.
+ * Such a request was refused before anything ran. Any other 422, and a body
+ * that cannot be read, is not this.
+ */
+export async function refusedUnknownField(error: unknown, field: string): Promise<boolean> {
+  const response = getResponseLike(error);
+  if (response?.status !== UNPROCESSABLE) {
+    return false;
+  }
+  let body: unknown;
+  try {
+    const source = typeof response.clone === 'function' ? response.clone() : response;
+    body = typeof source.json === 'function' ? await source.json() : undefined;
+  } catch {
+    return false;
+  }
+  const detail = body !== null && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
+  if (!Array.isArray(detail)) {
+    return false;
+  }
+  return detail.some((item) => {
+    if (item === null || typeof item !== 'object') return false;
+    const { loc, type } = item as { loc?: unknown; type?: unknown };
+    return type === UNKNOWN_FIELD && Array.isArray(loc) && loc[loc.length - 1] === field;
+  });
+}

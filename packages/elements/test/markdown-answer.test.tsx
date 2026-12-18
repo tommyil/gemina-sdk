@@ -87,6 +87,24 @@ describe('MarkdownAnswer: ordinary answers', () => {
     expectOnlyChosenMarkup(root);
   });
 
+  it('keeps a figure that stands between two rules', () => {
+    // "---" on the first line is a rule in an answer, never front matter.
+    const root = draw('---\n\nTotal: **1,200 ILS**\n\n---\nPaid: 0');
+
+    expect(root.textContent).toContain('Total: 1,200 ILS');
+    expect(root.textContent).toContain('Paid: 0');
+    expectOnlyChosenMarkup(root);
+  });
+
+  it('keeps inline code left to right inside a Hebrew sentence', () => {
+    // Without its own direction "+972 54 123 4567" is shown with its groups reversed.
+    const root = draw('הטלפון הוא `+972 54 123 4567` לפי המסמך');
+
+    const code = root.querySelector('p code');
+    expect(code?.textContent).toBe('+972 54 123 4567');
+    expect(code?.getAttribute('dir')).toBe('ltr');
+  });
+
   it('lets each block find its own direction, for an answer that mixes languages', () => {
     const root = draw('שלום עולם\n\nHello world\n\n- פריט\n\n| עמודה |\n|--|\n| ערך |');
 

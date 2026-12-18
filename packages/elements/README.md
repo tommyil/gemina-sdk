@@ -187,7 +187,9 @@ it is; the request is then the one the widget sent before it knew markdown.
 An answer is drawn as markdown only when the response says so
 (`answerFormat: "markdown"`, API 1.19.0 or later). Small talk and answers from
 an older API are plain, and are shown as they are: a plain answer holds
-document data as written, so `*` or `_` in it are not formatting.
+document data as written, so `*` or `_` in it are not formatting. An API
+before 1.19.0 refuses the `answerFormat` field; the widget then asks again
+without it, once, and stops sending it.
 
 An answer quotes your users' documents, so its text decides nothing about what
 the page draws:
@@ -217,15 +219,16 @@ read back from `GET /v1/chat/sessions/{id}`, draws each one with
 ```tsx
 import { GeminaChatAnswer } from "@gemina/elements";
 
+{/* A question and its answer share a turnIndex: the key needs the role too. */}
 {transcript.messages.map((message) =>
   message.role === "assistant" ? (
     <GeminaChatAnswer
-      key={message.turnIndex}
+      key={`${message.turnIndex}-assistant`}
       text={message.content}
       format={message.answerFormat}
     />
   ) : (
-    <p key={message.turnIndex}>{message.content}</p>
+    <p key={`${message.turnIndex}-user`}>{message.content}</p>
   ),
 )}
 ```
