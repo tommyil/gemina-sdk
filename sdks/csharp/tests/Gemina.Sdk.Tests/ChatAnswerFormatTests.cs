@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Net;
-using System.Text;
 using System.Threading.Tasks;
 using Gemina.Sdk.Model;
 using Newtonsoft.Json.Linq;
@@ -65,7 +62,7 @@ namespace Gemina.Sdk.Tests
             var request = Assert.Single(sent.Requests);
             Assert.Equal("POST", request.Method);
             Assert.Equal("/api/v1/chat/query", request.Path);
-            Assert.Equal("test-api-key", request.ApiKey);
+            Assert.Equal("test-api-key", request.RequestHeaders["X-API-Key"]);
             Assert.Contains("\"answerFormat\":\"markdown\"", request.Body);
             // The two nullable fields are written as nulls when they are not set, as before this spec.
             AssertBody(
@@ -184,61 +181,27 @@ namespace Gemina.Sdk.Tests
                 $"expected {expected} but the request body was {actual}");
         }
 
-        /// <summary>One request as the server received it.</summary>
-        private sealed class Request
-        {
-            public string Method;
-            public string Path;
-            public string ApiKey;
-            public string Body;
-        }
-
         /// <summary>The requests the server received, in order, and what the call made of the answers.</summary>
         private sealed class Exchange<T>
         {
-            public List<Request> Requests = new List<Request>();
+            public List<CapturedRequest> Requests;
             public T Result;
         }
 
         /// <summary>
         /// Answers one request per body, in order, with a 200 JSON response, and records each
-        /// request. <paramref name="call"/> gets an API-key client on the server's base URL.
+        /// request. <paramref name="call"/> gets an API-key client on the server's base URL. Fails
+        /// unless the call sends exactly one request per body.
         /// </summary>
         private static async Task<Exchange<T>> ServeAsync<T>(string[] bodies, Func<GeminaClient, Task<T>> call)
         {
-            var prefix = $"http://127.0.0.1:{JsonResponseServer.GetFreePort()}/";
             var exchange = new Exchange<T>();
-            using (var http = new HttpListener())
-            {
-                http.Prefixes.Add(prefix);
-                http.Start();
-                var server = Task.Run(async () =>
+            exchange.Requests = await RequestCapture.CaptureRequestsAsync<CapturedRequest>(
+                async baseUrl =>
                 {
-                    foreach (var body in bodies)
-                    {
-                        var context = await http.GetContextAsync().ConfigureAwait(false);
-                        var request = new Request
-                        {
-                            Method = context.Request.HttpMethod,
-                            Path = context.Request.Url.AbsolutePath,
-                            ApiKey = context.Request.Headers["X-API-Key"],
-                        };
-                        using (var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8))
-                        {
-                            request.Body = await reader.ReadToEndAsync().ConfigureAwait(false);
-                        }
-                        exchange.Requests.Add(request);
-                        context.Response.StatusCode = 200;
-                        context.Response.ContentType = "application/json";
-                        var payload = Encoding.UTF8.GetBytes(body);
-                        await context.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
-                        context.Response.Close();
-                    }
-                });
-
-                exchange.Result = await call(new GeminaClient("test-api-key", prefix.TrimEnd('/'))).ConfigureAwait(false);
-                await server.ConfigureAwait(false);
-            }
+                    exchange.Result = await call(new GeminaClient("test-api-key", baseUrl)).ConfigureAwait(false);
+                },
+                bodies.Select(body => new Reply(200, body)).ToArray()).ConfigureAwait(false);
             return exchange;
         }
     }
