@@ -68,8 +68,10 @@ alphabetical order. `answerFormat` is now the first parameter of
   `markdown`.** Check the response, not what you asked for. A plain answer
   holds document data as it is, so a `*` or `_` in it is not formatting. The
   same rule holds for a transcript message's `content`. An answer with no
-  format is plain: where the key is missing, C# reads null and TypeScript
-  `undefined`, and Python, Java and PHP read `plain`.
+  format is plain. On `ChatQueryOutDTO`, where the key is missing, Python,
+  Java and PHP read `plain`, C# reads null and TypeScript `undefined`. On a
+  transcript message a missing or null format reads as null in Python, C#,
+  Java and PHP, and as `undefined` in TypeScript.
 - **The conversation helpers keep plain.** `client.conversation()` in each
   language does not set `answerFormat`, so its answers are plain, as before.
   For a markdown answer use the generated call, `chatQuery` with
