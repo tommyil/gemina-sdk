@@ -50,6 +50,37 @@ function expectNothingHiddenFromDirectionSearch(root: HTMLElement): void {
   }
 }
 
+describe('MarkdownAnswer: a table too large to draw', () => {
+  // The parser pads every row to the header's width: 256 columns and 256
+  // one-value rows are about 1,500 characters and 65,536 cells.
+  const header = `${'|a'.repeat(256)}|\n${'|-'.repeat(256)}|\n`;
+  const giant = header + 'x\n'.repeat(256);
+
+  it('is shown as plain text and builds no table', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const root = draw(giant);
+
+      expect(root.querySelector('table')).toBeNull();
+      expect(root.querySelectorAll('*').length).toBeLessThan(10);
+      expect(root.querySelector('.gemina-chat__md-plain')?.textContent).toBe(giant);
+      // Said once, and with no text of the answer.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(warn.mock.calls[0])).not.toContain('|a');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('still draws a large ordinary table', () => {
+    const rows = Array.from({ length: 120 }, (_, i) => `| v${i} | ${i} | a | b | c | d | e | f |`).join('\n');
+    const root = draw(`| A | B | C | D | E | F | G | H |\n|--|--|--|--|--|--|--|--|\n${rows}`);
+
+    expect(root.querySelectorAll('tbody tr')).toHaveLength(120);
+    expect(root.querySelectorAll('td')).toHaveLength(960);
+  });
+});
+
 describe('MarkdownAnswer: ordinary answers', () => {
   it('draws a table with its alignment, inside a region that scrolls sideways', () => {
     const root = draw('| Vendor | Total |\n|:--|--:|\n| Acme \\| Co | **1,200.00** |\n| B_C_D | 5 |');

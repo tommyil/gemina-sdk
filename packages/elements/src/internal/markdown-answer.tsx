@@ -187,7 +187,38 @@ function parserOptions(ownDirection: boolean): ParserOptions {
 const OWN_DIRECTION_OPTIONS = parserOptions(true);
 const GIVEN_DIRECTION_OPTIONS = parserOptions(false);
 
+/**
+ * The most table cells one answer may ask for. The parser pads every row of a
+ * table to its header's width, so about 1,500 characters can ask for 65,536
+ * cells and hold the host page for seconds. A real answer's table is some
+ * hundreds of cells.
+ */
+const MOST_TABLE_CELLS = 5000;
+const COLUMN_BAR = '|';
+
+/**
+ * No table in `text` can have more cells than this: every line that is not
+ * blank, as wide as the line with the most bars. Zero when no line has a bar,
+ * and so no table.
+ */
+function tableCellsAtMost(text: string): number {
+  let lines = 0;
+  let mostBars = 0;
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    lines += 1;
+    mostBars = Math.max(mostBars, line.split(COLUMN_BAR).length - 1);
+  }
+  return mostBars === 0 ? 0 : lines * (mostBars + 1);
+}
+
 function parse(text: string, ownDirection: boolean): React.ReactNode | undefined {
+  if (tableCellsAtMost(text) > MOST_TABLE_CELLS) {
+    console.warn(
+      `[gemina-chat] A markdown answer could hold a table of more than ${MOST_TABLE_CELLS} cells and is shown as plain text.`,
+    );
+    return undefined;
+  }
   try {
     return compiler(text, ownDirection ? OWN_DIRECTION_OPTIONS : GIVEN_DIRECTION_OPTIONS);
   } catch (error) {

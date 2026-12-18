@@ -200,7 +200,8 @@ the page draws:
 - No `id`, `class`, event handler or form control comes from an answer.
 - Headings are drawn small (`h3`, `h4`), whatever level the answer used.
 
-A wide table scrolls sideways inside its bubble. Each paragraph, list and
+A wide table scrolls sideways inside its bubble. An answer that could hold a
+table of more than 5,000 cells is shown as plain text. Each paragraph, list and
 table finds its own direction, so a Hebrew paragraph and an English one in the
 same answer both read the right way; with `dir="rtl"` or `dir="ltr"` your
 choice holds for every block. Code is always left to right. A bold or italic
