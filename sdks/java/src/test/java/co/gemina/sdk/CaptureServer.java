@@ -98,10 +98,16 @@ final class CaptureServer implements AutoCloseable {
         return new CaptureServer(responder);
     }
 
-    /** Answers 200 with each of {@code bodies} in turn. A request beyond them is not answered, so its call fails. */
+    /**
+     * Answers 200 with each of {@code bodies} in turn. A request beyond them
+     * is recorded too, and refused with a 500 whose body names it.
+     */
     static CaptureServer answering(String... bodies) throws IOException {
         Iterator<String> queue = Arrays.asList(bodies).iterator();
-        return start(request -> new Response(200, queue.next()));
+        return start(request -> queue.hasNext()
+                ? new Response(200, queue.next())
+                : new Response(500, "{\"detail\":\"unexpected request " + request.method + " " + request.path
+                        + ": all " + bodies.length + " scripted replies were already used\"}"));
     }
 
     /**
