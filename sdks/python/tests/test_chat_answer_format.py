@@ -17,6 +17,8 @@ import httpx
 
 from gemina import ChatQueryInDTO, GeminaClient
 
+from scripted_transport import answer_with
+
 BASE_URL = "http://localhost:1"
 SESSION_ID = "5b0c7d1e-3f2a-4c69-9d18-7a6e4b2c1f03"
 
@@ -86,15 +88,9 @@ def _answer(**changes: Any) -> Dict[str, Any]:
 
 def _client_answering(bodies: List[Dict[str, Any]], sent: List[httpx.Request]) -> GeminaClient:
     """An API-key client whose transport records each request and answers 200
-    with the next JSON body."""
-    queue = [json.dumps(body) for body in bodies]
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return httpx.Response(200, content=queue.pop(0), headers={"Content-Type": "application/json"})
-
+    with the next body, encoded as JSON."""
     client = GeminaClient("test-api-key", base_url=BASE_URL)
-    client.api_client.rest_client.pool_manager = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    answer_with(client, [json.dumps(body) for body in bodies], sent)
     return client
 
 
