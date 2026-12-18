@@ -4,9 +4,10 @@ export { GeminaTokenManager } from './token-manager';
 export type { FetchTokenResult, GeminaTokenManagerOptions } from './token-manager';
 
 // Chat UI (React — also available as `@gemina/elements/chat`).
-export { GeminaChat } from './chat';
+export { GeminaChat, GeminaChatAnswer } from './chat';
 export type {
   GeminaChatProps,
+  GeminaChatAnswerProps,
   GeminaChatTheme,
   GeminaChatDirection,
   GeminaChatAnswerFormat,

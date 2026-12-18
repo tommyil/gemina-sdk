@@ -208,6 +208,40 @@ MIT) is built into this package at one pinned version. Installing the package
 adds nothing else to your dependency tree. It adds about 40 kB (gzip) to a
 bundle that imports `<GeminaChat>`.
 
+### One answer outside the widget: `<GeminaChatAnswer>`
+
+A page that shows answers without the widget, such as a saved conversation
+read back from `GET /v1/chat/sessions/{id}`, draws each one with
+`<GeminaChatAnswer>`. It applies the same rules as the widget.
+
+```tsx
+import { GeminaChatAnswer } from "@gemina/elements";
+
+{transcript.messages.map((message) =>
+  message.role === "assistant" ? (
+    <GeminaChatAnswer
+      key={message.turnIndex}
+      text={message.content}
+      format={message.answerFormat}
+    />
+  ) : (
+    <p key={message.turnIndex}>{message.content}</p>
+  ),
+)}
+```
+
+| Prop | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `text` | `string` | required | `answer` of a chat response, or `content` of a transcript message. |
+| `format` | `string \| null` | — | The `answerFormat` that came with the text. Drawn as markdown only when it is `"markdown"`; anything else is shown as it is. |
+| `dir` | `"ltr" \| "rtl" \| "auto"` | `"auto"` | `"auto"`: each paragraph, list and table finds its own direction. |
+| `className` | `string` | — | Extra class(es) on the root. |
+
+It takes its font and text colour from your page. Table rules and muted text
+follow that text colour, so it suits a light and a dark page; set
+`--gemina-chat-border`, `--gemina-chat-muted` and `--gemina-chat-accent`
+around it to choose them yourself.
+
 ### Conversation memory
 
 The widget keeps conversation memory automatically. The first message starts

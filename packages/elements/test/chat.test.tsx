@@ -3,7 +3,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GeminaChat } from '../src/chat';
+import { GeminaChat, GeminaChatAnswer } from '../src/chat';
 import { GeminaTokenManager } from '../src/token-manager';
 
 const { chatQuery, deleteChatSession, withSessionToken } = vi.hoisted(() => {
@@ -655,5 +655,46 @@ describe('GeminaChat — suggestions and request lifecycle', () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
     expect(onRequestStarted).toHaveBeenCalledTimes(2);
     expect(chatQuery).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('GeminaChatAnswer — one answer outside the widget', () => {
+  it('draws a stored markdown answer the way the widget does, with the stylesheet in place', () => {
+    document.head.querySelectorAll('style[data-gemina-chat]').forEach((style) => style.remove());
+
+    const { container } = render(
+      <GeminaChatAnswer text={'Total: **4,200**\n\n| A |\n|--|\n| 1 |\n\n![x](https://t.example/p.png)'} format="markdown" />,
+    );
+
+    expect(container.querySelector('strong')?.textContent).toBe('4,200');
+    expect(container.querySelector('.gemina-chat__md-table table')).not.toBeNull();
+    expect(container.querySelector('img, a')).toBeNull();
+    expect(document.head.querySelectorAll('style[data-gemina-chat]')).toHaveLength(1);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toBe('gemina-chat-answer');
+    expect(root.getAttribute('dir')).toBe('auto');
+  });
+
+  it.each([['plain'], [null], [undefined], ['html']])(
+    'shows the text as it is when the format is %s',
+    (format) => {
+      const { container } = render(<GeminaChatAnswer text={'SKU **A_1** costs 5 * 3'} format={format} />);
+
+      const root = container.firstElementChild as HTMLElement;
+      expect(root.textContent).toBe('SKU **A_1** costs 5 * 3');
+      expect(root.classList.contains('gemina-chat-answer--plain')).toBe(true);
+      expect(root.querySelector('strong')).toBeNull();
+    },
+  );
+
+  it('a fixed direction holds for every block, and a class name is added', () => {
+    const { container } = render(
+      <GeminaChatAnswer text={'Hello\n\n- item'} format="markdown" dir="rtl" className="mine" />,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.getAttribute('dir')).toBe('rtl');
+    expect(root.classList.contains('mine')).toBe(true);
+    expect(root.querySelector('[dir="auto"]')).toBeNull();
   });
 });

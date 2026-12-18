@@ -10,7 +10,7 @@
  * SSR-safe: no `window`/`document` access at import time; styles are
  * injected on mount.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from 'react';
 import type * as React from 'react';
 import { GeminaClient } from '@gemina/sdk';
 import type { ChatQueryOutDTO } from '@gemina/sdk';
@@ -386,6 +386,19 @@ const CHAT_CSS = `
 .gemina-chat__msg--markdown {
   white-space: normal;
 }
+.gemina-chat-answer {
+  overflow-wrap: break-word;
+}
+.gemina-chat-answer--plain {
+  white-space: pre-wrap;
+}
+.gemina-chat__md {
+  /* Inside <GeminaChat> these are the widget's own tokens. <GeminaChatAnswer>
+     stands alone in a host page: without the tokens, the rules follow the
+     host's text colour, so they suit a light and a dark page alike. */
+  --gemina-chat-md-rule: var(--gemina-chat-border, color-mix(in srgb, currentColor 20%, transparent));
+  --gemina-chat-md-muted: var(--gemina-chat-muted, color-mix(in srgb, currentColor 65%, transparent));
+}
 .gemina-chat__md > div > :first-child {
   margin-top: 0;
 }
@@ -408,7 +421,7 @@ const CHAT_CSS = `
   line-height: 1.35;
 }
 .gemina-chat__md h4 {
-  color: var(--gemina-chat-muted);
+  color: var(--gemina-chat-md-muted);
 }
 .gemina-chat__md ul,
 .gemina-chat__md ol {
@@ -425,14 +438,14 @@ const CHAT_CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
   padding: 1px 4px;
-  border: 1px solid var(--gemina-chat-border);
+  border: 1px solid var(--gemina-chat-md-rule);
   border-radius: 4px;
   overflow-wrap: anywhere;
 }
 .gemina-chat__md pre {
   overflow-x: auto;
   padding: 8px 10px;
-  border: 1px solid var(--gemina-chat-border);
+  border: 1px solid var(--gemina-chat-md-rule);
   border-radius: 6px;
   white-space: pre;
 }
@@ -444,19 +457,19 @@ const CHAT_CSS = `
 .gemina-chat__md blockquote {
   margin-inline: 0;
   padding-inline-start: 10px;
-  border-inline-start: 2px solid var(--gemina-chat-border);
-  color: var(--gemina-chat-muted);
+  border-inline-start: 2px solid var(--gemina-chat-md-rule);
+  color: var(--gemina-chat-md-muted);
 }
 .gemina-chat__md hr {
   margin: 10px 0;
   border: 0;
-  border-top: 1px solid var(--gemina-chat-border);
+  border-top: 1px solid var(--gemina-chat-md-rule);
 }
 .gemina-chat__md-table {
   overflow-x: auto;
 }
 .gemina-chat__md-table:focus-visible {
-  outline: 2px solid var(--gemina-chat-accent);
+  outline: 2px solid var(--gemina-chat-accent, currentColor);
   outline-offset: 2px;
 }
 .gemina-chat__md table {
@@ -481,7 +494,7 @@ const CHAT_CSS = `
   border-bottom: 1px solid currentColor;
 }
 .gemina-chat__md td {
-  border-bottom: 1px solid var(--gemina-chat-border);
+  border-bottom: 1px solid var(--gemina-chat-md-rule);
 }
 .gemina-chat__md tbody tr:last-child td {
   border-bottom: 0;
@@ -651,6 +664,60 @@ function ensureStylesInjected(): void {
   style.setAttribute(STYLE_ATTR, VERSION);
   style.textContent = CHAT_CSS;
   document.head.appendChild(style);
+}
+
+export interface GeminaChatAnswerProps {
+  /**
+   * The answer text: `answer` of a chat response, or `content` of a
+   * transcript message.
+   */
+  text: string;
+  /**
+   * The `answerFormat` that came with the text. Drawn as markdown only when
+   * this is `"markdown"`; anything else (`"plain"`, `null`, a missing value, a
+   * format this version does not know) is shown as it is.
+   */
+  format?: string | null;
+  /**
+   * Text direction (default `"auto"`: each paragraph, list and table finds
+   * its own). `"ltr"` or `"rtl"` holds for the whole answer.
+   */
+  dir?: GeminaChatDirection;
+  /** Extra class name(s) for the root element. */
+  className?: string;
+}
+
+/**
+ * One chat answer, drawn the way `<GeminaChat>` draws it: for a page that
+ * shows answers outside the widget, such as a saved conversation read back
+ * from `GET /v1/chat/sessions/{id}`.
+ *
+ * ```tsx
+ * <GeminaChatAnswer text={message.content} format={message.answerFormat} />
+ * ```
+ *
+ * The same rules hold as in the widget: a markdown answer draws no image, no
+ * link and no HTML, whatever its text holds. Colours follow the host page's
+ * text colour unless the `--gemina-chat-*` variables are set around it.
+ */
+export function GeminaChatAnswer(props: GeminaChatAnswerProps): React.JSX.Element {
+  const { text, format, dir = 'auto', className } = props;
+  // Before the first paint, so a table is never seen unstyled. Not run on the
+  // server: the stylesheet is injected in the browser only, as in <GeminaChat>.
+  useInsertionEffect(ensureStylesInjected, []);
+  const markdown = format === MARKDOWN_ANSWER;
+  return (
+    <div
+      className={
+        'gemina-chat-answer' +
+        (markdown ? '' : ' gemina-chat-answer--plain') +
+        (className ? ` ${className}` : '')
+      }
+      dir={dir}
+    >
+      {markdown ? <MarkdownAnswer text={text} ownDirection={dir === 'auto'} /> : text}
+    </div>
+  );
 }
 
 /**
