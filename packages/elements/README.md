@@ -203,7 +203,10 @@ the page draws:
 A wide table scrolls sideways inside its bubble. Each paragraph, list and
 table finds its own direction, so a Hebrew paragraph and an English one in the
 same answer both read the right way; with `dir="rtl"` or `dir="ltr"` your
-choice holds for every block. Code is always left to right.
+choice holds for every block. Code is always left to right. A bold or italic
+run and the text of a table cell each read by their own first letter, and left
+to right when they hold none, so an amount such as `1 200` keeps its order
+inside a Hebrew sentence or table.
 
 The markdown parser ([markdown-to-jsx](https://github.com/quantizor/markdown-to-jsx),
 MIT) is built into this package at one pinned version. Installing the package

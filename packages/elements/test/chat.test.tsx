@@ -632,7 +632,10 @@ describe('GeminaChat — direction handling', () => {
     await sendMessage('שלום');
 
     const bold = await screen.findByText('world');
-    expect(bold.closest('.gemina-chat__md')?.querySelector('[dir="auto"]')).toBeNull();
+    // No block finds its own direction: the host's choice holds for each.
+    expect(bold.closest('.gemina-chat__md')?.querySelector('p[dir], ul[dir], li[dir]')).toBeNull();
+    // A bold run still reads by its own letters inside its block.
+    expect(bold.style.unicodeBidi).toBe('plaintext');
   });
 
   it('an explicit dir prop wins over auto-detection', async () => {

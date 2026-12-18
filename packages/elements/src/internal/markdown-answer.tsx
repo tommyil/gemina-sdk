@@ -58,6 +58,18 @@ const DRAWN_TAG: Readonly<Record<string, string>> = {
  */
 const OWN_DIRECTION = new Set(['p', 'ul', 'ol', 'h3', 'h4', 'blockquote']);
 /**
+ * A marked run stands apart from the sentence around it and reads by its own
+ * first letter, or left to right when it holds none. Without this a Hebrew
+ * sentence shows the bold amount "1 200" as "200 1".
+ *
+ * Done in CSS and not with `dir="auto"` or `<bdi>`: the block around the run
+ * finds its own direction from its text, and that search skips an element
+ * with a `dir` and every `<bdi>`. A paragraph that opens with a bold Hebrew
+ * word would turn left to right, and a Hebrew table would change sides.
+ */
+const APART_FROM_ITS_SENTENCE = new Set(['strong', 'em', 'del']);
+const READS_BY_ITS_OWN_LETTERS = { unicodeBidi: 'plaintext' } as const;
+/**
  * Markdown's column alignment, as the side of the reading direction: a column
  * of numbers marked "right" ends up on the left in a Hebrew table.
  */
@@ -83,6 +95,9 @@ function chosenProps(tag: string, props: ParserProps, ownDirection: boolean): Re
     chosen.dir = 'ltr';
   } else if (ownDirection && OWN_DIRECTION.has(tag)) {
     chosen.dir = 'auto';
+  }
+  if (APART_FROM_ITS_SENTENCE.has(tag)) {
+    chosen.style = READS_BY_ITS_OWN_LETTERS;
   }
   if (tag === 'th' || tag === 'td') {
     const align = (props?.style as { textAlign?: unknown } | undefined)?.textAlign;
@@ -121,7 +136,18 @@ function chosenElementCreator(ownDirection: boolean): CreateChosenElement {
     if (drawn === undefined) {
       return wordsOnly(tag, props, children);
     }
-    const element = createElement(drawn, chosenProps(drawn, props, ownDirection), ...children);
+    const chosen = chosenProps(drawn, props, ownDirection);
+    if (drawn === 'th' || drawn === 'td') {
+      // What a cell holds reads by its own letters too: "1 200" and
+      // "1 200 ILS" keep their order in a Hebrew table. The cell itself keeps
+      // the table's direction, so the column stays on its side.
+      return createElement(
+        drawn,
+        chosen,
+        createElement('span', { style: READS_BY_ITS_OWN_LETTERS }, ...children),
+      );
+    }
+    const element = createElement(drawn, chosen, ...children);
     if (drawn !== 'table') {
       return element;
     }

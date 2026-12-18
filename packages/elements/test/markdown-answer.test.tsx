@@ -30,9 +30,23 @@ function expectOnlyChosenMarkup(root: HTMLElement): void {
         expect(attribute.value).toMatch(/^gemina-chat__md(-[a-z]+)?$/);
       }
       if (attribute.name === 'style') {
-        expect(attribute.value).toMatch(/^text-align: (start|end|center);?$/);
+        expect(attribute.value).toMatch(/^(text-align: (start|end|center)|unicode-bidi: plaintext);?$/);
       }
     }
+  }
+}
+
+/**
+ * A block with `dir="auto"` finds its direction from its text, and skips an
+ * element that has a `dir` and every `<bdi>`. Only code may be skipped: it is
+ * left to right by itself.
+ */
+function expectNothingHiddenFromDirectionSearch(root: HTMLElement): void {
+  expect(root.querySelector('bdi')).toBeNull();
+  for (const skipped of Array.from(root.querySelectorAll('[dir="auto"] [dir]'))) {
+    const tag = skipped.tagName.toLowerCase();
+    const isBlockOfItsOwn = ['p', 'ul', 'ol', 'h3', 'h4', 'blockquote', 'div'].includes(tag);
+    expect(isBlockOfItsOwn || tag === 'code' || tag === 'pre', `<${tag} dir>`).toBe(true);
   }
 }
 
@@ -94,6 +108,41 @@ describe('MarkdownAnswer: ordinary answers', () => {
     expect(root.textContent).toContain('Total: 1,200 ILS');
     expect(root.textContent).toContain('Paid: 0');
     expectOnlyChosenMarkup(root);
+  });
+
+  it('gives what a cell holds its own direction, and leaves the cell on the table\'s side', () => {
+    // In a Hebrew table a browser shows a bare "1 200" as "200 1", and
+    // "1 200 ILS" as "ILS 200 1", unless the cell's text stands apart.
+    const root = draw('| ספק | סכום |\n|:--|--:|\n| אקמה | 1 200 |\n| בטא | **1 200** |\n| גמא | 1 200 ILS |');
+
+    const cells = Array.from(root.querySelectorAll('th, td'));
+    expect(cells).toHaveLength(8);
+    for (const cell of cells) {
+      expect(cell.children).toHaveLength(1);
+      const held = cell.firstElementChild as HTMLElement;
+      expect(held.tagName).toBe('SPAN');
+      expect(held.style.unicodeBidi).toBe('plaintext');
+      expect(held.textContent).toBe(cell.textContent);
+    }
+    expect((root.querySelector('td span strong') as HTMLElement).style.unicodeBidi).toBe('plaintext');
+    expectNothingHiddenFromDirectionSearch(root);
+    expectOnlyChosenMarkup(root);
+  });
+
+  it('sets a bold, italic or struck run apart from the sentence around it', () => {
+    const root = draw('הסכום הוא **1 200** ולא *1 500* או ~~1 900~~');
+
+    for (const tag of ['strong', 'em', 'del']) {
+      expect((root.querySelector(tag) as HTMLElement).style.unicodeBidi).toBe('plaintext');
+    }
+    expectNothingHiddenFromDirectionSearch(root);
+  });
+
+  it('a paragraph that opens with a bold Hebrew word still finds its direction from it', () => {
+    const root = draw('**סיכום**');
+
+    expect(root.querySelector('p')?.getAttribute('dir')).toBe('auto');
+    expectNothingHiddenFromDirectionSearch(root);
   });
 
   it('keeps inline code left to right inside a Hebrew sentence', () => {

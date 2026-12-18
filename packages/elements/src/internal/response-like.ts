@@ -45,11 +45,24 @@ export interface ErrorEnvelope {
 }
 
 /**
+ * The JSON body of an error response, or `undefined` when there is none to
+ * read (not JSON, empty, or already consumed). The fetch body can be read
+ * once, so a clone is read and the response is left for the next reader.
+ */
+async function readJsonBody(response: ResponseLike): Promise<unknown> {
+  try {
+    const source = typeof response.clone === 'function' ? response.clone() : response;
+    return typeof source.json === 'function' ? await source.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Read what the backend actually sent on an error. Only the HTTP status and
  * the stable `errors[0].error_code` / `description` are reliable across
  * environments — production strips `errors[0].detail`, so we never touch it.
- * The fetch body can be read once, so we clone defensively; if that fails
- * (non-JSON, empty, or already consumed) the status still stands.
+ * When the body cannot be read the status still stands.
  */
 export async function readErrorEnvelope(error: unknown): Promise<ErrorEnvelope> {
   const response = getResponseLike(error);
@@ -62,13 +75,7 @@ export async function readErrorEnvelope(error: unknown): Promise<ErrorEnvelope> 
     return info;
   }
 
-  let body: unknown;
-  try {
-    const source = typeof response.clone === 'function' ? response.clone() : response;
-    body = typeof source.json === 'function' ? await source.json() : undefined;
-  } catch {
-    body = undefined;
-  }
+  const body = await readJsonBody(response);
   if (body !== null && typeof body === 'object') {
     const errors = (body as { errors?: unknown }).errors;
     if (
@@ -104,13 +111,7 @@ export async function refusedUnknownField(error: unknown, field: string): Promis
   if (response?.status !== UNPROCESSABLE) {
     return false;
   }
-  let body: unknown;
-  try {
-    const source = typeof response.clone === 'function' ? response.clone() : response;
-    body = typeof source.json === 'function' ? await source.json() : undefined;
-  } catch {
-    return false;
-  }
+  const body = await readJsonBody(response);
   const detail = body !== null && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
   if (!Array.isArray(detail)) {
     return false;
