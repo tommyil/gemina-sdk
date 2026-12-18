@@ -162,11 +162,12 @@ import { GeminaChat } from "@gemina/elements";
 | `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | `"auto"` follows `prefers-color-scheme`. |
 | `dir` | `"ltr" \| "rtl" \| "auto"` | `"auto"` | `"auto"` flips the widget to RTL when the user's latest message contains Hebrew; bubbles also self-resolve via `dir="auto"`. |
 | `placeholder` | `string` | `"Ask about your documents…"` | Input placeholder. |
+| `answerFormat` | `"markdown" \| "plain"` | `"markdown"` | How answers are asked for. See [Answer format](#answer-format). |
 | `title` | `string` | — | Header text — your brand or assistant persona (`"Acme Invoices"`, `"Gemina's AI Rep"`). When set, the header is always visible. Tint the bar with `--gemina-chat-header-bg`. |
 | `intro` | `string` | — | Plain text centered in the empty conversation area until the first message — set expectations about what the assistant can see (e.g. `"Answers come from your indexed document data."`). Newlines split it into separately spaced paragraphs. |
 | `suggestedQuestions` | `readonly string[]` | — | Clickable questions sent through the normal message handler. Disabled while a request runs. |
 | `onRequestStarted` | `() => void` | — | Runs once when a user starts a message, including an explicit retry. |
-| `onAnswer` | `(answer: ChatQueryOutDTO) => void` | — | Runs after an answer is delivered. Hosts should check their server-side workflow state before marking completion. |
+| `onAnswer` | `(answer: ChatQueryOutDTO) => void` | — | Runs after an answer is delivered. Hosts should check their server-side workflow state before marking completion. `answer.answer` is the server's text as it came: markdown source when `answer.answerFormat` is `"markdown"`. |
 | `onRequestFailed` | `(error: unknown) => void` | — | Runs when that message fails. Internal authentication retries stay part of the same message. |
 | `onCitationClick` | `(documentId: string) => void` | — | Called when a citation chip is clicked. |
 | `className` | `string` | — | Extra class(es) on the root (handy for CSS-variable overrides). |
@@ -176,6 +177,36 @@ backend marks `confident: false` get a visually distinct low-confidence
 treatment. Enter sends, Shift+Enter inserts a newline. The message list is
 a `role="log"` live region with `aria-busy` while a reply is in flight, and
 the input and send button are ARIA-labelled.
+
+### Answer format
+
+By default the widget asks for answers in markdown and draws them: tables,
+lists, bold, code. Pass `answerFormat="plain"` to ask for plain text, shown as
+it is; the request is then the one the widget sent before it knew markdown.
+
+An answer is drawn as markdown only when the response says so
+(`answerFormat: "markdown"`, API 1.19.0 or later). Small talk and answers from
+an older API are plain, and are shown as they are: a plain answer holds
+document data as written, so `*` or `_` in it are not formatting.
+
+An answer quotes your users' documents, so its text decides nothing about what
+the page draws:
+
+- Raw HTML in an answer is shown as text.
+- No image is drawn. The page never fetches an address that an answer names.
+- No link is drawn. A link's words stay; its address is dropped.
+- No `id`, `class`, event handler or form control comes from an answer.
+- Headings are drawn small (`h3`, `h4`), whatever level the answer used.
+
+A wide table scrolls sideways inside its bubble. Each paragraph, list and
+table finds its own direction, so a Hebrew paragraph and an English one in the
+same answer both read the right way; with `dir="rtl"` or `dir="ltr"` your
+choice holds for every block. Code is always left to right.
+
+The markdown parser ([markdown-to-jsx](https://github.com/quantizor/markdown-to-jsx),
+MIT) is built into this package at one pinned version. Installing the package
+adds nothing else to your dependency tree. It adds about 40 kB (gzip) to a
+bundle that imports `<GeminaChat>`.
 
 ### Conversation memory
 
@@ -683,4 +714,5 @@ scope. Neither demo ever touches an API key.
 
 ## License
 
-MIT
+MIT. `<GeminaChat>` includes markdown-to-jsx (MIT); its notice is in
+[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).

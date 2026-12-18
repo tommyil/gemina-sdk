@@ -189,7 +189,11 @@ describe('GeminaChat — sending a message', () => {
     expect(token?.split('.')).toHaveLength(3);
     expect(baseUrl).toBe('https://api.example.test');
     expect(chatQuery).toHaveBeenCalledWith({
-      chatQueryInDTO: { message: 'How much did I spend at Acme?', endUserId: 'end-user-7' },
+      chatQueryInDTO: {
+        message: 'How much did I spend at Acme?',
+        endUserId: 'end-user-7',
+        answerFormat: 'markdown',
+      },
     });
 
     // Citation chips render and surface documentId on click.
@@ -241,6 +245,79 @@ describe('GeminaChat — sending a message', () => {
   });
 });
 
+describe('GeminaChat — answer format', () => {
+  it('asks for markdown and draws an answer the server says is markdown', async () => {
+    chatQuery.mockResolvedValueOnce(
+      answer('Total: **4,200 ILS**\n\n| Vendor | Total |\n|--|--:|\n| Acme | 4,200 |', {
+        answerFormat: 'markdown',
+      }),
+    );
+    renderChat();
+
+    await sendMessage('How much did I spend at Acme?');
+
+    const bold = await screen.findByText('4,200 ILS');
+    expect(bold.tagName).toBe('STRONG');
+    const bubble = bold.closest('.gemina-chat__msg--assistant');
+    expect(bubble?.classList.contains('gemina-chat__msg--markdown')).toBe(true);
+    expect(bubble?.querySelectorAll('td')).toHaveLength(2);
+    expect(chatQuery.mock.calls[0]?.[0].chatQueryInDTO.answerFormat).toBe('markdown');
+  });
+
+  it.each([
+    ['plain', { answerFormat: 'plain' }],
+    ['nothing (an API before 1.19.0)', {}],
+    ['a format this version does not know', { answerFormat: 'html' }],
+  ])('shows the answer as it is when the server says %s', async (_label, fields) => {
+    // A plain answer holds document data as it is: * and _ in it are not formatting.
+    chatQuery.mockResolvedValueOnce(answer('SKU **A_1** costs 5 * 3 <b>ILS</b>', fields));
+    renderChat();
+
+    await sendMessage('What does the SKU cost?');
+
+    const bubble = await screen.findByText('SKU **A_1** costs 5 * 3 <b>ILS</b>');
+    expect(bubble.classList.contains('gemina-chat__msg--markdown')).toBe(false);
+    expect(bubble.querySelector('strong, b, em')).toBeNull();
+  });
+
+  it('answerFormat="plain" sends the request this component always sent', async () => {
+    chatQuery.mockResolvedValueOnce(answer('Plain **as before**.', { answerFormat: 'plain' }));
+    renderChat({ answerFormat: 'plain', endUserId: 'end-user-7' });
+
+    await sendMessage('Anything?');
+
+    expect(await screen.findByText('Plain **as before**.')).toBeTruthy();
+    expect(chatQuery).toHaveBeenCalledWith({
+      chatQueryInDTO: { message: 'Anything?', endUserId: 'end-user-7' },
+    });
+  });
+
+  it('hands onAnswer the server answer unchanged, markdown text included', async () => {
+    const served = answer('**Bold**', { answerFormat: 'markdown' });
+    chatQuery.mockResolvedValueOnce(served);
+    const onAnswer = vi.fn();
+    renderChat({ onAnswer });
+
+    await sendMessage('Hi');
+
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith(served));
+  });
+
+  it('keeps the low-confidence note and the citations under a markdown answer', async () => {
+    chatQuery.mockResolvedValueOnce(
+      answer('- **one**\n- two', { answerFormat: 'markdown', confident: false, citations: ['doc-9'] }),
+    );
+    renderChat();
+
+    await sendMessage('List them');
+
+    const item = await screen.findByText('one');
+    const bubble = item.closest('.gemina-chat__msg--assistant');
+    expect(bubble?.querySelector('.gemina-chat__low-confidence-note')).not.toBeNull();
+    expect(screen.getByRole('button', { name: /doc-9/ })).toBeTruthy();
+  });
+});
+
 describe('GeminaChat — conversation sessions', () => {
   it('omits sessionId on the first turn and threads it back on the next', async () => {
     chatQuery
@@ -252,14 +329,14 @@ describe('GeminaChat — conversation sessions', () => {
     await screen.findByText('first');
     // First turn starts fresh: no sessionId sent.
     expect(chatQuery).toHaveBeenNthCalledWith(1, {
-      chatQueryInDTO: { message: 'turn one', endUserId: 'eu-1' },
+      chatQueryInDTO: { message: 'turn one', endUserId: 'eu-1', answerFormat: 'markdown' },
     });
 
     await sendMessage('turn two');
     await screen.findByText('second');
     // Follow-up carries the id returned by turn one — memory.
     expect(chatQuery).toHaveBeenNthCalledWith(2, {
-      chatQueryInDTO: { message: 'turn two', endUserId: 'eu-1', sessionId: 'sess-abc' },
+      chatQueryInDTO: { message: 'turn two', endUserId: 'eu-1', sessionId: 'sess-abc', answerFormat: 'markdown' },
     });
   });
 
@@ -279,7 +356,7 @@ describe('GeminaChat — conversation sessions', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     // The retry after the 404 carried NO sessionId (a brand-new conversation).
     expect(chatQuery).toHaveBeenNthCalledWith(3, {
-      chatQueryInDTO: { message: 'two', endUserId: undefined },
+      chatQueryInDTO: { message: 'two', endUserId: undefined, answerFormat: 'markdown' },
     });
 
     // And the following turn threads the NEW id from the recovery.
@@ -287,7 +364,7 @@ describe('GeminaChat — conversation sessions', () => {
     await sendMessage('three');
     await screen.findByText('third');
     expect(chatQuery).toHaveBeenNthCalledWith(4, {
-      chatQueryInDTO: { message: 'three', endUserId: undefined, sessionId: 'sess-new' },
+      chatQueryInDTO: { message: 'three', endUserId: undefined, sessionId: 'sess-new', answerFormat: 'markdown' },
     });
   });
 
@@ -317,7 +394,7 @@ describe('GeminaChat — conversation sessions', () => {
     await sendMessage('again');
     await screen.findByText('fresh start');
     expect(chatQuery).toHaveBeenLastCalledWith({
-      chatQueryInDTO: { message: 'again', endUserId: undefined },
+      chatQueryInDTO: { message: 'again', endUserId: undefined, answerFormat: 'markdown' },
     });
   });
 });
@@ -477,7 +554,7 @@ describe('GeminaChat — error states', () => {
     expect(screen.queryByText(/something went wrong/i)).toBeNull();
     expect(screen.getAllByText('flaky question')).toHaveLength(1);
     expect(chatQuery).toHaveBeenLastCalledWith({
-      chatQueryInDTO: { message: 'flaky question', endUserId: undefined },
+      chatQueryInDTO: { message: 'flaky question', endUserId: undefined, answerFormat: 'markdown' },
     });
   });
 
@@ -503,6 +580,16 @@ describe('GeminaChat — direction handling', () => {
     await sendMessage('כמה חשבוניות יש לי?');
     await screen.findByText('42');
     expect(root?.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('an explicit dir prop also holds inside a markdown answer', async () => {
+    chatQuery.mockResolvedValueOnce(answer('Hello **world**\n\n- item', { answerFormat: 'markdown' }));
+    renderChat({ dir: 'rtl' });
+
+    await sendMessage('שלום');
+
+    const bold = await screen.findByText('world');
+    expect(bold.closest('.gemina-chat__md')?.querySelector('[dir="auto"]')).toBeNull();
   });
 
   it('an explicit dir prop wins over auto-detection', async () => {

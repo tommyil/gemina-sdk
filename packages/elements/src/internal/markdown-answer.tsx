@@ -1,0 +1,189 @@
+/**
+ * Draws a chat answer that the server says is markdown.
+ *
+ * An answer quotes third-party documents, so nothing in it decides what the
+ * host page draws. The parser reads raw HTML as text, and every element it
+ * builds passes `createChosenElement`, which draws only the tags and
+ * attributes listed here: no image (the page never fetches an address an
+ * answer names), no link, no id, no class, no form control. Anything else is
+ * drawn as its words alone.
+ */
+import { createElement, memo, useMemo } from 'react';
+import type * as React from 'react';
+import { compiler } from 'markdown-to-jsx';
+
+const TABLE_REGION_CLASS = 'gemina-chat__md-table';
+const TABLE_REGION_LABEL = 'Table';
+
+/** Parser tag -> the tag drawn. Headings stay small: an answer is not a page. */
+const DRAWN_TAG: Readonly<Record<string, string>> = {
+  div: 'div',
+  p: 'p',
+  strong: 'strong',
+  b: 'strong',
+  em: 'em',
+  i: 'em',
+  del: 'del',
+  s: 'del',
+  code: 'code',
+  pre: 'pre',
+  ul: 'ul',
+  ol: 'ol',
+  li: 'li',
+  table: 'table',
+  thead: 'thead',
+  tbody: 'tbody',
+  tr: 'tr',
+  th: 'th',
+  td: 'td',
+  h1: 'h3',
+  h2: 'h3',
+  h3: 'h3',
+  h4: 'h4',
+  h5: 'h4',
+  h6: 'h4',
+  blockquote: 'blockquote',
+  hr: 'hr',
+  br: 'br',
+  sup: 'sup',
+  sub: 'sub',
+};
+
+/**
+ * Blocks that find their own direction, so a Hebrew paragraph and an English
+ * one in the same answer each read the right way. A list and a table decide
+ * once for all their items and cells: bullets and columns stay on one side.
+ * (A table's direction is set on the region around it, which also places the
+ * table on its starting side.)
+ */
+const OWN_DIRECTION = new Set(['p', 'ul', 'ol', 'h3', 'h4', 'blockquote']);
+/**
+ * Markdown's column alignment, as the side of the reading direction: a column
+ * of numbers marked "right" ends up on the left in a Hebrew table.
+ */
+const CELL_ALIGNMENT: Readonly<Record<string, string>> = {
+  left: 'start',
+  right: 'end',
+  center: 'center',
+};
+const UNCHECKED_BOX = '☐';
+const CHECKED_BOX = '☑';
+
+type ParserProps = Record<string, unknown> | null | undefined;
+
+function chosenProps(tag: string, props: ParserProps, ownDirection: boolean): Record<string, unknown> {
+  const chosen: Record<string, unknown> = {};
+  if (props?.key !== undefined && props.key !== null) {
+    chosen.key = props.key;
+  }
+  if (tag === 'pre') {
+    chosen.dir = 'ltr';
+  } else if (ownDirection && OWN_DIRECTION.has(tag)) {
+    chosen.dir = 'auto';
+  }
+  if (tag === 'th' || tag === 'td') {
+    const align = (props?.style as { textAlign?: unknown } | undefined)?.textAlign;
+    const side = typeof align === 'string' ? CELL_ALIGNMENT[align] : undefined;
+    if (side !== undefined) {
+      chosen.style = { textAlign: side };
+    }
+  }
+  if (tag === 'ol' && typeof props?.start === 'number') {
+    chosen.start = props.start;
+  }
+  return chosen;
+}
+
+/** What stands in for an element that is not drawn: its words, in a span. */
+function wordsOnly(tag: unknown, props: ParserProps, children: React.ReactNode[]): React.ReactNode {
+  const key = props?.key !== undefined && props.key !== null ? { key: props.key as React.Key } : {};
+  if (tag === 'img') {
+    return createElement('span', key, typeof props?.alt === 'string' ? props.alt : '');
+  }
+  if (tag === 'input') {
+    return createElement('span', key, props?.checked === true ? CHECKED_BOX : UNCHECKED_BOX);
+  }
+  return createElement('span', key, ...children);
+}
+
+type CreateChosenElement = (
+  tag: unknown,
+  props: ParserProps,
+  ...children: React.ReactNode[]
+) => React.ReactNode;
+
+function chosenElementCreator(ownDirection: boolean): CreateChosenElement {
+  return (tag, props, ...children) => {
+    const drawn = typeof tag === 'string' ? DRAWN_TAG[tag] : undefined;
+    if (drawn === undefined) {
+      return wordsOnly(tag, props, children);
+    }
+    const element = createElement(drawn, chosenProps(drawn, props, ownDirection), ...children);
+    if (drawn !== 'table') {
+      return element;
+    }
+    // A wide table scrolls inside the bubble; the region takes keyboard focus
+    // so it can be scrolled without a pointer.
+    return createElement(
+      'div',
+      {
+        key: element.key ?? undefined,
+        className: TABLE_REGION_CLASS,
+        tabIndex: 0,
+        role: 'region',
+        'aria-label': TABLE_REGION_LABEL,
+        ...(ownDirection ? { dir: 'auto' } : {}),
+      },
+      element,
+    );
+  };
+}
+
+type ParserOptions = Parameters<typeof compiler>[1];
+
+function parserOptions(ownDirection: boolean): ParserOptions {
+  return {
+    disableParsingRawHTML: true,
+    disableAutoLink: true,
+    forceBlock: true,
+    forceWrapper: true,
+    wrapper: 'div',
+    createElement: chosenElementCreator(ownDirection),
+  } as ParserOptions;
+}
+
+const OWN_DIRECTION_OPTIONS = parserOptions(true);
+const GIVEN_DIRECTION_OPTIONS = parserOptions(false);
+
+function parse(text: string, ownDirection: boolean): React.ReactNode | undefined {
+  try {
+    return compiler(text, ownDirection ? OWN_DIRECTION_OPTIONS : GIVEN_DIRECTION_OPTIONS);
+  } catch (error) {
+    // Last resort, around third-party parsing: a parser defect must not take
+    // the host page's React tree down with it. The answer is shown as plain
+    // text instead. The text itself is never logged.
+    console.warn(
+      '[gemina-chat] A markdown answer could not be parsed and is shown as plain text:',
+      error instanceof Error ? error.name : typeof error,
+    );
+    return undefined;
+  }
+}
+
+export interface MarkdownAnswerProps {
+  /** The answer, as markdown. */
+  text: string;
+  /**
+   * Whether each block finds its own direction from its text. False when the
+   * host fixed the widget's direction: its choice holds for every block.
+   */
+  ownDirection: boolean;
+}
+
+export const MarkdownAnswer = memo(function MarkdownAnswer({ text, ownDirection }: MarkdownAnswerProps) {
+  const parsed = useMemo(() => parse(text, ownDirection), [text, ownDirection]);
+  if (parsed === undefined) {
+    return <div className="gemina-chat__md-plain">{text}</div>;
+  }
+  return <div className="gemina-chat__md">{parsed}</div>;
+});

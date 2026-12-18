@@ -18,4 +18,9 @@ export default defineConfig({
   clean: true,
   target: 'es2020',
   external: ['react', 'react-dom', '@gemina/sdk'],
+  // The markdown parser behind <GeminaChat> answers is built into the output
+  // (a dev dependency, pinned to one exact version): installing the package
+  // adds nothing to the host's tree, and an upgrade of the parser is a
+  // release of this package, with its tests run against the new version.
+  noExternal: ['markdown-to-jsx'],
 });
