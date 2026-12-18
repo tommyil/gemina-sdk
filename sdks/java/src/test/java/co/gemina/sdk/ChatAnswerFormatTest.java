@@ -7,7 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 
@@ -71,7 +70,7 @@ class ChatAnswerFormatTest {
 
     @Test
     void aQueryThatAsksForMarkdownSendsAnswerFormatAndTheAnswerSaysItsFormat() throws Exception {
-        try (CaptureServer server = answering(MARKDOWN_ANSWER)) {
+        try (CaptureServer server = CaptureServer.answering(MARKDOWN_ANSWER)) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
 
             ChatQueryOutDTO reply = client.chat().chatQuery(new ChatQueryInDTO()
@@ -94,7 +93,7 @@ class ChatAnswerFormatTest {
 
     @Test
     void aQueryBuiltWithoutAnswerFormatSendsPlain() throws Exception {
-        try (CaptureServer server = answering(PLAIN_ANSWER)) {
+        try (CaptureServer server = CaptureServer.answering(PLAIN_ANSWER)) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
 
             ChatQueryOutDTO reply = client.chat().chatQuery(new ChatQueryInDTO().message("Total by vendor?"));
@@ -114,7 +113,7 @@ class ChatAnswerFormatTest {
         assertTrue(later.contains("\"answerFormat\":\"html\""));
         assertFalse(older.contains("answerFormat"));
 
-        try (CaptureServer server = answering(later, older)) {
+        try (CaptureServer server = CaptureServer.answering(later, older)) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
 
             ChatQueryOutDTO fromLater = client.chat().chatQuery(new ChatQueryInDTO().message("Total by vendor?"));
@@ -133,7 +132,7 @@ class ChatAnswerFormatTest {
 
     @Test
     void aTranscriptReadsEachMessageFormatMarkdownPlainNullAndAMissingKey() throws Exception {
-        try (CaptureServer server = answering(TRANSCRIPT)) {
+        try (CaptureServer server = CaptureServer.answering(TRANSCRIPT)) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
 
             ChatTranscriptOutDTO transcript = client.chat().getChatSession(UUID.fromString(SESSION_ID), null, null, null);
@@ -157,7 +156,7 @@ class ChatAnswerFormatTest {
 
     @Test
     void theConversationHelperDoesNotSetAnswerFormatSoItsTurnsSendPlain() throws Exception {
-        try (CaptureServer server = answering(PLAIN_ANSWER, PLAIN_ANSWER)) {
+        try (CaptureServer server = CaptureServer.answering(PLAIN_ANSWER, PLAIN_ANSWER)) {
             GeminaClient client = new GeminaClient("test-api-key", server.url());
             GeminaChatConversation chat = client.conversation("eu-1");
 
@@ -177,12 +176,6 @@ class ChatAnswerFormatTest {
             assertEquals("plain", first.getAnswerFormat());
             assertEquals(UUID.fromString(SESSION_ID), chat.getSessionId());
         }
-    }
-
-    /** A server that answers 200 with each body in turn. */
-    private static CaptureServer answering(String... bodies) throws Exception {
-        Iterator<String> queue = Arrays.asList(bodies).iterator();
-        return CaptureServer.start(request -> new CaptureServer.Response(200, queue.next()));
     }
 
     /** Compares the whole JSON object sent, key for key, whatever the order. */
