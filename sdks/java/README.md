@@ -333,6 +333,32 @@ data-retention window — or an explicit purge — removes it. The one-shot
 still there if you'd rather hold the id yourself; every response returns a
 `getSessionId()`.
 
+**Markdown answers (API 1.19.0).** An answer is plain text unless you ask for
+markdown (tables, lists, bold). Ask with `answerFormat` when your client
+renders markdown:
+
+```java
+ChatQueryOutDTO reply = client.chat().chatQuery(new ChatQueryInDTO()
+        .message("Total spend per vendor this year, as a table")
+        .answerFormat(ChatQueryInDTO.AnswerFormatEnum.MARKDOWN));
+
+if ("markdown".equals(reply.getAnswerFormat())) {
+    renderMarkdown(reply.getAnswer()); // your markdown renderer
+} else {
+    System.out.println(reply.getAnswer());
+}
+```
+
+Draw the answer as markdown only when the response's `getAnswerFormat()` says
+`markdown`. Check the response, not what you asked for: it can say `plain`
+when markdown was asked. A plain answer holds document data as it is, so a
+`*` or `_` in it is not formatting. The same holds for each message of a
+transcript (chat history, below): its `getAnswerFormat()` is `markdown` or
+`plain`, and it is null on user messages and on answers stored before API
+1.19.0, which are plain. `client.conversation()` does not set the format, so
+its answers are plain. For markdown in a multi-turn chat, call `chatQuery`
+with `answerFormat` and pass the `sessionId` yourself.
+
 ## Chat history
 
 Past conversations are kept as sessions you can list, reread, and purge:
