@@ -9,6 +9,72 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.22.0 — unreleased
+
+The chat answer format: ask for a markdown answer, and read which format an
+answer is in. Spec snapshot `gemina-1.19.0.json` (API 1.19.0).
+
+### Use this version only against API 1.19.0 or later
+
+**The Python, C#, Java and PHP clients send `answerFormat: "plain"` on every
+chat query that does not set the field, and an API older than 1.19.0 refuses
+a field it does not know.** Their generated models hold the spec's default
+and write it like a value the caller set, so the key also goes out on the
+conversation helper's turns. Against an older API every chat query from
+these four clients is refused. TypeScript does not send the key unless you
+set it.
+
+### Breaking (C#): three chat model constructors
+
+The generated C# models take every property as a constructor argument, in
+alphabetical order. `answerFormat` is now the first parameter of
+`ChatQueryInDTO`, which was `(endUserId, message, sessionId)` and is
+`(answerFormat, endUserId, message, sessionId)`. It is also the first of
+`ChatMessageOutDTO` and the second, after `answer`, of `ChatQueryOutDTO`.
+
+- **Binary:** an assembly compiled against an earlier SDK that constructs
+  any of the three fails at run time with this one until it is recompiled,
+  however it passed its arguments.
+- **Source:** after recompiling, a `ChatQueryInDTO` built with positional
+  arguments is wrong, and the build does not always say so.
+  `new ChatQueryInDTO(null, "text")` was a query with no end user. It still
+  compiles, and now throws `ArgumentNullException` when it runs: the null
+  lands on `answerFormat`, the text on `endUserId`, and `message` is left
+  out. Look at every positional construction rather than relying on the
+  build, and use named arguments, as the README's samples do:
+  `new ChatQueryInDTO(message: "text")`. Code that uses named arguments is
+  unaffected.
+- `ChatQueryOutDTO` and `ChatMessageOutDTO` are models the API returns, so
+  only code that builds one itself, a test double for example, is affected.
+  Use named arguments there too. Code that only reads responses is
+  unaffected.
+
+### Every language
+
+- **Ask for a markdown answer.** `ChatQueryInDTO`, the body of `chatQuery`
+  (`POST /chat/query`), has `answerFormat`: `plain`, the default, or
+  `markdown` (GitHub-flavoured markdown: tables, lists, bold) for a client
+  that renders it. See "Chat with your documents" in each README for a
+  sample.
+- **The answer says which format it is in.** `ChatQueryOutDTO`, the answer
+  of `chatQuery`, has `answerFormat`: `plain` or `markdown`. It can be
+  `plain` when markdown was asked. It is a string and not an enum, so a
+  value the API adds later is read as it was sent.
+- **So does each transcript message.** `ChatMessageOutDTO`, a message of
+  `getChatSession`, has `answerFormat`: `markdown` or `plain` on an answer,
+  and null on user messages and on answers stored before API 1.19.0, which
+  are plain. TypeScript reads the null as `undefined`.
+- **Draw `answer` as markdown only when the response's `answerFormat` says
+  `markdown`.** Check the response, not what you asked for. A plain answer
+  holds document data as it is, so a `*` or `_` in it is not formatting. The
+  same rule holds for a transcript message's `content`. An answer with no
+  format is plain: where the key is missing, C# reads null and TypeScript
+  `undefined`, and Python, Java and PHP read `plain`.
+- **The conversation helpers keep plain.** `client.conversation()` in each
+  language does not set `answerFormat`, so its answers are plain, as before.
+  For a markdown answer use the generated call, `chatQuery` with
+  `answerFormat`, and pass the `sessionId` yourself in a multi-turn chat.
+
 ## v0.21.0 — 2026-12-16
 
 When usage figures were last rebuilt, exact enterprise amounts and a time
