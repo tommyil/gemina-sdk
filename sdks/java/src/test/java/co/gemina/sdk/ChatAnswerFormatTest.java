@@ -178,8 +178,13 @@ class ChatAnswerFormatTest {
         }
     }
 
-    /** Compares the whole JSON object sent, key for key, whatever the order. */
+    /**
+     * Compares the whole JSON object sent, key for key, whatever the order. A
+     * body that is empty or not an object fails here: Gson reads an empty
+     * text as a JSON null, with no error.
+     */
     private static void assertBody(String expected, CaptureServer.Request request) {
-        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(request.bodyText()));
+        assertEquals(JsonParser.parseString(expected).getAsJsonObject(),
+                JsonParser.parseString(request.bodyText()).getAsJsonObject());
     }
 }

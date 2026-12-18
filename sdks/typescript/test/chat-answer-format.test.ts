@@ -69,11 +69,21 @@ const TRANSCRIPT = {
   ],
 };
 
+/** JSON.stringify gives undefined, and no error, for a value JSON cannot
+ *  hold (undefined, a function): refused here, where the fixture is encoded. */
+function toJson(body: unknown): string {
+  const json: string | undefined = JSON.stringify(body);
+  if (json === undefined) {
+    throw new TypeError(`a scripted reply cannot be encoded as JSON: ${String(body)}`);
+  }
+  return json;
+}
+
 /** An API-key client whose fetch records each request and answers 200 with
  *  the next body, encoded as JSON. */
 function clientAnswering(bodies: unknown[], sent: SentRequest[]): GeminaClient {
   return new GeminaClient('test-api-key', 'https://api.example.test', {
-    fetchApi: fetchAnswering(bodies.map((body) => JSON.stringify(body)), sent),
+    fetchApi: fetchAnswering(bodies.map(toJson), sent),
   });
 }
 
