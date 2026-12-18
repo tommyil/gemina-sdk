@@ -369,6 +369,10 @@ transcript (chat history, below): its `answer_format` is `markdown` or
 its answers are plain. For markdown in a multi-turn chat, call `chat_query`
 with `answer_format` and pass the `session_id` yourself.
 
+Render it safely: an answer quotes your documents. Use a markdown renderer
+that does not turn raw HTML, images or links from an answer into page
+elements.
+
 ## Chat history
 
 Past conversations are kept as sessions you can list, reread, and purge:

@@ -354,6 +354,10 @@ transcript (chat history, below): its `AnswerFormat` is `markdown` or
 its answers are plain. For markdown in a multi-turn chat, call
 `ChatQueryAsync` with `answerFormat` and pass the `sessionId` yourself.
 
+Render it safely: an answer quotes your documents. Use a markdown renderer
+that does not turn raw HTML, images or links from an answer into page
+elements.
+
 Build `ChatQueryInDTO` with named arguments, as above. Its constructor takes
 the properties in alphabetical order, so `answerFormat` is now its first
 parameter.

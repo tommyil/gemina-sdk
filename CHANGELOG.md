@@ -72,6 +72,9 @@ alphabetical order. `answerFormat` is now the first parameter of
   Java and PHP read `plain`, C# reads null and TypeScript `undefined`. On a
   transcript message a missing or null format reads as null in Python, C#,
   Java and PHP, and as `undefined` in TypeScript.
+- **Render a markdown answer safely.** An answer quotes your documents. Use
+  a markdown renderer that does not turn raw HTML, images or links from an
+  answer into page elements. (`@gemina/elements` draws none of them.)
 - **The conversation helpers keep plain.** `client.conversation()` in each
   language does not set `answerFormat`, so its answers are plain, as before.
   For a markdown answer use the generated call, `chatQuery` with
