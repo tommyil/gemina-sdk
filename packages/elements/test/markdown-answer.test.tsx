@@ -194,6 +194,26 @@ describe('MarkdownAnswer: ordinary answers', () => {
     expectNothingHiddenFromDirectionSearch(root);
   });
 
+  it('a list with blank lines between its items still finds its direction from them', () => {
+    // The parser wraps each such item in a paragraph. With a direction of its
+    // own, that paragraph would hide its text from the list.
+    const root = draw('1. ראשון\n\n2. שני\n\n   - פנימי');
+
+    expect(root.querySelector('ol')?.getAttribute('dir')).toBe('auto');
+    expect(root.querySelectorAll('ol > li > p')).toHaveLength(2);
+    expect(root.querySelector('ol > li > p[dir]')).toBeNull();
+    // A list inside an item is a list of its own.
+    expect(root.querySelector('ol > li > ul')?.getAttribute('dir')).toBe('auto');
+  });
+
+  it('a quote finds its direction from the paragraphs it holds', () => {
+    const root = draw('> ציטוט ראשון\n>\n> ציטוט שני');
+
+    expect(root.querySelector('blockquote')?.getAttribute('dir')).toBe('auto');
+    expect(root.querySelectorAll('blockquote > p').length).toBeGreaterThan(0);
+    expect(root.querySelector('blockquote > p[dir]')).toBeNull();
+  });
+
   it('a paragraph that opens with a bold Hebrew word still finds its direction from it', () => {
     const root = draw('**סיכום**');
 

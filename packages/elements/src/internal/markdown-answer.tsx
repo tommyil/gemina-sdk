@@ -8,7 +8,7 @@
  * answer names), no link, no id, no class, no form control. Anything else is
  * drawn as its words alone.
  */
-import { createElement, memo, useMemo } from 'react';
+import { cloneElement, createElement, isValidElement, memo, useMemo } from 'react';
 import type * as React from 'react';
 import { compiler } from 'markdown-to-jsx';
 
@@ -57,6 +57,31 @@ const DRAWN_TAG: Readonly<Record<string, string>> = {
  * table on its starting side.)
  */
 const OWN_DIRECTION = new Set(['p', 'ul', 'ol', 'h3', 'h4', 'blockquote']);
+/**
+ * A list item and a quote hold paragraphs and headings of their own (a list
+ * written with blank lines between its items; every quote). Those take the
+ * direction of the list or the quote: with one of their own they would hide
+ * their text from it, and a Hebrew list would keep its numbers on the left.
+ * A list inside an item stays a list of its own.
+ */
+const HOLDS_BLOCKS = new Set(['li', 'blockquote']);
+const TAKES_ITS_HOLDERS_DIRECTION = new Set(['p', 'h3', 'h4']);
+
+function withoutOwnDirection(child: React.ReactNode): React.ReactNode {
+  if (Array.isArray(child)) {
+    // The parser hands an element's children over as one list.
+    return child.map(withoutOwnDirection);
+  }
+  if (
+    isValidElement<{ dir?: string }>(child) &&
+    typeof child.type === 'string' &&
+    TAKES_ITS_HOLDERS_DIRECTION.has(child.type) &&
+    child.props.dir !== undefined
+  ) {
+    return cloneElement(child, { dir: undefined });
+  }
+  return child;
+}
 /**
  * A marked run stands apart from the sentence around it and reads by its own
  * first letter, or left to right when it holds none. Without this a Hebrew
@@ -147,7 +172,8 @@ function chosenElementCreator(ownDirection: boolean): CreateChosenElement {
         createElement('span', { style: READS_BY_ITS_OWN_LETTERS }, ...children),
       );
     }
-    const element = createElement(drawn, chosen, ...children);
+    const held = HOLDS_BLOCKS.has(drawn) ? children.map(withoutOwnDirection) : children;
+    const element = createElement(drawn, chosen, ...held);
     if (drawn !== 'table') {
       return element;
     }
