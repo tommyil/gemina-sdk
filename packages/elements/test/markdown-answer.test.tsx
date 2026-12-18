@@ -131,6 +131,15 @@ describe('MarkdownAnswer: ordinary answers', () => {
     expectOnlyChosenMarkup(root);
   });
 
+  it('draws an escaped character of a copied value as itself', () => {
+    // The chat is told to put a backslash before these in a value from a document.
+    const root = draw('Invoice INV\\[7\\] from A\\*B\\_C \\#1, see \\[note\\](x)');
+
+    expect(root.querySelector('p')?.textContent).toBe('Invoice INV[7] from A*B_C #1, see [note](x)');
+    expect(root.querySelector('a, em, strong, h3')).toBeNull();
+    expectOnlyChosenMarkup(root);
+  });
+
   it('draws a single line as a paragraph and leaves lone * and _ alone', () => {
     const root = draw('5 * 3 * 2 for snake_case_name');
 
