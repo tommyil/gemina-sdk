@@ -24,6 +24,7 @@ import {
   type UploadExtractionTypeEnum,
   WebhooksApi,
 } from '../src/index';
+import { fetchAnswering, type SentRequest } from './scripted-fetch';
 
 const CORRELATION_ID = 'corr-123';
 
@@ -1095,25 +1096,12 @@ const USAGE_SUMMARY_BODY =
   '"dataRefreshedAt":"2026-12-15T21:19:52.214325"}';
 
 describe('spec 1.18.0 on the wire', () => {
-  interface SentRequest {
-    url: URL;
-    method?: string;
-    authorization: string | null;
-  }
-
   /** A session-token client (the account-login JWT) whose fetch records each
    *  request and answers 200 with the next JSON body. */
   function sessionClientAnswering(bodies: string[], sent: SentRequest[]): GeminaClient {
-    const queue = [...bodies];
-    const fetchApi = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      sent.push({
-        url: new URL(String(url)),
-        method: init?.method,
-        authorization: new Headers(init?.headers).get('Authorization'),
-      });
-      return new Response(queue.shift(), { status: 200, headers: { 'Content-Type': 'application/json' } });
-    };
-    return GeminaClient.withSessionToken('account-login-jwt', 'https://api.example.test', { fetchApi });
+    return GeminaClient.withSessionToken('account-login-jwt', 'https://api.example.test', {
+      fetchApi: fetchAnswering(bodies, sent),
+    });
   }
 
   it('the usage summary reads the refresh time, and null or a missing key as undefined', async () => {
@@ -1132,7 +1120,7 @@ describe('spec 1.18.0 on the wire', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].method).toBe('GET');
     expect(sent[0].url.href).toBe('https://api.example.test/api/v1/enterprise/me/usage');
-    expect(sent[0].authorization).toBe('Bearer account-login-jwt');
+    expect(sent[0].headers.get('Authorization')).toBe('Bearer account-login-jwt');
     const refreshedAt = usage.dataRefreshedAt as Date;
     expect(refreshedAt).toBeInstanceOf(Date);
     // The generated model does `new Date(wire)`, and the wire value has no

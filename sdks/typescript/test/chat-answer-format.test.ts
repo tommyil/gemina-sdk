@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ChatQueryInDTOAnswerFormatEnum, GeminaClient } from '../src';
+import { fetchAnswering, type SentRequest } from './scripted-fetch';
 
 /**
  * What spec 1.19.0 changed for callers, sent and read through a GeminaClient
@@ -68,27 +69,12 @@ const TRANSCRIPT = {
   ],
 };
 
-interface SentRequest {
-  url: string;
-  method?: string;
-  apiKey: string | null;
-  body: string | undefined;
-}
-
 /** An API-key client whose fetch records each request and answers 200 with
- *  the next JSON body. */
+ *  the next body, encoded as JSON. */
 function clientAnswering(bodies: unknown[], sent: SentRequest[]): GeminaClient {
-  const queue = bodies.map((body) => JSON.stringify(body));
-  const fetchApi = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    sent.push({
-      url: String(url),
-      method: init?.method,
-      apiKey: new Headers(init?.headers).get('X-API-Key'),
-      body: init?.body == null ? undefined : String(init.body),
-    });
-    return new Response(queue.shift(), { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-  return new GeminaClient('test-api-key', 'https://api.example.test', { fetchApi });
+  return new GeminaClient('test-api-key', 'https://api.example.test', {
+    fetchApi: fetchAnswering(bodies.map((body) => JSON.stringify(body)), sent),
+  });
 }
 
 describe('spec 1.19.0 on the wire: the chat answer format', () => {
@@ -101,7 +87,11 @@ describe('spec 1.19.0 on the wire: the chat answer format', () => {
     });
 
     expect(sent).toHaveLength(1);
-    expect([sent[0].method, sent[0].url, sent[0].apiKey]).toEqual(['POST', QUERY_URL, 'test-api-key']);
+    expect([sent[0].method, sent[0].url.href, sent[0].headers.get('X-API-Key')]).toEqual([
+      'POST',
+      QUERY_URL,
+      'test-api-key',
+    ]);
     expect(sent[0].body).toContain('"answerFormat":"markdown"');
     expect(JSON.parse(sent[0].body as string)).toStrictEqual({ message: 'Total by vendor?', answerFormat: 'markdown' });
     // The generated constants are the same strings.
@@ -146,7 +136,7 @@ describe('spec 1.19.0 on the wire: the chat answer format', () => {
 
     const transcript = await client.chat.getChatSession({ sessionId: SESSION_ID });
 
-    expect([sent[0].method, sent[0].url]).toEqual([
+    expect([sent[0].method, sent[0].url.href]).toEqual([
       'GET',
       `https://api.example.test/api/v1/chat/sessions/${SESSION_ID}`,
     ]);
@@ -170,7 +160,7 @@ describe('spec 1.19.0 on the wire: the chat answer format', () => {
     const first = await chat.send('Total by vendor?');
     await chat.send('And the largest invoice?');
 
-    expect(sent.map((request) => [request.method, request.url])).toEqual([
+    expect(sent.map((request) => [request.method, request.url.href])).toEqual([
       ['POST', QUERY_URL],
       ['POST', QUERY_URL],
     ]);
