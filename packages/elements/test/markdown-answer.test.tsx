@@ -72,12 +72,37 @@ describe('MarkdownAnswer: a table too large to draw', () => {
     }
   });
 
+  it.each([
+    ['carriage returns for line ends', giant.replace(/\n/g, '\r')],
+    ['Windows line ends', giant.replace(/\n/g, '\r\n')],
+    ['rows of non-breaking spaces', header + '\u00a0\n'.repeat(256)],
+    ['blank lines between the rows', header + 'x\n\n'.repeat(256)],
+    ['Unicode line separators', giant.replace(/\n/g, '\u2028')],
+  ])('is not drawn with %s either', (_label, text) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const root = draw(text);
+
+      expect(root.querySelectorAll('*').length).toBeLessThan(10);
+      expect(root.querySelector('.gemina-chat__md-plain')).not.toBeNull();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('still draws a large ordinary table', () => {
     const rows = Array.from({ length: 120 }, (_, i) => `| v${i} | ${i} | a | b | c | d | e | f |`).join('\n');
     const root = draw(`| A | B | C | D | E | F | G | H |\n|--|--|--|--|--|--|--|--|\n${rows}`);
 
     expect(root.querySelectorAll('tbody tr')).toHaveLength(120);
     expect(root.querySelectorAll('td')).toHaveLength(960);
+  });
+
+  it('still draws a long answer in prose that holds a small table', () => {
+    const prose = Array.from({ length: 150 }, (_, i) => `Line ${i}.`).join('\r\n\r\n');
+    const root = draw(`${prose}\r\n\r\n| A | B |\r\n|--|--|\r\n| 1 | 2 |`);
+
+    expect(root.querySelectorAll('td')).toHaveLength(2);
   });
 });
 

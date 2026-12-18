@@ -195,21 +195,24 @@ const GIVEN_DIRECTION_OPTIONS = parserOptions(false);
  */
 const MOST_TABLE_CELLS = 5000;
 const COLUMN_BAR = '|';
+/** Every character a parser may end a line at. A line it does not end there only makes the count larger. */
+const ANY_LINE_END = /\r\n|[\n\r\u000b\u000c\u0085\u2028\u2029]/;
 
 /**
- * No table in `text` can have more cells than this: every line that is not
- * blank, as wide as the line with the most bars. Zero when no line has a bar,
- * and so no table.
+ * No table in `text` can have more cells than this: every line, as wide as
+ * the line with the most bars. Zero when no line has a bar, and so no table.
+ *
+ * It is a ceiling and makes no guess at what the parser reads as a row: a
+ * blank line counts, whatever kind of space it holds, and so does an escaped
+ * bar.
  */
 function tableCellsAtMost(text: string): number {
-  let lines = 0;
+  const lines = text.split(ANY_LINE_END);
   let mostBars = 0;
-  for (const line of text.split('\n')) {
-    if (line.trim() === '') continue;
-    lines += 1;
+  for (const line of lines) {
     mostBars = Math.max(mostBars, line.split(COLUMN_BAR).length - 1);
   }
-  return mostBars === 0 ? 0 : lines * (mostBars + 1);
+  return mostBars === 0 ? 0 : lines.length * (mostBars + 1);
 }
 
 function parse(text: string, ownDirection: boolean): React.ReactNode | undefined {
