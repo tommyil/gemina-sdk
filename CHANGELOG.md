@@ -9,6 +9,44 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.23.0 — 2026-12-19
+
+`@gemina/elements`: the chat widget asks for markdown answers and draws them.
+The five language SDKs are republished unchanged.
+
+### `<GeminaChat>` draws markdown answers
+
+- The widget now asks for answers in markdown (`answerFormat: "markdown"`,
+  API 1.19.0 or later) and draws tables, lists, bold and code. Pass
+  `answerFormat="plain"` to keep plain text: the request is then the one the
+  widget sent before.
+- An answer is drawn as markdown only when the response says it is one. Small
+  talk and answers from an older API are plain and are shown as they are.
+- Against an API older than 1.19.0, which refuses the field, the widget asks
+  again without it, once, and stops sending it.
+- An answer quotes your users' documents, so its text decides nothing about
+  what the page draws: raw HTML is shown as text, no image is drawn, a link
+  keeps its words and loses its address, and no `id`, `class`, event handler
+  or form control comes from an answer. Headings are drawn small.
+- A wide table scrolls sideways inside its bubble. An answer that could hold
+  a table of more than 5,000 cells is shown as plain text.
+- Each paragraph, list and table finds its own direction, so Hebrew and
+  English in one answer both read the right way. Code is always left to
+  right.
+
+### New: `<GeminaChatAnswer>`
+
+Draws one answer outside the widget, with the same rules: for a page that
+shows a saved conversation read back from `GET /v1/chat/sessions/{id}`.
+
+### Bundle size and dependencies
+
+The markdown parser (markdown-to-jsx 9.11.0, MIT) is built into the package
+at one pinned version; installing the package adds nothing else to your
+dependency tree. It adds about 40 kB (gzip) to a bundle that imports
+`<GeminaChat>`. Its licence is in `THIRD_PARTY_NOTICES.md`, shipped with the
+package. `@gemina/elements` now uses `@gemina/sdk` 0.22 (it used 0.8).
+
 ## v0.22.0 — 2026-12-19
 
 The chat answer format: ask for a markdown answer, and read which format an

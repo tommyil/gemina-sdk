@@ -4,8 +4,14 @@ export { GeminaTokenManager } from './token-manager';
 export type { FetchTokenResult, GeminaTokenManagerOptions } from './token-manager';
 
 // Chat UI (React — also available as `@gemina/elements/chat`).
-export { GeminaChat } from './chat';
-export type { GeminaChatProps, GeminaChatTheme, GeminaChatDirection } from './chat';
+export { GeminaChat, GeminaChatAnswer } from './chat';
+export type {
+  GeminaChatProps,
+  GeminaChatAnswerProps,
+  GeminaChatTheme,
+  GeminaChatDirection,
+  GeminaChatAnswerFormat,
+} from './chat';
 
 // Verification UI (React — also available as `@gemina/elements/verification`).
 export { GeminaVerification } from './verification/index';

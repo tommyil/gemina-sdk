@@ -3,7 +3,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GeminaChat } from '../src/chat';
+import { GeminaChat, GeminaChatAnswer } from '../src/chat';
 import { GeminaTokenManager } from '../src/token-manager';
 
 const { chatQuery, deleteChatSession, withSessionToken } = vi.hoisted(() => {
@@ -26,11 +26,13 @@ vi.mock('@gemina/sdk', () => ({
  */
 function httpError(
   status: number,
-  opts: { errorCode?: string; description?: string; retryAfter?: number } = {},
+  opts: { errorCode?: string; description?: string; retryAfter?: number; body?: unknown } = {},
 ): Error {
   const error = new Error(`Response returned an error code (${status})`);
   const body =
-    opts.errorCode !== undefined || opts.description !== undefined
+    opts.body !== undefined
+      ? opts.body
+      : opts.errorCode !== undefined || opts.description !== undefined
       ? {
           status: 'failed',
           errors: [{ error_code: opts.errorCode, description: opts.description }],
@@ -189,7 +191,11 @@ describe('GeminaChat — sending a message', () => {
     expect(token?.split('.')).toHaveLength(3);
     expect(baseUrl).toBe('https://api.example.test');
     expect(chatQuery).toHaveBeenCalledWith({
-      chatQueryInDTO: { message: 'How much did I spend at Acme?', endUserId: 'end-user-7' },
+      chatQueryInDTO: {
+        message: 'How much did I spend at Acme?',
+        endUserId: 'end-user-7',
+        answerFormat: 'markdown',
+      },
     });
 
     // Citation chips render and surface documentId on click.
@@ -241,6 +247,120 @@ describe('GeminaChat — sending a message', () => {
   });
 });
 
+describe('GeminaChat — answer format', () => {
+  it('asks for markdown and draws an answer the server says is markdown', async () => {
+    chatQuery.mockResolvedValueOnce(
+      answer('Total: **4,200 ILS**\n\n| Vendor | Total |\n|--|--:|\n| Acme | 4,200 |', {
+        answerFormat: 'markdown',
+      }),
+    );
+    renderChat();
+
+    await sendMessage('How much did I spend at Acme?');
+
+    const bold = await screen.findByText('4,200 ILS');
+    expect(bold.tagName).toBe('STRONG');
+    const bubble = bold.closest('.gemina-chat__msg--assistant');
+    expect(bubble?.classList.contains('gemina-chat__msg--markdown')).toBe(true);
+    expect(bubble?.querySelectorAll('td')).toHaveLength(2);
+    expect(chatQuery.mock.calls[0]?.[0].chatQueryInDTO.answerFormat).toBe('markdown');
+  });
+
+  it.each([
+    ['plain', { answerFormat: 'plain' }],
+    ['nothing (an API before 1.19.0)', {}],
+    ['a format this version does not know', { answerFormat: 'html' }],
+  ])('shows the answer as it is when the server says %s', async (_label, fields) => {
+    // A plain answer holds document data as it is: * and _ in it are not formatting.
+    chatQuery.mockResolvedValueOnce(answer('SKU **A_1** costs 5 * 3 <b>ILS</b>', fields));
+    renderChat();
+
+    await sendMessage('What does the SKU cost?');
+
+    const bubble = await screen.findByText('SKU **A_1** costs 5 * 3 <b>ILS</b>');
+    expect(bubble.classList.contains('gemina-chat__msg--markdown')).toBe(false);
+    expect(bubble.querySelector('strong, b, em')).toBeNull();
+  });
+
+  it('answerFormat="plain" sends the request this component always sent', async () => {
+    chatQuery.mockResolvedValueOnce(answer('Plain **as before**.', { answerFormat: 'plain' }));
+    renderChat({ answerFormat: 'plain', endUserId: 'end-user-7' });
+
+    await sendMessage('Anything?');
+
+    expect(await screen.findByText('Plain **as before**.')).toBeTruthy();
+    expect(chatQuery).toHaveBeenCalledWith({
+      chatQueryInDTO: { message: 'Anything?', endUserId: 'end-user-7' },
+    });
+  });
+
+  it('an API that does not know answerFormat: asks again without it, once, and stops sending it', async () => {
+    // What an API before 1.19.0 answers: the field is refused before anything runs.
+    const refused = httpError(422, {
+      body: {
+        detail: [
+          { loc: ['body', 'answerFormat'], msg: 'Extra inputs are not permitted', type: 'extra_forbidden' },
+        ],
+      },
+    });
+    chatQuery
+      .mockRejectedValueOnce(refused)
+      .mockResolvedValueOnce(answer('Plain **as before**.'))
+      .mockResolvedValueOnce(answer('Second answer.'));
+    renderChat({ endUserId: 'eu-1' });
+
+    await sendMessage('first');
+    expect(await screen.findByText('Plain **as before**.')).toBeTruthy();
+    await sendMessage('second');
+    expect(await screen.findByText('Second answer.')).toBeTruthy();
+
+    expect(chatQuery.mock.calls.map((call) => call[0].chatQueryInDTO)).toEqual([
+      { message: 'first', endUserId: 'eu-1', answerFormat: 'markdown' },
+      { message: 'first', endUserId: 'eu-1' },
+      { message: 'second', endUserId: 'eu-1', sessionId: 'sess-1' },
+    ]);
+  });
+
+  it.each([
+    ['a question the API could not answer', { errorCode: 'UNPROCESSABLE_ERROR' }],
+    ['another field refused', { body: { detail: [{ loc: ['body', 'message'], type: 'string_too_long' }] } }],
+    ['a body that is not the validation shape', { body: { detail: 'nope' } }],
+  ])('does not ask again on a 422 for %s', async (_label, opts) => {
+    chatQuery.mockRejectedValueOnce(httpError(422, opts));
+    renderChat();
+
+    await sendMessage('What?');
+
+    expect(await screen.findByText("We couldn't answer that. Try rephrasing your question.")).toBeTruthy();
+    expect(chatQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands onAnswer the server answer unchanged, markdown text included', async () => {
+    const served = answer('**Bold**', { answerFormat: 'markdown' });
+    chatQuery.mockResolvedValueOnce(served);
+    const onAnswer = vi.fn();
+    renderChat({ onAnswer });
+
+    await sendMessage('Hi');
+
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith(served));
+  });
+
+  it('keeps the low-confidence note and the citations under a markdown answer', async () => {
+    chatQuery.mockResolvedValueOnce(
+      answer('- **one**\n- two', { answerFormat: 'markdown', confident: false, citations: ['doc-9'] }),
+    );
+    renderChat();
+
+    await sendMessage('List them');
+
+    const item = await screen.findByText('one');
+    const bubble = item.closest('.gemina-chat__msg--assistant');
+    expect(bubble?.querySelector('.gemina-chat__low-confidence-note')).not.toBeNull();
+    expect(screen.getByRole('button', { name: /doc-9/ })).toBeTruthy();
+  });
+});
+
 describe('GeminaChat — conversation sessions', () => {
   it('omits sessionId on the first turn and threads it back on the next', async () => {
     chatQuery
@@ -252,14 +372,14 @@ describe('GeminaChat — conversation sessions', () => {
     await screen.findByText('first');
     // First turn starts fresh: no sessionId sent.
     expect(chatQuery).toHaveBeenNthCalledWith(1, {
-      chatQueryInDTO: { message: 'turn one', endUserId: 'eu-1' },
+      chatQueryInDTO: { message: 'turn one', endUserId: 'eu-1', answerFormat: 'markdown' },
     });
 
     await sendMessage('turn two');
     await screen.findByText('second');
     // Follow-up carries the id returned by turn one — memory.
     expect(chatQuery).toHaveBeenNthCalledWith(2, {
-      chatQueryInDTO: { message: 'turn two', endUserId: 'eu-1', sessionId: 'sess-abc' },
+      chatQueryInDTO: { message: 'turn two', endUserId: 'eu-1', sessionId: 'sess-abc', answerFormat: 'markdown' },
     });
   });
 
@@ -279,7 +399,7 @@ describe('GeminaChat — conversation sessions', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     // The retry after the 404 carried NO sessionId (a brand-new conversation).
     expect(chatQuery).toHaveBeenNthCalledWith(3, {
-      chatQueryInDTO: { message: 'two', endUserId: undefined },
+      chatQueryInDTO: { message: 'two', endUserId: undefined, answerFormat: 'markdown' },
     });
 
     // And the following turn threads the NEW id from the recovery.
@@ -287,7 +407,7 @@ describe('GeminaChat — conversation sessions', () => {
     await sendMessage('three');
     await screen.findByText('third');
     expect(chatQuery).toHaveBeenNthCalledWith(4, {
-      chatQueryInDTO: { message: 'three', endUserId: undefined, sessionId: 'sess-new' },
+      chatQueryInDTO: { message: 'three', endUserId: undefined, sessionId: 'sess-new', answerFormat: 'markdown' },
     });
   });
 
@@ -317,7 +437,7 @@ describe('GeminaChat — conversation sessions', () => {
     await sendMessage('again');
     await screen.findByText('fresh start');
     expect(chatQuery).toHaveBeenLastCalledWith({
-      chatQueryInDTO: { message: 'again', endUserId: undefined },
+      chatQueryInDTO: { message: 'again', endUserId: undefined, answerFormat: 'markdown' },
     });
   });
 });
@@ -477,7 +597,7 @@ describe('GeminaChat — error states', () => {
     expect(screen.queryByText(/something went wrong/i)).toBeNull();
     expect(screen.getAllByText('flaky question')).toHaveLength(1);
     expect(chatQuery).toHaveBeenLastCalledWith({
-      chatQueryInDTO: { message: 'flaky question', endUserId: undefined },
+      chatQueryInDTO: { message: 'flaky question', endUserId: undefined, answerFormat: 'markdown' },
     });
   });
 
@@ -503,6 +623,19 @@ describe('GeminaChat — direction handling', () => {
     await sendMessage('כמה חשבוניות יש לי?');
     await screen.findByText('42');
     expect(root?.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('an explicit dir prop also holds inside a markdown answer', async () => {
+    chatQuery.mockResolvedValueOnce(answer('Hello **world**\n\n- item', { answerFormat: 'markdown' }));
+    renderChat({ dir: 'rtl' });
+
+    await sendMessage('שלום');
+
+    const bold = await screen.findByText('world');
+    // No block finds its own direction: the host's choice holds for each.
+    expect(bold.closest('.gemina-chat__md')?.querySelector('p[dir], ul[dir], li[dir]')).toBeNull();
+    // A bold run still reads by its own letters inside its block.
+    expect(bold.style.unicodeBidi).toBe('plaintext');
   });
 
   it('an explicit dir prop wins over auto-detection', async () => {
@@ -568,5 +701,46 @@ describe('GeminaChat — suggestions and request lifecycle', () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
     expect(onRequestStarted).toHaveBeenCalledTimes(2);
     expect(chatQuery).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('GeminaChatAnswer — one answer outside the widget', () => {
+  it('draws a stored markdown answer the way the widget does, with the stylesheet in place', () => {
+    document.head.querySelectorAll('style[data-gemina-chat]').forEach((style) => style.remove());
+
+    const { container } = render(
+      <GeminaChatAnswer text={'Total: **4,200**\n\n| A |\n|--|\n| 1 |\n\n![x](https://t.example/p.png)'} format="markdown" />,
+    );
+
+    expect(container.querySelector('strong')?.textContent).toBe('4,200');
+    expect(container.querySelector('.gemina-chat__md-table table')).not.toBeNull();
+    expect(container.querySelector('img, a')).toBeNull();
+    expect(document.head.querySelectorAll('style[data-gemina-chat]')).toHaveLength(1);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).toBe('gemina-chat-answer');
+    expect(root.getAttribute('dir')).toBe('auto');
+  });
+
+  it.each([['plain'], [null], [undefined], ['html']])(
+    'shows the text as it is when the format is %s',
+    (format) => {
+      const { container } = render(<GeminaChatAnswer text={'SKU **A_1** costs 5 * 3'} format={format} />);
+
+      const root = container.firstElementChild as HTMLElement;
+      expect(root.textContent).toBe('SKU **A_1** costs 5 * 3');
+      expect(root.classList.contains('gemina-chat-answer--plain')).toBe(true);
+      expect(root.querySelector('strong')).toBeNull();
+    },
+  );
+
+  it('a fixed direction holds for every block, and a class name is added', () => {
+    const { container } = render(
+      <GeminaChatAnswer text={'Hello\n\n- item'} format="markdown" dir="rtl" className="mine" />,
+    );
+
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.getAttribute('dir')).toBe('rtl');
+    expect(root.classList.contains('mine')).toBe(true);
+    expect(root.querySelector('[dir="auto"]')).toBeNull();
   });
 });

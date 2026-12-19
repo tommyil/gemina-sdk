@@ -10,11 +10,17 @@
  * SSR-safe: no `window`/`document` access at import time; styles are
  * injected on mount.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useRef, useState } from 'react';
 import type * as React from 'react';
 import { GeminaClient } from '@gemina/sdk';
 import type { ChatQueryOutDTO } from '@gemina/sdk';
-import { getResponseLike, httpStatus, readErrorEnvelope } from './internal/response-like';
+import { MarkdownAnswer } from './internal/markdown-answer';
+import {
+  getResponseLike,
+  httpStatus,
+  readErrorEnvelope,
+  refusedUnknownField,
+} from './internal/response-like';
 import type { GeminaTokenManager } from './token-manager';
 import { VERSION } from './version';
 
@@ -26,6 +32,15 @@ export type GeminaChatTheme = 'light' | 'dark' | 'auto';
  * message contains Hebrew, and lets each bubble resolve its own direction.
  */
 export type GeminaChatDirection = 'ltr' | 'rtl' | 'auto';
+
+/**
+ * How answers are asked for. `"markdown"`: tables, lists and bold, drawn by
+ * the component. `"plain"`: plain text, shown as it is.
+ */
+export type GeminaChatAnswerFormat = 'markdown' | 'plain';
+
+const MARKDOWN_ANSWER: GeminaChatAnswerFormat = 'markdown';
+const PLAIN_ANSWER: GeminaChatAnswerFormat = 'plain';
 
 export interface GeminaChatProps {
   /** Token source. Required — see {@link GeminaTokenManager}. */
@@ -44,6 +59,17 @@ export interface GeminaChatProps {
   dir?: GeminaChatDirection;
   /** Input placeholder text. */
   placeholder?: string;
+  /**
+   * How answers are asked for (default `"markdown"`). A markdown answer is
+   * drawn as tables, lists and bold; it draws no image, no link and no HTML,
+   * whatever the answer text holds. `"plain"` asks for plain text and sends
+   * the request this component sent before it knew markdown. Either way an
+   * answer is drawn as markdown only when the server says it is markdown
+   * (`answerFormat` on the response, API 1.19.0 or later), and `onAnswer`
+   * receives the server's text as it came: markdown source for a markdown
+   * answer.
+   */
+  answerFormat?: GeminaChatAnswerFormat;
   /**
    * Header text — whatever identity the embedding platform wants the chat
    * to carry: a brand ("Acme Invoices"), an assistant persona ("Gemina's
@@ -86,6 +112,8 @@ interface AssistantMessage {
   id: number;
   role: 'assistant';
   text: string;
+  /** What the server said the text is written in; decides how it is drawn. */
+  format: GeminaChatAnswerFormat;
   citations: string[];
   confident: boolean;
 }
@@ -360,6 +388,125 @@ const CHAT_CSS = `
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
+.gemina-chat__msg--markdown {
+  white-space: normal;
+}
+.gemina-chat-answer {
+  overflow-wrap: break-word;
+}
+.gemina-chat-answer--plain {
+  white-space: pre-wrap;
+}
+.gemina-chat__md {
+  /* Inside <GeminaChat> these are the widget's own tokens. <GeminaChatAnswer>
+     stands alone in a host page: without the tokens, the rules follow the
+     host's text colour, so they suit a light and a dark page alike. */
+  --gemina-chat-md-rule: var(--gemina-chat-border, color-mix(in srgb, currentColor 20%, transparent));
+  --gemina-chat-md-muted: var(--gemina-chat-muted, color-mix(in srgb, currentColor 65%, transparent));
+}
+.gemina-chat__md > div > :first-child {
+  margin-top: 0;
+}
+.gemina-chat__md > div > :last-child {
+  margin-bottom: 0;
+}
+.gemina-chat__md p,
+.gemina-chat__md ul,
+.gemina-chat__md ol,
+.gemina-chat__md pre,
+.gemina-chat__md blockquote,
+.gemina-chat__md-table {
+  margin: 0 0 8px;
+}
+.gemina-chat__md h3,
+.gemina-chat__md h4 {
+  margin: 12px 0 4px;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.gemina-chat__md h4 {
+  color: var(--gemina-chat-md-muted);
+}
+.gemina-chat__md ul,
+.gemina-chat__md ol {
+  padding-inline-start: 1.4em;
+}
+.gemina-chat__md li + li {
+  margin-top: 2px;
+}
+.gemina-chat__md li > ul,
+.gemina-chat__md li > ol {
+  margin: 2px 0 0;
+}
+.gemina-chat__md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 1px 4px;
+  border: 1px solid var(--gemina-chat-md-rule);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.gemina-chat__md pre {
+  overflow-x: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--gemina-chat-md-rule);
+  border-radius: 6px;
+  white-space: pre;
+}
+.gemina-chat__md pre code {
+  padding: 0;
+  border: 0;
+  overflow-wrap: normal;
+}
+.gemina-chat__md blockquote {
+  margin-inline: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--gemina-chat-md-rule);
+  color: var(--gemina-chat-md-muted);
+}
+.gemina-chat__md hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--gemina-chat-md-rule);
+}
+.gemina-chat__md-table {
+  overflow-x: auto;
+}
+.gemina-chat__md-table:focus-visible {
+  outline: 2px solid var(--gemina-chat-accent, currentColor);
+  outline-offset: 2px;
+}
+.gemina-chat__md table {
+  border-collapse: collapse;
+  font-size: 0.93em;
+  font-variant-numeric: tabular-nums;
+}
+.gemina-chat__md th,
+.gemina-chat__md td {
+  padding-block: 5px;
+  padding-inline: 0 16px;
+  text-align: start;
+  vertical-align: top;
+}
+.gemina-chat__md th:last-child,
+.gemina-chat__md td:last-child {
+  padding-inline-end: 0;
+}
+.gemina-chat__md th {
+  font-weight: 600;
+  white-space: nowrap;
+  border-bottom: 1px solid currentColor;
+}
+.gemina-chat__md td {
+  border-bottom: 1px solid var(--gemina-chat-md-rule);
+}
+.gemina-chat__md tbody tr:last-child td {
+  border-bottom: 0;
+}
+.gemina-chat__md-plain {
+  white-space: pre-wrap;
+}
 .gemina-chat__msg--user {
   align-self: flex-end;
   background: var(--gemina-chat-accent);
@@ -524,6 +671,60 @@ function ensureStylesInjected(): void {
   document.head.appendChild(style);
 }
 
+export interface GeminaChatAnswerProps {
+  /**
+   * The answer text: `answer` of a chat response, or `content` of a
+   * transcript message.
+   */
+  text: string;
+  /**
+   * The `answerFormat` that came with the text. Drawn as markdown only when
+   * this is `"markdown"`; anything else (`"plain"`, `null`, a missing value, a
+   * format this version does not know) is shown as it is.
+   */
+  format?: string | null;
+  /**
+   * Text direction (default `"auto"`: each paragraph, list and table finds
+   * its own). `"ltr"` or `"rtl"` holds for the whole answer.
+   */
+  dir?: GeminaChatDirection;
+  /** Extra class name(s) for the root element. */
+  className?: string;
+}
+
+/**
+ * One chat answer, drawn the way `<GeminaChat>` draws it: for a page that
+ * shows answers outside the widget, such as a saved conversation read back
+ * from `GET /v1/chat/sessions/{id}`.
+ *
+ * ```tsx
+ * <GeminaChatAnswer text={message.content} format={message.answerFormat} />
+ * ```
+ *
+ * The same rules hold as in the widget: a markdown answer draws no image, no
+ * link and no HTML, whatever its text holds. Colours follow the host page's
+ * text colour unless the `--gemina-chat-*` variables are set around it.
+ */
+export function GeminaChatAnswer(props: GeminaChatAnswerProps): React.JSX.Element {
+  const { text, format, dir = 'auto', className } = props;
+  // Before the first paint, so a table is never seen unstyled. Not run on the
+  // server: the stylesheet is injected in the browser only, as in <GeminaChat>.
+  useInsertionEffect(ensureStylesInjected, []);
+  const markdown = format === MARKDOWN_ANSWER;
+  return (
+    <div
+      className={
+        'gemina-chat-answer' +
+        (markdown ? '' : ' gemina-chat-answer--plain') +
+        (className ? ` ${className}` : '')
+      }
+      dir={dir}
+    >
+      {markdown ? <MarkdownAnswer text={text} ownDirection={dir === 'auto'} /> : text}
+    </div>
+  );
+}
+
 /**
  * Embeddable Gemina Document Intelligence chat.
  *
@@ -542,6 +743,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     theme = 'auto',
     dir = 'auto',
     placeholder = 'Ask about your documents…',
+    answerFormat = MARKDOWN_ANSWER,
     title,
     intro,
     onCitationClick,
@@ -564,6 +766,12 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   // trigger a re-render, and the send flow reads its latest value directly.
   // Distinct from the auth session TOKEN the token manager holds.
   const sessionIdRef = useRef<string | undefined>(undefined);
+  // Set once the API has refused `answerFormat` as a field it does not know
+  // (an API before 1.19.0). Tied to the API behind `baseUrl`.
+  const formatUnknownRef = useRef(false);
+  useEffect(() => {
+    formatUnknownRef.current = false;
+  }, [baseUrl]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -587,16 +795,37 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   }, []);
 
   const chatOnce = useCallback(
-    (token: string, message: string): Promise<ChatQueryOutDTO> => {
+    async (token: string, message: string): Promise<ChatQueryOutDTO> => {
       const client = GeminaClient.withSessionToken(token, baseUrl);
       const sessionId = sessionIdRef.current;
-      return client.chat.chatQuery({
-        // Thread the conversation id when we have one so follow-ups resolve
-        // referents ("what about the total?"); omit it to start a new one.
-        chatQueryInDTO: { message, endUserId, ...(sessionId ? { sessionId } : {}) },
-      });
+      const ask = (withFormat: boolean): Promise<ChatQueryOutDTO> =>
+        client.chat.chatQuery({
+          // Thread the conversation id when we have one so follow-ups resolve
+          // referents ("what about the total?"); omit it to start a new one.
+          // Plain is the API's default, so it is not sent: the request stays
+          // the one every API version accepts.
+          chatQueryInDTO: {
+            message,
+            endUserId,
+            ...(withFormat ? { answerFormat: MARKDOWN_ANSWER } : {}),
+            ...(sessionId ? { sessionId } : {}),
+          },
+        });
+      const askForMarkdown = answerFormat === MARKDOWN_ANSWER && !formatUnknownRef.current;
+      try {
+        return await ask(askForMarkdown);
+      } catch (error) {
+        // An API before 1.19.0 refuses a field it does not know, before
+        // anything runs. Ask again the way every version accepts and stop
+        // sending the field: the answers are plain, as they were.
+        if (!askForMarkdown || !(await refusedUnknownField(error, 'answerFormat'))) {
+          throw error;
+        }
+        formatUnknownRef.current = true;
+        return await ask(false);
+      }
     },
-    [baseUrl, endUserId],
+    [baseUrl, endUserId, answerFormat],
   );
 
   /** One turn, with the mandated 401-invalidate-retry-once behavior. */
@@ -652,6 +881,9 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         sessionIdRef.current = result.sessionId ?? sessionIdRef.current;
         appendMessage({
           role: 'assistant', text: result.answer,
+          // Only what the server says, never what was asked: small talk and an
+          // API before 1.19.0 answer in plain text, where * and _ are data.
+          format: result.answerFormat === MARKDOWN_ANSWER ? MARKDOWN_ANSWER : PLAIN_ANSWER,
           citations: normalizeCitations(result.citations),
           confident: result.confident !== false,
         });
@@ -819,16 +1051,22 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
           }
           if (message.role === 'assistant') {
             const lowConfidence = !message.confident;
+            const markdown = message.format === MARKDOWN_ANSWER;
             return (
               <div
                 key={message.id}
                 className={
                   'gemina-chat__msg gemina-chat__msg--assistant' +
+                  (markdown ? ' gemina-chat__msg--markdown' : '') +
                   (lowConfidence ? ' gemina-chat__msg--low-confidence' : '')
                 }
                 dir={bubbleDir}
               >
-                {message.text}
+                {markdown ? (
+                  <MarkdownAnswer text={message.text} ownDirection={dir === 'auto'} />
+                ) : (
+                  message.text
+                )}
                 {lowConfidence && (
                   <div className="gemina-chat__low-confidence-note">
                     Low confidence — please verify against the cited documents.
