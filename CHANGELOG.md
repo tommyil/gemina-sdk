@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.23.0 — unreleased
+## v0.23.0 — 2026-12-19
 
 `@gemina/elements`: the chat widget asks for markdown answers and draws them.
 The five language SDKs are republished unchanged.
