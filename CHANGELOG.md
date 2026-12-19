@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.22.0 — unreleased
+## v0.22.0 — 2026-12-19
 
 The chat answer format: ask for a markdown answer, and read which format an
 answer is in. Spec snapshot `gemina-1.19.0.json` (API 1.19.0).
