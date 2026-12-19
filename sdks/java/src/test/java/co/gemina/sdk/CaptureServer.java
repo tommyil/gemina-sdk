@@ -6,7 +6,9 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -94,6 +96,18 @@ final class CaptureServer implements AutoCloseable {
 
     static CaptureServer start(Responder responder) throws IOException {
         return new CaptureServer(responder);
+    }
+
+    /**
+     * Answers 200 with each of {@code bodies} in turn. A request beyond them
+     * is recorded too, and refused with a 500 whose body names it.
+     */
+    static CaptureServer answering(String... bodies) throws IOException {
+        Iterator<String> queue = Arrays.asList(bodies).iterator();
+        return start(request -> queue.hasNext()
+                ? new Response(200, queue.next())
+                : new Response(500, "{\"detail\":\"unexpected request " + request.method + " " + request.path
+                        + ": all " + bodies.length + " scripted replies were already used\"}"));
     }
 
     /**

@@ -54,6 +54,8 @@ from gemina.generated.models.model_type import ModelType
 from gemina.generated.models.upload_extraction_type_enum import UploadExtractionTypeEnum
 from gemina.generated.models.response_status import ResponseStatus
 
+from scripted_transport import answer_with
+
 CORRELATION_ID = uuid.uuid4()
 BASE_URL = "http://localhost:1"
 SUBMIT_URL = f"{BASE_URL}/api/v1/documents/requests"
@@ -1358,14 +1360,8 @@ USAGE_SUMMARY_BODY = (
 def _session_client_answering(bodies: List[str], sent: List[httpx.Request]) -> GeminaClient:
     """A session-token client (the account-login JWT) whose transport records
     each request and answers 200 with the next JSON body."""
-    queue = list(bodies)
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return httpx.Response(200, content=queue.pop(0), headers={"Content-Type": "application/json"})
-
     client = GeminaClient.with_session_token("account-login-jwt", base_url=BASE_URL)
-    client.api_client.rest_client.pool_manager = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    answer_with(client, bodies, sent)
     return client
 
 

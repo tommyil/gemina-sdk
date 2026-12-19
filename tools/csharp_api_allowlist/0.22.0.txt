@@ -1,0 +1,33 @@
+# The public C# API changes from v0.21.0 to 0.22.0, exactly: one signature per line,
+# "- " removed and "+ " added, as tools/csharp_api_diff.py prints them.
+
+# API 1.19.0: answerFormat on the chat query (POST /chat/query). The generated constructors take
+# every property in alphabetical order, so answerFormat is now the first parameter of
+# ChatQueryInDTO, before endUserId and message: a binary break for code that constructs one, and a
+# source break for positional callers. Named arguments are unaffected.
++ Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum enum : System.IComparable, System.IConvertible, System.IFormattable, System.ISpanFormattable
++ Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum::Markdown : Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum = 2 public
++ Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum::Plain : Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum = 1 public
++ Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum::UnknownDefaultOpenApi : Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum = 3 public
++ Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum::value__ : System.Int32 public
+- Gemina.Sdk.Model.ChatQueryInDTO::.ctor(System.String endUserId = null, System.String message = null, System.Nullable<System.Guid> sessionId = null) public
++ Gemina.Sdk.Model.ChatQueryInDTO::.ctor(System.Nullable<Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum> answerFormat = 1, System.String endUserId = null, System.String message = null, System.Nullable<System.Guid> sessionId = null) public
++ Gemina.Sdk.Model.ChatQueryInDTO::get_AnswerFormat() : System.Nullable<Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum> public
++ Gemina.Sdk.Model.ChatQueryInDTO::set_AnswerFormat(System.Nullable<Gemina.Sdk.Model.ChatQueryInDTO+AnswerFormatEnum> value) : System.Void public
+
+# API 1.19.0: answerFormat on the answer and on each transcript message. It is first on
+# ChatMessageOutDTO and second, after answer, on ChatQueryOutDTO. Both are response models, so
+# only code that builds one itself is affected: the same binary break, and a source break for
+# positional callers of the two constructors.
+- Gemina.Sdk.Model.ChatMessageOutDTO::.ctor(System.Collections.Generic.List<System.String> citations = null, System.Nullable<System.Boolean> confident = null, System.String content = null, System.Nullable<System.DateTime> createdAt = null, System.Nullable<System.Decimal> createdAtTimestamp = null, System.String intent = null, System.String role = null, System.Int32 turnIndex = 0) public
++ Gemina.Sdk.Model.ChatMessageOutDTO::.ctor(System.String answerFormat = null, System.Collections.Generic.List<System.String> citations = null, System.Nullable<System.Boolean> confident = null, System.String content = null, System.Nullable<System.DateTime> createdAt = null, System.Nullable<System.Decimal> createdAtTimestamp = null, System.String intent = null, System.String role = null, System.Int32 turnIndex = 0) public
++ Gemina.Sdk.Model.ChatMessageOutDTO::get_AnswerFormat() : System.String public
++ Gemina.Sdk.Model.ChatMessageOutDTO::set_AnswerFormat(System.String value) : System.Void public
+- Gemina.Sdk.Model.ChatQueryOutDTO::.ctor(System.String answer = null, System.Collections.Generic.List<System.String> citations = null, System.Boolean confident = False, System.Nullable<System.DateTime> createdAt = null, System.Nullable<System.Decimal> createdAtTimestamp = null, System.String intent = null, System.DateTime servedAt = null, System.Decimal servedAtTimestamp = 0, System.Guid sessionId = null) public
++ Gemina.Sdk.Model.ChatQueryOutDTO::.ctor(System.String answer = null, System.String answerFormat = "plain", System.Collections.Generic.List<System.String> citations = null, System.Boolean confident = False, System.Nullable<System.DateTime> createdAt = null, System.Nullable<System.Decimal> createdAtTimestamp = null, System.String intent = null, System.DateTime servedAt = null, System.Decimal servedAtTimestamp = 0, System.Guid sessionId = null) public
++ Gemina.Sdk.Model.ChatQueryOutDTO::get_AnswerFormat() : System.String public
++ Gemina.Sdk.Model.ChatQueryOutDTO::set_AnswerFormat(System.String value) : System.Void public
+
+# The version constant.
+- Gemina.Sdk.SdkVersion::Version : System.String = "0.21.0" public
++ Gemina.Sdk.SdkVersion::Version : System.String = "0.22.0" public

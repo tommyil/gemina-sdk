@@ -329,6 +329,39 @@ your data-retention window — or an explicit purge — removes it. One-shot
 still available if you'd rather hold the id yourself; every response returns a
 `SessionId`.
 
+**Markdown answers (API 1.19.0).** An answer is plain text unless you ask for
+markdown (tables, lists, bold). Ask with `answerFormat` when your client
+renders markdown:
+
+```csharp
+var reply = await client.Chat.ChatQueryAsync(new ChatQueryInDTO(
+    message: "Total spend per vendor this year, as a table",
+    answerFormat: ChatQueryInDTO.AnswerFormatEnum.Markdown));
+
+if (reply.AnswerFormat == "markdown")
+    RenderMarkdown(reply.Answer); // your markdown renderer
+else
+    Console.WriteLine(reply.Answer);
+```
+
+Draw `Answer` as markdown only when the response's `AnswerFormat` says
+`markdown`. Check the response, not what you asked for: it can say `plain`
+when markdown was asked. A plain answer holds document data as it is, so a
+`*` or `_` in it is not formatting. The same holds for each message of a
+transcript (chat history, below): its `AnswerFormat` is `markdown` or
+`plain`, and it is null on user messages and on answers stored before API
+1.19.0, which are plain. `client.Conversation()` does not set the format, so
+its answers are plain. For markdown in a multi-turn chat, call
+`ChatQueryAsync` with `answerFormat` and pass the `sessionId` yourself.
+
+Render it safely: an answer quotes your documents. Use a markdown renderer
+that does not turn raw HTML, images or links from an answer into page
+elements.
+
+Build `ChatQueryInDTO` with named arguments, as above. Its constructor takes
+the properties in alphabetical order, so `answerFormat` is now its first
+parameter.
+
 ## Chat history
 
 Past conversations are kept as sessions you can list, reread, and purge:

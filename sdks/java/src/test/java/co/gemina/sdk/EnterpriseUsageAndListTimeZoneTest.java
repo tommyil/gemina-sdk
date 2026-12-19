@@ -10,9 +10,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,8 +75,7 @@ class EnterpriseUsageAndListTimeZoneTest {
         assertTrue(withNull.contains("\"dataRefreshedAt\":null"));
         assertFalse(withoutKey.contains("dataRefreshedAt"));
 
-        Iterator<String> bodies = Arrays.asList(USAGE, withNull, withoutKey).iterator();
-        try (CaptureServer server = CaptureServer.start(request -> new CaptureServer.Response(200, bodies.next()))) {
+        try (CaptureServer server = CaptureServer.answering(USAGE, withNull, withoutKey)) {
             EnterpriseApi enterprise = enterpriseOf(GeminaClient.withSessionToken("account-login-jwt", server.url()));
 
             UsageSummaryOutDTO usage = enterprise.getMyUsage(null, null, null);

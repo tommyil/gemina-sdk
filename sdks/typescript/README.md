@@ -251,6 +251,24 @@ await chat.delete(); // end it server-side (or chat.reset() to just forget it lo
 
 A conversation's live context expires after roughly 24h of inactivity; the next `send` then throws the API's `404 CHAT_SESSION_NOT_FOUND` — call `chat.reset()` and resend to continue in a fresh one. The transcript itself is not lost: it stays available in chat history (below) until your data-retention window — or an explicit purge — removes it. One-shot `client.chat.chatQuery({ chatQueryInDTO: { message, sessionId } })` is still available if you'd rather hold the id yourself; every response returns a `sessionId`.
 
+**Markdown answers (API 1.19.0).** An answer is plain text unless you ask for markdown (tables, lists, bold). Ask with `answerFormat` when your client renders markdown:
+
+```ts
+const reply = await client.chat.chatQuery({
+  chatQueryInDTO: { message: "Total spend per vendor this year, as a table", answerFormat: "markdown" },
+});
+
+if (reply.answerFormat === "markdown") {
+  renderMarkdown(reply.answer); // your markdown renderer
+} else {
+  showText(reply.answer);
+}
+```
+
+Draw `answer` as markdown only when the response's `answerFormat` says `markdown`. Check the response, not what you asked for: it can say `plain` when markdown was asked. A plain answer holds document data as it is, so a `*` or `_` in it is not formatting. The same holds for each message of a transcript (chat history, below): its `answerFormat` is `markdown` or `plain`, and it is not set on user messages and on answers stored before API 1.19.0, which are plain. `client.conversation()` does not set the format, so its answers are plain. For markdown in a multi-turn chat, call `chatQuery` with `answerFormat` and pass the `sessionId` yourself.
+
+Render it safely: an answer quotes your documents. Use a markdown renderer that does not turn raw HTML, images or links from an answer into page elements.
+
 ## Chat history
 
 Past conversations are kept as sessions you can list, reread, and purge:

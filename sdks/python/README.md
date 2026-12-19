@@ -342,6 +342,37 @@ explicit purge — removes it. One-shot `client.chat.chat_query(ChatQueryInDTO(
 message=..., session_id=...))` is still available if you'd rather hold the id
 yourself; every response returns a `session_id`.
 
+**Markdown answers (API 1.19.0).** An answer is plain text unless you ask for
+markdown (tables, lists, bold). Ask with `answer_format` when your client
+renders markdown:
+
+```python
+async def ask_for_markdown():
+    async with GeminaClient("YOUR_API_KEY") as client:
+        reply = await client.chat.chat_query(ChatQueryInDTO(
+            message="Total spend per vendor this year, as a table",
+            answer_format="markdown",
+        ))
+        if reply.answer_format == "markdown":
+            render_markdown(reply.answer)  # your markdown renderer
+        else:
+            print(reply.answer)
+```
+
+Draw `answer` as markdown only when the response's `answer_format` says
+`markdown`. Check the response, not what you asked for: it can say `plain`
+when markdown was asked. A plain answer holds document data as it is, so a
+`*` or `_` in it is not formatting. The same holds for each message of a
+transcript (chat history, below): its `answer_format` is `markdown` or
+`plain`, and it is `None` on user messages and on answers stored before API
+1.19.0, which are plain. `client.conversation()` does not set the format, so
+its answers are plain. For markdown in a multi-turn chat, call `chat_query`
+with `answer_format` and pass the `session_id` yourself.
+
+Render it safely: an answer quotes your documents. Use a markdown renderer
+that does not turn raw HTML, images or links from an answer into page
+elements.
+
 ## Chat history
 
 Past conversations are kept as sessions you can list, reread, and purge:

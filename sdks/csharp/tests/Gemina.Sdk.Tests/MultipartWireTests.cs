@@ -98,7 +98,8 @@ namespace Gemina.Sdk.Tests
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
 
-        private sealed class Captured
+        /// <summary>A captured request, with its multipart parts once <see cref="WithFilePart"/> has parsed them.</summary>
+        private sealed class Captured : CapturedRequest
         {
             /// <summary>The file part's Content-Type (multipart captures only).</summary>
             public string ContentType;
@@ -108,14 +109,7 @@ namespace Gemina.Sdk.Tests
             public byte[] FileBytes;
             /// <summary>Every multipart part, in wire order (multipart captures only).</summary>
             public List<MultipartPart> Parts;
-            public string Method;
-            public string Path;
-            public string ExternalId;
-            /// <summary>The request body exactly as sent.</summary>
-            public byte[] BodyBytes;
-            /// <summary><see cref="BodyBytes"/> read as UTF-8, for text bodies such as the URL submit's JSON.</summary>
-            public string Body;
-            public System.Collections.Specialized.NameValueCollection RequestHeaders;
+            public string ExternalId => Query["external_id"];
         }
 
         private sealed class MultipartPart
@@ -131,21 +125,6 @@ namespace Gemina.Sdk.Tests
             public byte[] Bytes;
             /// <summary><see cref="Bytes"/> read as UTF-8, for form fields.</summary>
             public string Value;
-        }
-
-        /// <summary>One scripted response of the capture server.</summary>
-        private sealed class Reply
-        {
-            public Reply(int status, string body = "{}", IDictionary<string, string> headers = null)
-            {
-                Status = status;
-                Body = body;
-                Headers = headers;
-            }
-
-            public int Status { get; }
-            public string Body { get; }
-            public IDictionary<string, string> Headers { get; }
         }
 
         /// <summary>Captures a multipart request and parses its parts; the file part must be present.</summary>
@@ -200,92 +179,13 @@ namespace Gemina.Sdk.Tests
             return Assert.Single(captured);
         }
 
-        /// <summary>The answer to a request beyond the scripted replies: recorded, and refused.</summary>
-        private static readonly Reply UnexpectedRequestReply = new Reply(500, "{\"detail\":\"unexpected request\"}");
-
         /// <summary>
-        /// Runs <paramref name="call"/> against a loopback server (its base URL, no trailing
-        /// slash) and captures every request that arrives until the call finishes. The
-        /// requests are answered with <paramref name="replies"/> in order; any request beyond
-        /// them is still recorded and answered with a 500, so the call never waits on an
-        /// unanswered request and the count check below sees it. The call's exceptions
-        /// propagate, and the capture fails unless exactly <c>replies.Length</c> requests
-        /// arrived.
+        /// <see cref="RequestCapture.CaptureRequestsAsync{TRequest}"/>, with each request captured
+        /// into a <see cref="Captured"/> so a test can add its multipart parts.
         /// </summary>
-        private static async Task<List<Captured>> CaptureRequestsAsync(Func<string, Task> call, params Reply[] replies)
+        private static Task<List<Captured>> CaptureRequestsAsync(Func<string, Task> call, params Reply[] replies)
         {
-            var port = JsonResponseServer.GetFreePort();
-            var prefix = $"http://127.0.0.1:{port}/";
-            using (var listener = new HttpListener())
-            {
-                listener.Prefixes.Add(prefix);
-                listener.Start();
-
-                var captures = new List<Captured>();
-                // On the thread pool, so a call that blocks on a synchronous API still gets its answer.
-                var invocation = Task.Run(() => call(prefix.TrimEnd('/')));
-                var nextRequest = listener.GetContextAsync();
-                while (true)
-                {
-                    await Task.WhenAny(nextRequest, invocation).ConfigureAwait(false);
-                    if (!nextRequest.IsCompleted)
-                    {
-                        break; // the call has finished, and no request is waiting
-                    }
-
-                    var ctx = await nextRequest.ConfigureAwait(false);
-                    var reply = captures.Count < replies.Length ? replies[captures.Count] : UnexpectedRequestReply;
-                    captures.Add(await CaptureAsync(ctx).ConfigureAwait(false));
-                    await AnswerAsync(ctx, reply).ConfigureAwait(false);
-                    nextRequest = listener.GetContextAsync();
-                }
-
-                listener.Stop();
-                // Stopping the listener faults the pending accept; observe it, it is expected.
-                _ = nextRequest.ContinueWith(
-                    accept => accept.Exception,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-                await invocation.ConfigureAwait(false);
-                Assert.True(
-                    captures.Count == replies.Length,
-                    $"expected {replies.Length} request(s), received {captures.Count}: "
-                    + string.Join(", ", captures.Select(c => c.Method + " " + c.Path)));
-                return captures;
-            }
-        }
-
-        private static async Task<Captured> CaptureAsync(HttpListenerContext ctx)
-        {
-            var captured = new Captured
-            {
-                Method = ctx.Request.HttpMethod,
-                Path = ctx.Request.Url.AbsolutePath,
-                ExternalId = ctx.Request.QueryString["external_id"],
-                RequestHeaders = ctx.Request.Headers,
-            };
-            using (var buffer = new MemoryStream())
-            {
-                await ctx.Request.InputStream.CopyToAsync(buffer).ConfigureAwait(false);
-                captured.BodyBytes = buffer.ToArray();
-            }
-            captured.Body = Encoding.UTF8.GetString(captured.BodyBytes);
-            return captured;
-        }
-
-        private static async Task AnswerAsync(HttpListenerContext ctx, Reply reply)
-        {
-            ctx.Response.StatusCode = reply.Status;
-            ctx.Response.ContentType = "application/json";
-            if (reply.Headers != null)
-            {
-                foreach (var header in reply.Headers)
-                {
-                    ctx.Response.AddHeader(header.Key, header.Value);
-                }
-            }
-            var payload = Encoding.UTF8.GetBytes(reply.Body);
-            await ctx.Response.OutputStream.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
-            ctx.Response.Close();
+            return RequestCapture.CaptureRequestsAsync<Captured>(call, replies);
         }
 
         /// <summary>
