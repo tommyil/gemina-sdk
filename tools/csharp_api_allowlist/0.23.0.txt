@@ -1,0 +1,6 @@
+# The public C# API changes from v0.22.0 to 0.23.0, exactly: one signature per line,
+# "- " removed and "+ " added, as tools/csharp_api_diff.py prints them.
+
+# The version constant. This release changes @gemina/elements only.
+- Gemina.Sdk.SdkVersion::Version : System.String = "0.22.0" public
++ Gemina.Sdk.SdkVersion::Version : System.String = "0.23.0" public
