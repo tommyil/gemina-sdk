@@ -9,7 +9,7 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
-## v0.24.0 — unreleased
+## v0.24.0 — 2026-12-21
 
 `@gemina/elements`: the chat widget can open with a greeting. The five
 language SDKs are republished unchanged.
