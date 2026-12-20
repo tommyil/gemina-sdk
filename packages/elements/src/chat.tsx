@@ -756,6 +756,11 @@ export function GeminaChatAnswer(props: GeminaChatAnswerProps): React.JSX.Elemen
   );
 }
 
+/** The non-blank lines of a plain-text prop (intro, greeting): one paragraph each. */
+function paragraphs(text: string): string[] {
+  return text.split('\n').filter((line) => line.trim().length > 0);
+}
+
 /**
  * Embeddable Gemina Document Intelligence chat.
  *
@@ -766,11 +771,6 @@ export function GeminaChatAnswer(props: GeminaChatAnswerProps): React.JSX.Elemen
  * />
  * ```
  */
-/** The non-blank lines of a plain-text prop (intro, greeting): one paragraph each. */
-function paragraphs(text: string): string[] {
-  return text.split('\n').filter((line) => line.trim().length > 0);
-}
-
 export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   const {
     tokenManager,
