@@ -799,6 +799,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   const nextIdRef = useRef(0);
   const mountedRef = useRef(false);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // The conversation id (server-issued) that gives the chat memory across
   // turns. Held in a ref, not state: it changes per turn but must never
   // trigger a re-render, and the send flow reads its latest value directly.
@@ -1178,12 +1179,20 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         <div className="gemina-chat__suggestions" role="group" aria-label="Suggested questions">
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (
             <button key={question} type="button" className="gemina-chat__suggestion"
-              disabled={busy} onClick={() => sendText(question)}>{question}</button>
+              disabled={busy} onClick={(event) => {
+                // From the keyboard (a click with no pointer count), focus goes on
+                // to the text box: the button is disabled, or gone ("atStart"), as
+                // the question is sent. A tap leaves it, so no keyboard opens.
+                if (sendText(question) && event.detail === 0) {
+                  inputRef.current?.focus();
+                }
+              }}>{question}</button>
           ))}
         </div>
       )}
       <form className="gemina-chat__composer" onSubmit={handleSubmit}>
         <textarea
+          ref={inputRef}
           className="gemina-chat__input"
           aria-label="Chat message"
           rows={1}

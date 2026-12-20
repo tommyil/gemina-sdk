@@ -113,6 +113,11 @@ describe('GeminaChat — rendering', () => {
     expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
   });
 
+  it('opens with no assistant message unless a greeting is given', () => {
+    renderChat();
+    expect(screen.getByRole('log').querySelector('.gemina-chat__msg--assistant')).toBeNull();
+  });
+
   it('shows no header at all without a title or messages', () => {
     renderChat();
     expect(document.querySelector('.gemina-chat__header')).toBeNull();
@@ -769,6 +774,23 @@ describe('GeminaChat — when suggestions are shown', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
     expect(screen.getByRole('button', { name: 'What is the total?' })).toBeTruthy();
+  });
+
+  it('a suggested question chosen from the keyboard hands focus to the text box; a tap does not', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    renderChat({ suggestedQuestions: ['What is the total?'], suggestedQuestionsShown: 'atStart' });
+
+    const keyboard = screen.getByRole('button', { name: 'What is the total?' });
+    keyboard.focus();
+    fireEvent.click(keyboard, { detail: 0 });
+    expect(document.activeElement).toBe(screen.getByLabelText('Chat message'));
+    await screen.findByText('42.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.click(screen.getByRole('button', { name: 'What is the total?' }), { detail: 1 });
+    expect(document.activeElement).not.toBe(screen.getByLabelText('Chat message'));
   });
 
   it('a suggested question leaves an unsent draft in the box', async () => {
