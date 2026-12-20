@@ -39,6 +39,9 @@ export type GeminaChatDirection = 'ltr' | 'rtl' | 'auto';
  */
 export type GeminaChatAnswerFormat = 'markdown' | 'plain';
 
+/** When the suggested questions are shown: always, or only before the first message. */
+export type GeminaChatSuggestionsShown = 'always' | 'atStart';
+
 const MARKDOWN_ANSWER: GeminaChatAnswerFormat = 'markdown';
 const PLAIN_ANSWER: GeminaChatAnswerFormat = 'plain';
 
@@ -88,10 +91,24 @@ export interface GeminaChatProps {
    * markup, so the string stays safe and portable.
    */
   intro?: string;
+  /**
+   * The assistant's opening message: shown as the first assistant bubble of
+   * every conversation, before the user writes and after "New chat". Plain
+   * text; newlines split it into paragraphs, with no markup. It is drawn by
+   * the component only: it is not sent to the server and is not part of the
+   * conversation the server keeps.
+   */
+  greeting?: string;
   /** Called with the cited `documentId` when a citation chip is clicked. */
   onCitationClick?: (documentId: string) => void;
   /** Questions shown as keyboard-accessible buttons. Uses the normal send path. */
   suggestedQuestions?: readonly string[];
+  /**
+   * When the suggested questions are shown (default `"always"`). `"atStart"`:
+   * only while the conversation is empty, as examples to begin with; they
+   * come back with "New chat".
+   */
+  suggestedQuestionsShown?: GeminaChatSuggestionsShown;
   /** One notification per user send, including an explicit retry. No message text is passed. */
   onRequestStarted?: () => void;
   /** A completed server answer. Consumers must verify their own outcome rules. */
@@ -578,6 +595,13 @@ const CHAT_CSS = `
   color: var(--gemina-chat-muted);
 }
 .gemina-chat__intro-line { margin: 0; }
+.gemina-chat__msg--greeting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.gemina-chat__greeting-line { margin: 0; }
 .gemina-chat__typing {
   align-self: flex-start;
   display: flex;
@@ -625,6 +649,13 @@ const CHAT_CSS = `
   border-radius: var(--gemina-chat-radius);
   padding: 8px 10px;
   min-height: 38px;
+}
+/* One line, cut with an ellipsis: a long placeholder in a narrow box would
+   wrap onto a second line the one-row box does not show. */
+.gemina-chat__input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .gemina-chat__input:focus {
   outline: 2px solid var(--gemina-chat-accent);
@@ -725,6 +756,11 @@ export function GeminaChatAnswer(props: GeminaChatAnswerProps): React.JSX.Elemen
   );
 }
 
+/** The non-blank lines of a plain-text prop (intro, greeting): one paragraph each. */
+function paragraphs(text: string): string[] {
+  return text.split('\n').filter((line) => line.trim().length > 0);
+}
+
 /**
  * Embeddable Gemina Document Intelligence chat.
  *
@@ -746,8 +782,10 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     answerFormat = MARKDOWN_ANSWER,
     title,
     intro,
+    greeting,
     onCitationClick,
     suggestedQuestions,
+    suggestedQuestionsShown = 'always',
     onRequestStarted,
     onAnswer,
     onRequestFailed,
@@ -761,6 +799,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   const nextIdRef = useRef(0);
   const mountedRef = useRef(false);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // The conversation id (server-issued) that gives the chat memory across
   // turns. Held in a ref, not state: it changes per turn but must never
   // trigger a re-render, and the send flow reads its latest value directly.
@@ -781,11 +820,12 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     };
   }, []);
 
-  // Keep the newest message in view.
+  // Keep the newest message in view. An empty conversation shows its start
+  // instead: a greeting taller than the log is read from its first line.
   useEffect(() => {
     const log = logRef.current;
     if (log !== null) {
-      log.scrollTop = log.scrollHeight;
+      log.scrollTop = messages.length === 0 ? 0 : log.scrollHeight;
     }
   }, [messages, busy]);
 
@@ -926,17 +966,23 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     }
   }, [busy, tokenManager, baseUrl]);
 
-  const submitText = useCallback((value: string) => {
+  // Sends one message; false when nothing was sent (empty, or a reply is on its way).
+  const sendText = useCallback((value: string): boolean => {
     const text = value.trim();
     if (text.length === 0 || busyRef.current) {
-      return;
+      return false;
     }
-    setDraft('');
     appendMessage({ role: 'user', text });
     void performSend(text);
+    return true;
   }, [appendMessage, performSend]);
 
-  const submitDraft = useCallback(() => submitText(draft), [draft, submitText]);
+  // Only the draft's own send empties the box: a suggested question leaves an unsent draft as it is.
+  const submitDraft = useCallback(() => {
+    if (sendText(draft)) {
+      setDraft('');
+    }
+  }, [draft, sendText]);
 
   const retryMessage = useCallback(
     (failed: ErrorMessage) => {
@@ -955,7 +1001,11 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
-        submitDraft();
+        // A held key repeats: only a fresh press sends. Else an Enter held down on a
+        // suggested question (focus then moves here) would send the draft too.
+        if (!event.repeat) {
+          submitDraft();
+        }
       }
     },
     [submitDraft],
@@ -1025,12 +1075,19 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         aria-label="Chat messages"
         className="gemina-chat__log"
       >
+        {greeting !== undefined && greeting.trim().length > 0 && (
+          <div className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
+            {/* Each paragraph finds its own direction, as an answer's do: an English line and a Hebrew one. */}
+            {paragraphs(greeting).map((line, index) => (
+              <p key={index} className="gemina-chat__greeting-line" dir={bubbleDir}>
+                {line}
+              </p>
+            ))}
+          </div>
+        )}
         {messages.length === 0 && intro !== undefined && (
           <div className="gemina-chat__intro" dir={bubbleDir}>
-            {intro
-              .split('\n')
-              .filter((line) => line.trim().length > 0)
-              .map((line, index) => (
+            {paragraphs(intro).map((line, index) => (
                 <p key={index} className="gemina-chat__intro-line">
                   {line}
                 </p>
@@ -1122,16 +1179,25 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
           </div>
         )}
       </div>
-      {suggestedQuestions && suggestedQuestions.some((q) => q.trim()) && (
+      {suggestedQuestions && suggestedQuestions.some((q) => q.trim())
+        && (suggestedQuestionsShown === 'always' || messages.length === 0) && (
         <div className="gemina-chat__suggestions" role="group" aria-label="Suggested questions">
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (
             <button key={question} type="button" className="gemina-chat__suggestion"
-              disabled={busy} onClick={() => submitText(question)}>{question}</button>
+              disabled={busy} onClick={(event) => {
+                // From the keyboard (a click with no pointer count), focus goes on
+                // to the text box: the button is disabled, or gone ("atStart"), as
+                // the question is sent. A tap leaves it, so no keyboard opens.
+                if (sendText(question) && event.detail === 0) {
+                  inputRef.current?.focus();
+                }
+              }}>{question}</button>
           ))}
         </div>
       )}
       <form className="gemina-chat__composer" onSubmit={handleSubmit}>
         <textarea
+          ref={inputRef}
           className="gemina-chat__input"
           aria-label="Chat message"
           rows={1}

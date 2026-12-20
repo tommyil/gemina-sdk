@@ -9,6 +9,32 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.24.0 — 2026-12-21
+
+`@gemina/elements`: the chat widget can open with a greeting. The five
+language SDKs are republished unchanged.
+
+### `<GeminaChat>` opening message
+
+- New `greeting` prop: the assistant's opening message, drawn as the first
+  assistant bubble of every conversation and again after "New chat". Plain
+  text, newlines split it into paragraphs. It is drawn by the widget only: it
+  is never sent to the server and is not part of the stored conversation.
+- New `suggestedQuestionsShown` prop: `"atStart"` shows `suggestedQuestions`
+  only while the conversation is empty, as examples to begin with. The
+  default, `"always"`, keeps them as before.
+- The input's placeholder stays on one line: one too long for the box is cut,
+  with an ellipsis where the browser draws one, instead of wrapping onto a
+  second line the box does not show.
+- A click on a suggested question no longer empties the text box: a draft the
+  user was typing stays there, unsent. A suggested question chosen from the
+  keyboard hands focus to the text box; a tap leaves focus where it was, so no
+  phone keyboard opens.
+- A held Enter sends once: the key's repeats send nothing.
+- An empty conversation is shown from its start, so a greeting taller than the
+  chat is read from its first line. The newest message stays in view as before
+  once there is one.
+
 ## v0.23.0 — 2026-12-19
 
 `@gemina/elements`: the chat widget asks for markdown answers and draws them.

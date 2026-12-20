@@ -113,6 +113,11 @@ describe('GeminaChat — rendering', () => {
     expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull();
   });
 
+  it('opens with no assistant message unless a greeting is given', () => {
+    renderChat();
+    expect(screen.getByRole('log').querySelector('.gemina-chat__msg--assistant')).toBeNull();
+  });
+
   it('shows no header at all without a title or messages', () => {
     renderChat();
     expect(document.querySelector('.gemina-chat__header')).toBeNull();
@@ -156,6 +161,63 @@ describe('GeminaChat — rendering', () => {
     await screen.findByText('42.');
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
     expect(screen.getByText('Indexed data only.')).toBeTruthy();
+  });
+
+  it('opens with the greeting as an assistant bubble, one paragraph per line', () => {
+    renderChat({ greeting: 'Hi! Ask me about your invoices.\n\nI only see what Gemina extracted.' });
+
+    const bubble = document.querySelector('.gemina-chat__msg--greeting');
+    expect(bubble?.classList.contains('gemina-chat__msg--assistant')).toBe(true);
+    const lines = bubble?.querySelectorAll('.gemina-chat__greeting-line');
+    expect(Array.from(lines ?? []).map((line) => line.textContent)).toEqual([
+      'Hi! Ask me about your invoices.',
+      'I only see what Gemina extracted.',
+    ]);
+    // Text only: markup in the prop is shown as written.
+    expect(bubble?.querySelector('b, a, img')).toBeNull();
+  });
+
+  it('lets each greeting paragraph find its own direction, or holds the one given', () => {
+    const { unmount } = renderChat({ greeting: 'Hi! Ask me anything.\nכמה הוצאתי החודש?' });
+    const auto = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
+    expect(auto.map((line) => line.getAttribute('dir'))).toEqual(['auto', 'auto']);
+    unmount();
+
+    // A direction given to the widget is the root's, and every paragraph inherits it.
+    renderChat({ greeting: 'Hi!\nשלום', dir: 'rtl' });
+    const fixed = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
+    expect(fixed.map((line) => line.getAttribute('dir'))).toEqual([null, null]);
+    expect(fixed[0]?.closest('[dir]')?.getAttribute('dir')).toBe('rtl');
+  });
+
+  it('keeps the greeting above the conversation, never sends it, and shows it again after "New chat"', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    renderChat({ greeting: 'Hello there.' });
+
+    await sendMessage('total?');
+    await screen.findByText('42.');
+    const log = screen.getByRole('log');
+    const bubbles = Array.from(log.querySelectorAll('.gemina-chat__msg')).map((b) => b.textContent);
+    expect(bubbles).toEqual(['Hello there.', 'total?', '42.']);
+    expect(chatQuery).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(chatQuery.mock.calls[0])).not.toContain('Hello there.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(screen.getByText('Hello there.')).toBeTruthy();
+    expect(screen.queryByText('42.')).toBeNull();
+  });
+
+  it('draws no greeting bubble for a blank greeting', () => {
+    renderChat({ greeting: ' \n ' });
+    expect(document.querySelector('.gemina-chat__msg--greeting')).toBeNull();
+  });
+
+  it('keeps a long placeholder on one line, cut with an ellipsis', () => {
+    renderChat();
+    const css = document.head.querySelector('style[data-gemina-chat]')?.textContent ?? '';
+    const rule = css.slice(css.indexOf('.gemina-chat__input::placeholder'));
+    expect(rule).toMatch(/^\.gemina-chat__input::placeholder \{[^}]*white-space: nowrap;[^}]*text-overflow: ellipsis;/);
   });
 
   it('injects its stylesheet once, with a stable data attribute', () => {
@@ -212,6 +274,21 @@ describe('GeminaChat — sending a message', () => {
     fireEvent.change(input, { target: { value: 'first line' } });
     fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
     expect(chatQuery).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText('ok')).toBeTruthy();
+    expect(chatQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it('a held Enter sends once: its repeats send nothing', async () => {
+    chatQuery.mockResolvedValue(answer('ok'));
+    renderChat();
+    const input = screen.getByLabelText('Chat message');
+
+    fireEvent.change(input, { target: { value: 'my draft' } });
+    fireEvent.keyDown(input, { key: 'Enter', repeat: true });
+    expect(chatQuery).not.toHaveBeenCalled();
+    expect((input as HTMLTextAreaElement).value).toBe('my draft');
 
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(await screen.findByText('ok')).toBeTruthy();
@@ -701,6 +778,87 @@ describe('GeminaChat — suggestions and request lifecycle', () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
     expect(onRequestStarted).toHaveBeenCalledTimes(2);
     expect(chatQuery).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('GeminaChat — when suggestions are shown', () => {
+  it('"always" (the default) keeps them under the conversation', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    renderChat({ suggestedQuestions: ['What is the total?'] });
+
+    await sendMessage('hi');
+    await screen.findByText('42.');
+    expect(screen.getByRole('button', { name: 'What is the total?' })).toBeTruthy();
+  });
+
+  it('"atStart" shows them only before the first message, and again after "New chat"', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    renderChat({ suggestedQuestions: ['What is the total?'], suggestedQuestionsShown: 'atStart' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'What is the total?' }));
+    await screen.findByText('42.');
+    expect(screen.queryByRole('button', { name: 'What is the total?' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(screen.getByRole('button', { name: 'What is the total?' })).toBeTruthy();
+  });
+
+  it('a suggested question chosen from the keyboard hands focus to the text box; a tap does not', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    renderChat({ suggestedQuestions: ['What is the total?'], suggestedQuestionsShown: 'atStart' });
+
+    const keyboard = screen.getByRole('button', { name: 'What is the total?' });
+    keyboard.focus();
+    fireEvent.click(keyboard, { detail: 0 });
+    expect(document.activeElement).toBe(screen.getByLabelText('Chat message'));
+    await screen.findByText('42.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.click(screen.getByRole('button', { name: 'What is the total?' }), { detail: 1 });
+    expect(document.activeElement).not.toBe(screen.getByLabelText('Chat message'));
+  });
+
+  it('a suggested question leaves an unsent draft in the box', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    renderChat({ suggestedQuestions: ['What is the total?'] });
+
+    const input = screen.getByLabelText('Chat message') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'my own question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'What is the total?' }));
+    await screen.findByText('42.');
+
+    expect(input.value).toBe('my own question');
+    expect(chatQuery).toHaveBeenCalledTimes(1);
+    expect(chatQuery.mock.calls[0]?.[0]?.chatQueryInDTO.message).toBe('What is the total?');
+  });
+});
+
+describe('GeminaChat — scrolling', () => {
+  it('shows an empty conversation from its start, and the newest message once there is one', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    const scrolls: number[] = [];
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 900 });
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get: () => 0,
+      set(value: number) { if ((this as HTMLElement).getAttribute('role') === 'log') scrolls.push(value); },
+    });
+    try {
+      renderChat({ greeting: 'Hi!' });
+      expect(scrolls.at(-1)).toBe(0);
+
+      await sendMessage('hi');
+      await screen.findByText('42.');
+      expect(scrolls.at(-1)).toBe(900);
+    } finally {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      if (original) Object.defineProperty(HTMLElement.prototype, 'scrollTop', original);
+      else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop;
+    }
   });
 });
 
