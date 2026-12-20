@@ -39,6 +39,9 @@ export type GeminaChatDirection = 'ltr' | 'rtl' | 'auto';
  */
 export type GeminaChatAnswerFormat = 'markdown' | 'plain';
 
+/** When the suggested questions are shown: always, or only before the first message. */
+export type GeminaChatSuggestionsShown = 'always' | 'atStart';
+
 const MARKDOWN_ANSWER: GeminaChatAnswerFormat = 'markdown';
 const PLAIN_ANSWER: GeminaChatAnswerFormat = 'plain';
 
@@ -88,10 +91,24 @@ export interface GeminaChatProps {
    * markup, so the string stays safe and portable.
    */
   intro?: string;
+  /**
+   * The assistant's opening message: shown as the first assistant bubble of
+   * every conversation, before the user writes and after "New chat". Plain
+   * text; newlines split it into paragraphs, with no markup. It is drawn by
+   * the component only: it is not sent to the server and is not part of the
+   * conversation the server keeps.
+   */
+  greeting?: string;
   /** Called with the cited `documentId` when a citation chip is clicked. */
   onCitationClick?: (documentId: string) => void;
   /** Questions shown as keyboard-accessible buttons. Uses the normal send path. */
   suggestedQuestions?: readonly string[];
+  /**
+   * When the suggested questions are shown (default `"always"`). `"atStart"`:
+   * only while the conversation is empty, as examples to begin with; they
+   * come back with "New chat".
+   */
+  suggestedQuestionsShown?: GeminaChatSuggestionsShown;
   /** One notification per user send, including an explicit retry. No message text is passed. */
   onRequestStarted?: () => void;
   /** A completed server answer. Consumers must verify their own outcome rules. */
@@ -578,6 +595,13 @@ const CHAT_CSS = `
   color: var(--gemina-chat-muted);
 }
 .gemina-chat__intro-line { margin: 0; }
+.gemina-chat__msg--greeting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.gemina-chat__greeting-line { margin: 0; }
 .gemina-chat__typing {
   align-self: flex-start;
   display: flex;
@@ -625,6 +649,13 @@ const CHAT_CSS = `
   border-radius: var(--gemina-chat-radius);
   padding: 8px 10px;
   min-height: 38px;
+}
+/* One line, cut with an ellipsis: a long placeholder in a narrow box would
+   wrap onto a second line the one-row box does not show. */
+.gemina-chat__input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .gemina-chat__input:focus {
   outline: 2px solid var(--gemina-chat-accent);
@@ -735,6 +766,11 @@ export function GeminaChatAnswer(props: GeminaChatAnswerProps): React.JSX.Elemen
  * />
  * ```
  */
+/** The non-blank lines of a plain-text prop (intro, greeting): one paragraph each. */
+function paragraphs(text: string): string[] {
+  return text.split('\n').filter((line) => line.trim().length > 0);
+}
+
 export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   const {
     tokenManager,
@@ -746,8 +782,10 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     answerFormat = MARKDOWN_ANSWER,
     title,
     intro,
+    greeting,
     onCitationClick,
     suggestedQuestions,
+    suggestedQuestionsShown = 'always',
     onRequestStarted,
     onAnswer,
     onRequestFailed,
@@ -1025,12 +1063,18 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         aria-label="Chat messages"
         className="gemina-chat__log"
       >
+        {greeting !== undefined && greeting.trim().length > 0 && (
+          <div className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
+            {paragraphs(greeting).map((line, index) => (
+              <p key={index} className="gemina-chat__greeting-line">
+                {line}
+              </p>
+            ))}
+          </div>
+        )}
         {messages.length === 0 && intro !== undefined && (
           <div className="gemina-chat__intro" dir={bubbleDir}>
-            {intro
-              .split('\n')
-              .filter((line) => line.trim().length > 0)
-              .map((line, index) => (
+            {paragraphs(intro).map((line, index) => (
                 <p key={index} className="gemina-chat__intro-line">
                   {line}
                 </p>
@@ -1122,7 +1166,8 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
           </div>
         )}
       </div>
-      {suggestedQuestions && suggestedQuestions.some((q) => q.trim()) && (
+      {suggestedQuestions && suggestedQuestions.some((q) => q.trim())
+        && (suggestedQuestionsShown === 'always' || messages.length === 0) && (
         <div className="gemina-chat__suggestions" role="group" aria-label="Suggested questions">
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (
             <button key={question} type="button" className="gemina-chat__suggestion"

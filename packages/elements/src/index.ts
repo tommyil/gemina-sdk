@@ -11,6 +11,7 @@ export type {
   GeminaChatTheme,
   GeminaChatDirection,
   GeminaChatAnswerFormat,
+  GeminaChatSuggestionsShown,
 } from './chat';
 
 // Verification UI (React — also available as `@gemina/elements/verification`).

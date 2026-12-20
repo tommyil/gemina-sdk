@@ -161,11 +161,13 @@ import { GeminaChat } from "@gemina/elements";
 | `endUserId` | `string` | — | Forwarded with each query. On the token path the token's **signed** scope always wins server-side — this is a hint, not a security control. |
 | `theme` | `"light" \| "dark" \| "auto"` | `"auto"` | `"auto"` follows `prefers-color-scheme`. |
 | `dir` | `"ltr" \| "rtl" \| "auto"` | `"auto"` | `"auto"` flips the widget to RTL when the user's latest message contains Hebrew; bubbles also self-resolve via `dir="auto"`. |
-| `placeholder` | `string` | `"Ask about your documents…"` | Input placeholder. |
+| `placeholder` | `string` | `"Ask about your documents…"` | Input placeholder. Kept on one line: a placeholder too long for the box is cut, with an ellipsis where the browser draws one. |
 | `answerFormat` | `"markdown" \| "plain"` | `"markdown"` | How answers are asked for. See [Answer format](#answer-format). |
 | `title` | `string` | — | Header text — your brand or assistant persona (`"Acme Invoices"`, `"Gemina's AI Rep"`). When set, the header is always visible. Tint the bar with `--gemina-chat-header-bg`. |
 | `intro` | `string` | — | Plain text centered in the empty conversation area until the first message — set expectations about what the assistant can see (e.g. `"Answers come from your indexed document data."`). Newlines split it into separately spaced paragraphs. |
+| `greeting` | `string` | — | The assistant's opening message, drawn as the first assistant bubble of every conversation (again after **New chat**). Plain text; newlines split it into paragraphs. Drawn by the widget only: never sent to the server, and not part of the stored conversation. |
 | `suggestedQuestions` | `readonly string[]` | — | Clickable questions sent through the normal message handler. Disabled while a request runs. |
+| `suggestedQuestionsShown` | `"always" \| "atStart"` | `"always"` | `"atStart"` shows the suggested questions only while the conversation is empty, as examples to begin with; they come back with **New chat**. |
 | `onRequestStarted` | `() => void` | — | Runs once when a user starts a message, including an explicit retry. |
 | `onAnswer` | `(answer: ChatQueryOutDTO) => void` | — | Runs after an answer is delivered. Hosts should check their server-side workflow state before marking completion. `answer.answer` is the server's text as it came: markdown source when `answer.answerFormat` is `"markdown"`. |
 | `onRequestFailed` | `(error: unknown) => void` | — | Runs when that message fails. Internal authentication retries stay part of the same message. |
