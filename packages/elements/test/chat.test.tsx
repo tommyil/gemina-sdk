@@ -177,6 +177,19 @@ describe('GeminaChat — rendering', () => {
     expect(bubble?.querySelector('b, a, img')).toBeNull();
   });
 
+  it('lets each greeting paragraph find its own direction, or holds the one given', () => {
+    const { unmount } = renderChat({ greeting: 'Hi! Ask me anything.\nכמה הוצאתי החודש?' });
+    const auto = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
+    expect(auto.map((line) => line.getAttribute('dir'))).toEqual(['auto', 'auto']);
+    unmount();
+
+    // A direction given to the widget is the root's, and every paragraph inherits it.
+    renderChat({ greeting: 'Hi!\nשלום', dir: 'rtl' });
+    const fixed = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
+    expect(fixed.map((line) => line.getAttribute('dir'))).toEqual([null, null]);
+    expect(fixed[0]?.closest('[dir]')?.getAttribute('dir')).toBe('rtl');
+  });
+
   it('keeps the greeting above the conversation, never sends it, and shows it again after "New chat"', async () => {
     chatQuery.mockResolvedValue(answer('42.'));
     deleteChatSession.mockResolvedValue(undefined);

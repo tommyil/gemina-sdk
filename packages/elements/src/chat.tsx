@@ -1077,8 +1077,9 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
       >
         {greeting !== undefined && greeting.trim().length > 0 && (
           <div className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
+            {/* Each paragraph finds its own direction, as an answer's do: an English line and a Hebrew one. */}
             {paragraphs(greeting).map((line, index) => (
-              <p key={index} className="gemina-chat__greeting-line">
+              <p key={index} className="gemina-chat__greeting-line" dir={bubbleDir}>
                 {line}
               </p>
             ))}
