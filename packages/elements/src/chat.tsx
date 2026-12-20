@@ -15,6 +15,7 @@ import type * as React from 'react';
 import { GeminaClient } from '@gemina/sdk';
 import type { ChatQueryOutDTO } from '@gemina/sdk';
 import { MarkdownAnswer } from './internal/markdown-answer';
+import { greetingMessages, useTypedGreeting } from './internal/typed-greeting';
 import {
   getResponseLike,
   httpStatus,
@@ -92,13 +93,16 @@ export interface GeminaChatProps {
    */
   intro?: string;
   /**
-   * The assistant's opening message: shown as the first assistant bubble of
-   * every conversation, before the user writes and after "New chat". Plain
-   * text; newlines split it into paragraphs, with no markup. It is drawn by
-   * the component only: it is not sent to the server and is not part of the
-   * conversation the server keeps.
+   * The assistant's opening message, or messages: shown first in every
+   * conversation, before the user writes and after "New chat". A string is
+   * one message; an array is several, one bubble each. They arrive one after
+   * another, each after a short "typing" pause, as a person would send them;
+   * all at once when the user starts typing or prefers reduced motion. Plain
+   * text; newlines split a message into paragraphs, with no markup. Drawn by
+   * the component only: not sent to the server and not part of the
+   * conversation the server keeps. Suggested questions wait for the last one.
    */
-  greeting?: string;
+  greeting?: string | readonly string[];
   /** Called with the cited `documentId` when a citation chip is clicked. */
   onCitationClick?: (documentId: string) => void;
   /** Questions shown as keyboard-accessible buttons. Uses the normal send path. */
@@ -794,6 +798,10 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
+  // A new conversation counts up, so the greeting is typed again.
+  const [conversation, setConversation] = useState(0);
+  const greetings = greetingMessages(greeting);
+  const typed = useTypedGreeting(greetings, conversation, messages.length > 0 || draft.length > 0);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const nextIdRef = useRef(0);
@@ -952,6 +960,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     sessionIdRef.current = undefined;
     setMessages([]);
     setDraft('');
+    setConversation((count) => count + 1);
     if (staleSession !== undefined) {
       void (async () => {
         try {
@@ -1075,14 +1084,24 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         aria-label="Chat messages"
         className="gemina-chat__log"
       >
-        {greeting !== undefined && greeting.trim().length > 0 && (
-          <div className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
+        {greetings.slice(0, typed.shown).map((message, at) => (
+          <div key={at} className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
             {/* Each paragraph finds its own direction, as an answer's do: an English line and a Hebrew one. */}
-            {paragraphs(greeting).map((line, index) => (
+            {paragraphs(message).map((line, index) => (
               <p key={index} className="gemina-chat__greeting-line" dir={bubbleDir}>
                 {line}
               </p>
             ))}
+          </div>
+        ))}
+        {typed.typing && (
+          // Dots only, hidden from screen readers: each message is announced once, as it arrives.
+          <div className="gemina-chat__typing gemina-chat__typing--greeting" aria-hidden="true">
+            <span className="gemina-chat__typing-dots">
+              <span />
+              <span />
+              <span />
+            </span>
           </div>
         )}
         {messages.length === 0 && intro !== undefined && (
@@ -1179,7 +1198,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
           </div>
         )}
       </div>
-      {suggestedQuestions && suggestedQuestions.some((q) => q.trim())
+      {suggestedQuestions && suggestedQuestions.some((q) => q.trim()) && !typed.typing
         && (suggestedQuestionsShown === 'always' || messages.length === 0) && (
         <div className="gemina-chat__suggestions" role="group" aria-label="Suggested questions">
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (

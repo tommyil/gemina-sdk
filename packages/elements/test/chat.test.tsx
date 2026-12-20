@@ -1,7 +1,7 @@
 /**
  * <GeminaChat> — offline component tests with a mocked @gemina/sdk.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GeminaChat, GeminaChatAnswer } from '../src/chat';
 import { GeminaTokenManager } from '../src/token-manager';
@@ -163,9 +163,10 @@ describe('GeminaChat — rendering', () => {
     expect(screen.getByText('Indexed data only.')).toBeTruthy();
   });
 
-  it('opens with the greeting as an assistant bubble, one paragraph per line', () => {
+  it('opens with the greeting as an assistant bubble, one paragraph per line', async () => {
     renderChat({ greeting: 'Hi! Ask me about your invoices.\n\nI only see what Gemina extracted.' });
 
+    await screen.findByText('Hi! Ask me about your invoices.');
     const bubble = document.querySelector('.gemina-chat__msg--greeting');
     expect(bubble?.classList.contains('gemina-chat__msg--assistant')).toBe(true);
     const lines = bubble?.querySelectorAll('.gemina-chat__greeting-line');
@@ -177,14 +178,16 @@ describe('GeminaChat — rendering', () => {
     expect(bubble?.querySelector('b, a, img')).toBeNull();
   });
 
-  it('lets each greeting paragraph find its own direction, or holds the one given', () => {
+  it('lets each greeting paragraph find its own direction, or holds the one given', async () => {
     const { unmount } = renderChat({ greeting: 'Hi! Ask me anything.\nכמה הוצאתי החודש?' });
+    await screen.findByText('Hi! Ask me anything.');
     const auto = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
     expect(auto.map((line) => line.getAttribute('dir'))).toEqual(['auto', 'auto']);
     unmount();
 
     // A direction given to the widget is the root's, and every paragraph inherits it.
     renderChat({ greeting: 'Hi!\nשלום', dir: 'rtl' });
+    await screen.findByText('שלום');
     const fixed = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
     expect(fixed.map((line) => line.getAttribute('dir'))).toEqual([null, null]);
     expect(fixed[0]?.closest('[dir]')?.getAttribute('dir')).toBe('rtl');
@@ -204,13 +207,14 @@ describe('GeminaChat — rendering', () => {
     expect(JSON.stringify(chatQuery.mock.calls[0])).not.toContain('Hello there.');
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-    expect(screen.getByText('Hello there.')).toBeTruthy();
+    expect(await screen.findByText('Hello there.')).toBeTruthy();
     expect(screen.queryByText('42.')).toBeNull();
   });
 
-  it('draws no greeting bubble for a blank greeting', () => {
+  it('draws no greeting bubble, and no typing, for a blank greeting', () => {
     renderChat({ greeting: ' \n ' });
     expect(document.querySelector('.gemina-chat__msg--greeting')).toBeNull();
+    expect(document.querySelector('.gemina-chat__typing--greeting')).toBeNull();
   });
 
   it('keeps a long placeholder on one line, cut with an ellipsis', () => {
@@ -778,6 +782,76 @@ describe('GeminaChat — suggestions and request lifecycle', () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
     expect(onRequestStarted).toHaveBeenCalledTimes(2);
     expect(chatQuery).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('GeminaChat — the greeting is typed, one message after another', () => {
+  const bubbles = () => Array.from(document.querySelectorAll('.gemina-chat__msg--greeting')).map((b) => b.textContent);
+  const typing = () => document.querySelector('.gemina-chat__typing--greeting');
+  const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  const reducedMotion = (reduce: boolean) => {
+    window.matchMedia = vi.fn().mockReturnValue({ matches: reduce }) as unknown as typeof window.matchMedia;
+  };
+  const original = window.matchMedia;
+  afterEach(() => {
+    vi.useRealTimers();
+    window.matchMedia = original;
+  });
+
+  it('shows "typing", then each message in turn, then the suggested questions', () => {
+    vi.useFakeTimers();
+    renderChat({ greeting: ['Hi!', 'Ask me about your invoices.'], suggestedQuestions: ['What is the total?'] });
+
+    expect(bubbles()).toEqual([]);
+    expect(typing()?.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.queryByRole('button', { name: 'What is the total?' })).toBeNull();
+
+    wait(273); // 250 + 8 per character of "Hi!" is 274 ms
+    expect(bubbles()).toEqual([]);
+    wait(1);
+    expect(bubbles()).toEqual(['Hi!']);
+    expect(typing()).not.toBeNull();
+
+    wait(1000);
+    expect(bubbles()).toEqual(['Hi!', 'Ask me about your invoices.']);
+    expect(typing()).toBeNull();
+    expect(screen.getByRole('button', { name: 'What is the total?' })).toBeTruthy();
+  });
+
+  it('shows the whole greeting at once when the user starts typing', () => {
+    vi.useFakeTimers();
+    renderChat({ greeting: ['Hi!', 'Ask me anything.'] });
+
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'h' } });
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+    expect(typing()).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: '' } });
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+  });
+
+  it('shows the whole greeting at once to a user who prefers reduced motion', () => {
+    reducedMotion(true);
+    renderChat({ greeting: ['Hi!', 'Ask me anything.'] });
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+    expect(typing()).toBeNull();
+  });
+
+  it('types it again after "New chat"', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    reducedMotion(false);
+    renderChat({ greeting: ['Hi!', 'Ask me anything.'] });
+    await sendMessage('total?');
+    await screen.findByText('42.');
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(bubbles()).toEqual([]);
+    expect(typing()).not.toBeNull();
+    wait(1000); // each message's pause starts once the one before it is shown
+    wait(1000);
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
   });
 });
 
