@@ -871,6 +871,10 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     expect(bubbles()).toEqual([]);
     expect(typing()?.getAttribute('aria-hidden')).toBe('true');
     expect(screen.queryByRole('button', { name: 'What is the total?' })).toBeNull();
+    // The row keeps its place, unseen, so nothing moves when it appears.
+    const row = document.querySelector('.gemina-chat__suggestions');
+    expect(row?.classList.contains('gemina-chat__suggestions--waiting')).toBe(true);
+    expect(getComputedStyle(row as Element).visibility).toBe('hidden');
 
     wait(273); // 250 + 8 per character of "Hi!" is 274 ms
     expect(bubbles()).toEqual([]);
@@ -886,6 +890,7 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     expect(bubbles()).toEqual(['Hi!', 'Ask me about your invoices.']);
     expect(typing()).toBeNull();
     expect(questions()).toBeTruthy();
+    expect(document.querySelector('.gemina-chat__suggestions--waiting')).toBeNull();
   });
 
   it('shows the whole greeting at once when the user starts typing', () => {

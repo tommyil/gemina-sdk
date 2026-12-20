@@ -629,6 +629,8 @@ const CHAT_CSS = `
   opacity: 0.25;
   animation: gemina-chat-thinking 1.2s infinite ease-in-out;
 }
+/* Unseen and out of reach until the greeting is complete; its space is kept. */
+.gemina-chat__suggestions--waiting { visibility: hidden; }
 /* The greeting's "typing": the dots in a small assistant bubble, as a person's would show. */
 .gemina-chat__typing--greeting {
   padding: 12px 14px;
@@ -1216,9 +1218,16 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
           </div>
         )}
       </div>
-      {suggestedQuestions && suggestedQuestions.some((q) => q.trim()) && !typed.typing
+      {suggestedQuestions && suggestedQuestions.some((q) => q.trim())
         && (suggestedQuestionsShown === 'always' || messages.length === 0) && (
-        <div className="gemina-chat__suggestions" role="group" aria-label="Suggested questions">
+        // While the greeting is typed the row holds its place, unseen: nothing
+        // moves under a finger reaching for the text box when it appears.
+        <div
+          className={`gemina-chat__suggestions${typed.typing ? ' gemina-chat__suggestions--waiting' : ''}`}
+          role="group"
+          aria-label="Suggested questions"
+          aria-hidden={typed.typing ? true : undefined}
+        >
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (
             <button key={question} type="button" className="gemina-chat__suggestion"
               disabled={busy} onClick={(event) => {
