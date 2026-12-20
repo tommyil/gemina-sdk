@@ -22,10 +22,29 @@ export function greetingMessages(greeting: string | readonly string[] | undefine
   return all.filter((message) => message.trim().length > 0);
 }
 
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/** The user's reduced-motion preference, followed as it changes; false until mounted. */
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  // Read after mounting, never while rendering: a server-rendered page has no
+  // window, and its first render must match the browser's.
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') {
+      return undefined;
+    }
+    const query = window.matchMedia(REDUCED_MOTION_QUERY);
+    setReduced(query.matches);
+    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
+    // Safari before 14 has only the older addListener/removeListener.
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', onChange);
+      return () => query.removeEventListener('change', onChange);
+    }
+    query.addListener(onChange);
+    return () => query.removeListener(onChange);
+  }, []);
+  return reduced;
 }
 
 /**
@@ -41,12 +60,7 @@ export function useTypedGreeting(
 ): { shown: number; typing: boolean } {
   const total = messages.length;
   const [state, setState] = useState({ key: restartKey, shown: 0 });
-  // Read after mounting, never while rendering: a server-rendered page has no
-  // window, and its first render must match the browser's.
-  const [reducedMotion, setReducedMotion] = useState(false);
-  useEffect(() => {
-    setReducedMotion(prefersReducedMotion());
-  }, []);
+  const reducedMotion = useReducedMotion();
 
   // Settled while rendering, not in an effect, so a new conversation never
   // draws the last one's greeting for a frame before the dots.
@@ -55,15 +69,16 @@ export function useTypedGreeting(
     key = restartKey;
     shown = 0;
   }
-  if (showAll && shown < total) {
+  // Shown at once is shown for good: turning reduced motion off later does not
+  // take a message back.
+  if ((showAll || reducedMotion) && shown < total) {
     shown = total;
   }
   if (key !== state.key || shown !== state.shown) {
     setState({ key, shown });
   }
 
-  const instant = reducedMotion || shown >= total;
-  const next = instant ? undefined : messages[shown];
+  const next = shown >= total ? undefined : messages[shown];
   useEffect(() => {
     if (next === undefined) {
       return undefined;
@@ -75,6 +90,6 @@ export function useTypedGreeting(
     return () => clearTimeout(timer);
   }, [next, shown]);
 
-  const visible = reducedMotion ? total : Math.min(shown, total);
+  const visible = Math.min(shown, total);
   return { shown: visible, typing: visible < total };
 }
