@@ -27,7 +27,10 @@ language SDKs are republished unchanged.
   with an ellipsis where the browser draws one, instead of wrapping onto a
   second line the box does not show.
 - A click on a suggested question no longer empties the text box: a draft the
-  user was typing stays there, unsent.
+  user was typing stays there, unsent. A suggested question chosen from the
+  keyboard hands focus to the text box; a tap leaves focus where it was, so no
+  phone keyboard opens.
+- A held Enter sends once: the key's repeats send nothing.
 - An empty conversation is shown from its start, so a greeting taller than the
   chat is read from its first line. The newest message stays in view as before
   once there is one.

@@ -267,6 +267,21 @@ describe('GeminaChat — sending a message', () => {
     expect(chatQuery).toHaveBeenCalledTimes(1);
   });
 
+  it('a held Enter sends once: its repeats send nothing', async () => {
+    chatQuery.mockResolvedValue(answer('ok'));
+    renderChat();
+    const input = screen.getByLabelText('Chat message');
+
+    fireEvent.change(input, { target: { value: 'my draft' } });
+    fireEvent.keyDown(input, { key: 'Enter', repeat: true });
+    expect(chatQuery).not.toHaveBeenCalled();
+    expect((input as HTMLTextAreaElement).value).toBe('my draft');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText('ok')).toBeTruthy();
+    expect(chatQuery).toHaveBeenCalledTimes(1);
+  });
+
   it('marks a confident=false answer with the low-confidence treatment', async () => {
     chatQuery.mockResolvedValueOnce(
       answer('Maybe around 12 invoices.', { confident: false }),

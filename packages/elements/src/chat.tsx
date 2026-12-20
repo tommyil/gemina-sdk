@@ -1001,7 +1001,11 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
-        submitDraft();
+        // A held key repeats: only a fresh press sends. Else an Enter held down on a
+        // suggested question (focus then moves here) would send the draft too.
+        if (!event.repeat) {
+          submitDraft();
+        }
       }
     },
     [submitDraft],
