@@ -910,6 +910,44 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     expect(typing()).toBeNull();
   });
 
+  it('types a message the host adds after shortening the greeting', () => {
+    vi.useFakeTimers();
+    const { rerender, tokenManager } = renderChat({ greeting: ['Hi!', 'Two.'] });
+    wait(1000);
+    wait(1000);
+    expect(bubbles()).toEqual(['Hi!', 'Two.']);
+    rerender(<GeminaChat tokenManager={tokenManager} greeting={['Hi!']} />);
+    rerender(<GeminaChat tokenManager={tokenManager} greeting={['Hi!', 'Three.']} />);
+    expect(bubbles()).toEqual(['Hi!']);
+    expect(typing()).not.toBeNull();
+  });
+
+  it('leaves no timer behind when the chat goes away mid-greeting', () => {
+    vi.useFakeTimers();
+    const before = vi.getTimerCount();
+    const { unmount } = renderChat({ greeting: ['Hi!', 'Two.'] });
+    expect(vi.getTimerCount()).toBeGreaterThan(before);
+    unmount();
+    expect(vi.getTimerCount()).toBe(before);
+  });
+
+  it('a new conversation\'s greeting is new nodes, so it is announced again', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    reducedMotion(true);
+    renderChat({ greeting: ['Hi!'] });
+    await screen.findByText('Hi!');
+    const first = document.querySelector('.gemina-chat__msg--greeting');
+    await sendMessage('total?');
+    await screen.findByText('42.');
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }), { detail: 0 });
+    const again = document.querySelector('.gemina-chat__msg--greeting');
+    expect(again?.textContent).toBe('Hi!');
+    expect(again).not.toBe(first);
+    // From the keyboard, focus goes on to the text box.
+    expect(document.activeElement).toBe(screen.getByLabelText('Chat message'));
+  });
+
   it('draws the dots on the assistant side in a right-to-left chat', () => {
     renderChat({ greeting: ['שלום'], dir: 'rtl' });
     const css = document.head.querySelector('style[data-gemina-chat]')?.textContent ?? '';

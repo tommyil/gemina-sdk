@@ -1077,7 +1077,15 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
             <button
               type="button"
               className="gemina-chat__newchat"
-              onClick={startNewChat}
+              onClick={(event) => {
+                startNewChat();
+                // The button leaves with the messages. From the keyboard (a click
+                // with no pointer count) focus goes on to the text box; a tap
+                // leaves it, so no keyboard opens.
+                if (event.detail === 0) {
+                  inputRef.current?.focus();
+                }
+              }}
               disabled={busy}
             >
               New chat
@@ -1093,8 +1101,9 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         aria-label="Chat messages"
         className="gemina-chat__log"
       >
+        {/* Keyed by conversation too: a new one's greeting is new nodes, announced again. */}
         {greetings.slice(0, typed.shown).map((message, at) => (
-          <div key={at} className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
+          <div key={`${conversation}:${at}`} className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
             {/* Each paragraph finds its own direction, as an answer's do: an English line and a Hebrew one. */}
             {paragraphs(message).map((line, index) => (
               <p key={index} className="gemina-chat__greeting-line" dir={bubbleDir}>

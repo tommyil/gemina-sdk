@@ -73,6 +73,8 @@ export function useTypedGreeting(
     begun = false;
   }
   begun = begun || showAll;
+  // A greeting the host shortened: a message it adds later is typed, not shown at once.
+  shown = Math.min(shown, total);
   // Shown at once is shown for good: turning reduced motion off later does not
   // take a message back.
   if ((begun || reducedMotion) && shown < total) {
@@ -94,6 +96,5 @@ export function useTypedGreeting(
     return () => clearTimeout(timer);
   }, [next, shown]);
 
-  const visible = Math.min(shown, total);
-  return { shown: visible, typing: visible < total };
+  return { shown, typing: shown < total };
 }
