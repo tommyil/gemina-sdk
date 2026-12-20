@@ -785,6 +785,40 @@ describe('GeminaChat — suggestions and request lifecycle', () => {
   });
 });
 
+describe('GeminaChat — shows end users no "Gemina"', () => {
+  // Platforms embed the chat in their own apps; their users expect the app's
+  // assistant. Every text the widget itself draws, in every state, says nothing
+  // of Gemina (the props a host passes are its own business).
+  const visibleText = () => {
+    const root = document.querySelector('.gemina-chat');
+    const attributes = Array.from(root?.querySelectorAll('*') ?? []).flatMap((element) =>
+      ['aria-label', 'title', 'placeholder', 'alt'].map((name) => element.getAttribute(name) ?? ''));
+    return [root?.textContent ?? '', ...attributes].join('\n');
+  };
+
+  it('empty, waiting, answered and failed', async () => {
+    let resolve: (value: unknown) => void = () => undefined;
+    chatQuery.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    renderChat({ suggestedQuestions: ['What is the total?'] });
+    expect(visibleText()).not.toMatch(/gemina/i);
+
+    await sendMessage('total?');
+    expect(visibleText()).not.toMatch(/gemina/i); // "Thinking"
+    resolve(answer('42.'));
+    await screen.findByText('42.');
+    expect(visibleText()).not.toMatch(/gemina/i);
+
+    const failures = [401, 403, 404, 422, 429, 500, 502, 503];
+    for (const [index, status] of failures.entries()) {
+      chatQuery.mockReset();
+      chatQuery.mockRejectedValue(httpError(status, {}));
+      await sendMessage(`q${status}`);
+      await waitFor(() => expect(document.querySelectorAll('.gemina-chat__msg--error').length).toBe(index + 1));
+    }
+    expect(visibleText()).not.toMatch(/gemina/i);
+  });
+});
+
 describe('GeminaChat — the greeting is typed, one message after another', () => {
   const bubbles = () => Array.from(document.querySelectorAll('.gemina-chat__msg--greeting')).map((b) => b.textContent);
   const typing = () => document.querySelector('.gemina-chat__typing--greeting');

@@ -40,27 +40,41 @@ export function useTypedGreeting(
   showAll: boolean,
 ): { shown: number; typing: boolean } {
   const total = messages.length;
-  const [shown, setShown] = useState(() => (prefersReducedMotion() ? total : 0));
-
+  const [state, setState] = useState({ key: restartKey, shown: 0 });
+  // Read after mounting, never while rendering: a server-rendered page has no
+  // window, and its first render must match the browser's.
+  const [reducedMotion, setReducedMotion] = useState(false);
   useEffect(() => {
-    setShown(prefersReducedMotion() ? total : 0);
-  }, [restartKey, total]);
+    setReducedMotion(prefersReducedMotion());
+  }, []);
 
-  useEffect(() => {
-    if (showAll) {
-      setShown(total);
-    }
-  }, [showAll, total]);
+  // Settled while rendering, not in an effect, so a new conversation never
+  // draws the last one's greeting for a frame before the dots.
+  let { key, shown } = state;
+  if (key !== restartKey) {
+    key = restartKey;
+    shown = 0;
+  }
+  if (showAll && shown < total) {
+    shown = total;
+  }
+  if (key !== state.key || shown !== state.shown) {
+    setState({ key, shown });
+  }
 
-  const next = messages[shown];
+  const instant = reducedMotion || shown >= total;
+  const next = instant ? undefined : messages[shown];
   useEffect(() => {
-    if (showAll || next === undefined) {
+    if (next === undefined) {
       return undefined;
     }
-    const timer = setTimeout(() => setShown((count) => count + 1), typingDelay(next));
+    const timer = setTimeout(
+      () => setState((current) => ({ ...current, shown: current.shown + 1 })),
+      typingDelay(next),
+    );
     return () => clearTimeout(timer);
-  }, [next, shown, showAll]);
+  }, [next, shown]);
 
-  const visible = showAll ? total : Math.min(shown, total);
+  const visible = reducedMotion ? total : Math.min(shown, total);
   return { shown: visible, typing: visible < total };
 }
