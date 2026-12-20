@@ -900,6 +900,22 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
   });
 
+  it('stays whole once the user has begun, even if the host adds a message', () => {
+    vi.useFakeTimers();
+    const { rerender, tokenManager } = renderChat({ greeting: ['Hi!'] });
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'h' } });
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: '' } });
+    rerender(<GeminaChat tokenManager={tokenManager} greeting={['Hi!', 'One more thing.']} />);
+    expect(bubbles()).toEqual(['Hi!', 'One more thing.']);
+    expect(typing()).toBeNull();
+  });
+
+  it('draws the dots on the assistant side in a right-to-left chat', () => {
+    renderChat({ greeting: ['שלום'], dir: 'rtl' });
+    const css = document.head.querySelector('style[data-gemina-chat]')?.textContent ?? '';
+    expect(css).toMatch(/\.gemina-chat\[dir="rtl"\] \.gemina-chat__typing \{\s*align-self: flex-end;/);
+  });
+
   it('shows the whole greeting at once to a user who prefers reduced motion', () => {
     reducedMotion(true);
     renderChat({ greeting: ['Hi!', 'Ask me anything.'] });

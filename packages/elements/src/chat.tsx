@@ -536,7 +536,8 @@ const CHAT_CSS = `
 .gemina-chat--rtl .gemina-chat__msg--user, .gemina-chat[dir="rtl"] .gemina-chat__msg--user {
   align-self: flex-start;
 }
-.gemina-chat--rtl .gemina-chat__msg--assistant, .gemina-chat[dir="rtl"] .gemina-chat__msg--assistant {
+.gemina-chat--rtl .gemina-chat__msg--assistant, .gemina-chat[dir="rtl"] .gemina-chat__msg--assistant,
+.gemina-chat--rtl .gemina-chat__typing, .gemina-chat[dir="rtl"] .gemina-chat__typing {
   align-self: flex-end;
 }
 .gemina-chat__msg--assistant {

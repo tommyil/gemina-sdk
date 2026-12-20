@@ -59,23 +59,27 @@ export function useTypedGreeting(
   showAll: boolean,
 ): { shown: number; typing: boolean } {
   const total = messages.length;
-  const [state, setState] = useState({ key: restartKey, shown: 0 });
+  // `begun`: the user has typed or sent in this conversation; from then on the
+  // greeting is whole, even if the host adds a message to it later.
+  const [state, setState] = useState({ key: restartKey, shown: 0, begun: false });
   const reducedMotion = useReducedMotion();
 
   // Settled while rendering, not in an effect, so a new conversation never
   // draws the last one's greeting for a frame before the dots.
-  let { key, shown } = state;
+  let { key, shown, begun } = state;
   if (key !== restartKey) {
     key = restartKey;
     shown = 0;
+    begun = false;
   }
+  begun = begun || showAll;
   // Shown at once is shown for good: turning reduced motion off later does not
   // take a message back.
-  if ((showAll || reducedMotion) && shown < total) {
+  if ((begun || reducedMotion) && shown < total) {
     shown = total;
   }
-  if (key !== state.key || shown !== state.shown) {
-    setState({ key, shown });
+  if (key !== state.key || shown !== state.shown || begun !== state.begun) {
+    setState({ key, shown, begun });
   }
 
   const next = shown >= total ? undefined : messages[shown];
