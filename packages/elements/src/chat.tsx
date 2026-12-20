@@ -628,6 +628,14 @@ const CHAT_CSS = `
   opacity: 0.25;
   animation: gemina-chat-thinking 1.2s infinite ease-in-out;
 }
+/* The greeting's "typing": the dots in a small assistant bubble, as a person's would show. */
+.gemina-chat__typing--greeting {
+  padding: 12px 14px;
+  border-radius: var(--gemina-chat-radius);
+  background: var(--gemina-chat-assistant-bg);
+}
+.gemina-chat__typing--greeting .gemina-chat__typing-dots { gap: 4px; }
+.gemina-chat__typing--greeting .gemina-chat__typing-dots span { width: 6px; height: 6px; }
 .gemina-chat__typing-dots span:nth-child(2) { animation-delay: 0.2s; }
 .gemina-chat__typing-dots span:nth-child(3) { animation-delay: 0.4s; }
 @keyframes gemina-chat-thinking {
