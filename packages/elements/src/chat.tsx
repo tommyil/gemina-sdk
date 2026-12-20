@@ -819,11 +819,12 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     };
   }, []);
 
-  // Keep the newest message in view.
+  // Keep the newest message in view. An empty conversation shows its start
+  // instead: a greeting taller than the log is read from its first line.
   useEffect(() => {
     const log = logRef.current;
     if (log !== null) {
-      log.scrollTop = log.scrollHeight;
+      log.scrollTop = messages.length === 0 ? 0 : log.scrollHeight;
     }
   }, [messages, busy]);
 
@@ -964,17 +965,23 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
     }
   }, [busy, tokenManager, baseUrl]);
 
-  const submitText = useCallback((value: string) => {
+  // Sends one message; false when nothing was sent (empty, or a reply is on its way).
+  const sendText = useCallback((value: string): boolean => {
     const text = value.trim();
     if (text.length === 0 || busyRef.current) {
-      return;
+      return false;
     }
-    setDraft('');
     appendMessage({ role: 'user', text });
     void performSend(text);
+    return true;
   }, [appendMessage, performSend]);
 
-  const submitDraft = useCallback(() => submitText(draft), [draft, submitText]);
+  // Only the draft's own send empties the box: a suggested question leaves an unsent draft as it is.
+  const submitDraft = useCallback(() => {
+    if (sendText(draft)) {
+      setDraft('');
+    }
+  }, [draft, sendText]);
 
   const retryMessage = useCallback(
     (failed: ErrorMessage) => {
@@ -1171,7 +1178,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         <div className="gemina-chat__suggestions" role="group" aria-label="Suggested questions">
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (
             <button key={question} type="button" className="gemina-chat__suggestion"
-              disabled={busy} onClick={() => submitText(question)}>{question}</button>
+              disabled={busy} onClick={() => sendText(question)}>{question}</button>
           ))}
         </div>
       )}

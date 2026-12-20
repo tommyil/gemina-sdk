@@ -26,6 +26,11 @@ language SDKs are republished unchanged.
 - The input's placeholder stays on one line: one too long for the box is cut,
   with an ellipsis where the browser draws one, instead of wrapping onto a
   second line the box does not show.
+- A click on a suggested question no longer empties the text box: a draft the
+  user was typing stays there, unsent.
+- An empty conversation is shown from its start, so a greeting taller than the
+  chat is read from its first line. The newest message stays in view as before
+  once there is one.
 
 ## v0.23.0 — 2026-12-19
 

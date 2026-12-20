@@ -770,6 +770,46 @@ describe('GeminaChat — when suggestions are shown', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
     expect(screen.getByRole('button', { name: 'What is the total?' })).toBeTruthy();
   });
+
+  it('a suggested question leaves an unsent draft in the box', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    renderChat({ suggestedQuestions: ['What is the total?'] });
+
+    const input = screen.getByLabelText('Chat message') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'my own question' } });
+    fireEvent.click(screen.getByRole('button', { name: 'What is the total?' }));
+    await screen.findByText('42.');
+
+    expect(input.value).toBe('my own question');
+    expect(chatQuery).toHaveBeenCalledTimes(1);
+    expect(chatQuery.mock.calls[0]?.[0]?.chatQueryInDTO.message).toBe('What is the total?');
+  });
+});
+
+describe('GeminaChat — scrolling', () => {
+  it('shows an empty conversation from its start, and the newest message once there is one', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    const scrolls: number[] = [];
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTop');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 900 });
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
+      configurable: true,
+      get: () => 0,
+      set(value: number) { if ((this as HTMLElement).getAttribute('role') === 'log') scrolls.push(value); },
+    });
+    try {
+      renderChat({ greeting: 'Hi!' });
+      expect(scrolls.at(-1)).toBe(0);
+
+      await sendMessage('hi');
+      await screen.findByText('42.');
+      expect(scrolls.at(-1)).toBe(900);
+    } finally {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      if (original) Object.defineProperty(HTMLElement.prototype, 'scrollTop', original);
+      else delete (HTMLElement.prototype as { scrollTop?: number }).scrollTop;
+    }
+  });
 });
 
 describe('GeminaChatAnswer — one answer outside the widget', () => {
