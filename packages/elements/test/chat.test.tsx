@@ -949,7 +949,13 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     const first = document.querySelector('.gemina-chat__msg--greeting');
     await sendMessage('total?');
     await screen.findByText('42.');
+    // Focus comes once the new conversation is drawn: the old answer is gone by then.
+    let answerAtFocus: boolean | undefined;
+    screen.getByLabelText('Chat message').addEventListener('focus', () => {
+      answerAtFocus = screen.queryByText('42.') !== null;
+    });
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }), { detail: 0 });
+    expect(answerAtFocus).toBe(false);
     const again = document.querySelector('.gemina-chat__msg--greeting');
     expect(again?.textContent).toBe('Hi!');
     expect(again).not.toBe(first);

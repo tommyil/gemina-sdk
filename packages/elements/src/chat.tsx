@@ -820,6 +820,15 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
   const [draft, setDraft] = useState('');
   // A new conversation counts up, so the greeting is typed again.
   const [conversation, setConversation] = useState(0);
+  // "New chat" from the keyboard: focus the text box after the reset is drawn,
+  // not before, or the page scrolls to where the old text box was.
+  const focusAfterResetRef = useRef(false);
+  useEffect(() => {
+    if (focusAfterResetRef.current) {
+      focusAfterResetRef.current = false;
+      inputRef.current?.focus();
+    }
+  }, [conversation]);
   const greetings = greetingMessages(greeting);
   const typed = useTypedGreeting(greetings, conversation, messages.length > 0 || draft.length > 0);
   const [busy, setBusy] = useState(false);
@@ -1089,13 +1098,11 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
               type="button"
               className="gemina-chat__newchat"
               onClick={(event) => {
-                startNewChat();
                 // The button leaves with the messages. From the keyboard (a click
-                // with no pointer count) focus goes on to the text box; a tap
-                // leaves it, so no keyboard opens.
-                if (event.detail === 0) {
-                  inputRef.current?.focus();
-                }
+                // with no pointer count) focus goes on to the text box, once the
+                // new conversation is drawn; a tap leaves it, so no keyboard opens.
+                focusAfterResetRef.current = event.detail === 0;
+                startNewChat();
               }}
               disabled={busy}
             >
