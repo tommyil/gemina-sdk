@@ -631,7 +631,16 @@ const CHAT_CSS = `
 }
 /* Unseen and out of reach until the greeting is complete; its space is kept. */
 .gemina-chat__suggestions--waiting { visibility: hidden; }
-/* The greeting's "typing": the dots in a small assistant bubble, as a person's would show. */
+/* A greeting message still to come: its place kept, unseen. */
+.gemina-chat__msg--coming { visibility: hidden; position: relative; }
+/* The greeting's "typing": the dots in a small assistant bubble, as a person's would
+   show, at the top corner of the place the next message will fill. */
+.gemina-chat__msg--coming > .gemina-chat__typing--greeting {
+  visibility: visible;
+  position: absolute;
+  top: 0;
+  left: 0;
+}
 .gemina-chat__typing--greeting {
   padding: 12px 14px;
   border-radius: var(--gemina-chat-radius);
@@ -1103,27 +1112,39 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
         aria-label="Chat messages"
         className="gemina-chat__log"
       >
-        {/* Keyed by conversation too: a new one's greeting is new nodes, announced again. */}
-        {greetings.slice(0, typed.shown).map((message, at) => (
-          <div key={`${conversation}:${at}`} className="gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting" dir={bubbleDir}>
-            {/* Each paragraph finds its own direction, as an answer's do: an English line and a Hebrew one. */}
-            {paragraphs(message).map((line, index) => (
-              <p key={index} className="gemina-chat__greeting-line" dir={bubbleDir}>
-                {line}
-              </p>
-            ))}
-          </div>
-        ))}
-        {typed.typing && (
-          // Dots only, hidden from screen readers: each message is announced once, as it arrives.
-          <div className="gemina-chat__typing gemina-chat__typing--greeting" aria-hidden="true">
-            <span className="gemina-chat__typing-dots">
-              <span />
-              <span />
-              <span />
-            </span>
-          </div>
-        )}
+        {greetings.map((message, at) => {
+          // A message still to come holds its place, unseen and unread, with the
+          // "typing" dots in the next one's: nothing below moves as they arrive.
+          // Arrived, it is a new node (its own key), so the log announces it once.
+          // Keyed by conversation too: a new one's greeting is announced again.
+          const arrived = at < typed.shown;
+          return (
+            <div
+              key={`${conversation}:${at}:${arrived ? 'arrived' : 'coming'}`}
+              className={`gemina-chat__msg gemina-chat__msg--assistant gemina-chat__msg--greeting${arrived ? '' : ' gemina-chat__msg--coming'}`}
+              dir={bubbleDir}
+              aria-hidden={arrived ? undefined : true}
+              // Inline as well as in the stylesheet: a server-rendered page shows none of it before the styles load.
+              style={arrived ? undefined : { visibility: 'hidden' }}
+            >
+              {at === typed.shown && (
+                <div className="gemina-chat__typing gemina-chat__typing--greeting" style={{ visibility: 'visible' }}>
+                  <span className="gemina-chat__typing-dots">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                </div>
+              )}
+              {/* Each paragraph finds its own direction, as an answer's do: an English line and a Hebrew one. */}
+              {paragraphs(message).map((line, index) => (
+                <p key={index} className="gemina-chat__greeting-line" dir={bubbleDir}>
+                  {line}
+                </p>
+              ))}
+            </div>
+          );
+        })}
         {messages.length === 0 && intro !== undefined && (
           <div className="gemina-chat__intro" dir={bubbleDir}>
             {paragraphs(intro).map((line, index) => (
@@ -1227,6 +1248,7 @@ export function GeminaChat(props: GeminaChatProps): React.JSX.Element {
           role="group"
           aria-label="Suggested questions"
           aria-hidden={typed.typing ? true : undefined}
+          style={typed.typing ? { visibility: 'hidden' } : undefined}
         >
           {Array.from(new Set(suggestedQuestions.map((q) => q.trim()).filter(Boolean))).map((question) => (
             <button key={question} type="button" className="gemina-chat__suggestion"

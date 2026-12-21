@@ -838,7 +838,7 @@ describe('GeminaChat — shows end users no "Gemina"', () => {
 });
 
 describe('GeminaChat — the greeting is typed, one message after another', () => {
-  const bubbles = () => Array.from(document.querySelectorAll('.gemina-chat__msg--greeting')).map((b) => b.textContent);
+  const bubbles = () => Array.from(document.querySelectorAll('.gemina-chat__msg--greeting:not(.gemina-chat__msg--coming)')).map((b) => b.textContent);
   const typing = () => document.querySelector('.gemina-chat__typing--greeting');
   const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
   // A reduced-motion preference the test can change while the chat is open.
@@ -869,7 +869,11 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     renderChat({ greeting: ['Hi!', 'Ask me about your invoices.'], suggestedQuestions: ['What is the total?'] });
 
     expect(bubbles()).toEqual([]);
-    expect(typing()?.getAttribute('aria-hidden')).toBe('true');
+    // Every message still to come holds its place, unseen and unread; the dots sit in the next one's.
+    const coming = Array.from(document.querySelectorAll('.gemina-chat__msg--coming'));
+    expect(coming.map((b) => b.textContent)).toEqual(['Hi!', 'Ask me about your invoices.']);
+    expect(coming.every((b) => b.getAttribute('aria-hidden') === 'true' && getComputedStyle(b).visibility === 'hidden')).toBe(true);
+    expect(typing()?.parentElement).toBe(coming[0]);
     expect(screen.queryByRole('button', { name: 'What is the total?' })).toBeNull();
     // The row keeps its place, unseen, so nothing moves when it appears.
     const row = document.querySelector('.gemina-chat__suggestions');
@@ -880,7 +884,7 @@ describe('GeminaChat — the greeting is typed, one message after another', () =
     expect(bubbles()).toEqual([]);
     wait(1);
     expect(bubbles()).toEqual(['Hi!']);
-    expect(typing()).not.toBeNull();
+    expect(typing()?.parentElement?.textContent).toBe('Ask me about your invoices.');
     expect(questions()).toBeNull();
 
     wait(465); // 250 + 8 × 27 characters is 466 ms
@@ -1005,7 +1009,7 @@ describe('GeminaChat — "New chat" never shows the last greeting first', () => 
     // What the page holds at each commit: a frame the browser could paint.
     const commits: { bubbles: number; dots: boolean; answer: boolean }[] = [];
     const record = () => commits.push({
-      bubbles: document.querySelectorAll('.gemina-chat__msg--greeting').length,
+      bubbles: document.querySelectorAll('.gemina-chat__msg--greeting:not(.gemina-chat__msg--coming)').length,
       dots: document.querySelector('.gemina-chat__typing--greeting') !== null,
       answer: screen.queryByText('42.') !== null,
     });
