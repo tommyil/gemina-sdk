@@ -20,7 +20,15 @@ language SDKs are republished unchanged.
   length; under two seconds for two short messages. Starting to type, or a
   preference for reduced motion, shows them all at once. "New chat" types
   them again.
-- Suggested questions appear once the greeting is complete.
+- Suggested questions appear once the greeting is complete. Until then the
+  row, and every message still to come, keeps its place unseen, so the text
+  box does not move.
+- A greeting given as one string is typed too (one message): its suggested
+  questions now come after a short pause instead of at once.
+- "New chat" from the keyboard moves focus to the text box once the new
+  conversation is drawn (the button itself leaves with the messages).
+- In a right-to-left chat the "Thinking" and typing dots sit on the
+  assistant's side.
 
 ## v0.24.0 — 2026-12-21
 
