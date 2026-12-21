@@ -1,7 +1,8 @@
 /**
  * <GeminaChat> — offline component tests with a mocked @gemina/sdk.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GeminaChat, GeminaChatAnswer } from '../src/chat';
 import { GeminaTokenManager } from '../src/token-manager';
@@ -163,9 +164,10 @@ describe('GeminaChat — rendering', () => {
     expect(screen.getByText('Indexed data only.')).toBeTruthy();
   });
 
-  it('opens with the greeting as an assistant bubble, one paragraph per line', () => {
+  it('opens with the greeting as an assistant bubble, one paragraph per line', async () => {
     renderChat({ greeting: 'Hi! Ask me about your invoices.\n\nI only see what Gemina extracted.' });
 
+    await screen.findByText('Hi! Ask me about your invoices.');
     const bubble = document.querySelector('.gemina-chat__msg--greeting');
     expect(bubble?.classList.contains('gemina-chat__msg--assistant')).toBe(true);
     const lines = bubble?.querySelectorAll('.gemina-chat__greeting-line');
@@ -177,14 +179,16 @@ describe('GeminaChat — rendering', () => {
     expect(bubble?.querySelector('b, a, img')).toBeNull();
   });
 
-  it('lets each greeting paragraph find its own direction, or holds the one given', () => {
+  it('lets each greeting paragraph find its own direction, or holds the one given', async () => {
     const { unmount } = renderChat({ greeting: 'Hi! Ask me anything.\nכמה הוצאתי החודש?' });
+    await screen.findByText('Hi! Ask me anything.');
     const auto = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
     expect(auto.map((line) => line.getAttribute('dir'))).toEqual(['auto', 'auto']);
     unmount();
 
     // A direction given to the widget is the root's, and every paragraph inherits it.
     renderChat({ greeting: 'Hi!\nשלום', dir: 'rtl' });
+    await screen.findByText('שלום');
     const fixed = Array.from(document.querySelectorAll('.gemina-chat__greeting-line'));
     expect(fixed.map((line) => line.getAttribute('dir'))).toEqual([null, null]);
     expect(fixed[0]?.closest('[dir]')?.getAttribute('dir')).toBe('rtl');
@@ -204,13 +208,14 @@ describe('GeminaChat — rendering', () => {
     expect(JSON.stringify(chatQuery.mock.calls[0])).not.toContain('Hello there.');
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-    expect(screen.getByText('Hello there.')).toBeTruthy();
+    expect(await screen.findByText('Hello there.')).toBeTruthy();
     expect(screen.queryByText('42.')).toBeNull();
   });
 
-  it('draws no greeting bubble for a blank greeting', () => {
+  it('draws no greeting bubble, and no typing, for a blank greeting', () => {
     renderChat({ greeting: ' \n ' });
     expect(document.querySelector('.gemina-chat__msg--greeting')).toBeNull();
+    expect(document.querySelector('.gemina-chat__typing--greeting')).toBeNull();
   });
 
   it('keeps a long placeholder on one line, cut with an ellipsis', () => {
@@ -778,6 +783,256 @@ describe('GeminaChat — suggestions and request lifecycle', () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledTimes(1));
     expect(onRequestStarted).toHaveBeenCalledTimes(2);
     expect(chatQuery).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('GeminaChat — shows end users no "Gemina"', () => {
+  // Platforms embed the chat in their own apps; their users expect the app's
+  // assistant. Every text the widget itself draws, in every state, says nothing
+  // of Gemina (the props a host passes are its own business).
+  const visibleText = () => {
+    const root = document.querySelector('.gemina-chat');
+    const attributes = Array.from(root?.querySelectorAll('*') ?? []).flatMap((element) =>
+      ['aria-label', 'title', 'placeholder', 'alt'].map((name) => element.getAttribute(name) ?? ''));
+    return [root?.textContent ?? '', ...attributes].join('\n');
+  };
+
+  it('empty, waiting, answered and failed', async () => {
+    let resolve: (value: unknown) => void = () => undefined;
+    chatQuery.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    renderChat({ suggestedQuestions: ['What is the total?'] });
+    expect(visibleText()).not.toMatch(/gemina/i);
+
+    await sendMessage('total?');
+    expect(visibleText()).not.toMatch(/gemina/i); // "Thinking"
+    resolve(answer('42.'));
+    await screen.findByText('42.');
+    expect(visibleText()).not.toMatch(/gemina/i);
+
+    // A doubtful answer with citations: its banner and chips.
+    chatQuery.mockReset();
+    chatQuery.mockResolvedValue(answer('Maybe 41.', {
+      confident: false,
+      citations: [{ documentId: 'd1', fileName: 'invoice.pdf', snippet: 'total 41' }],
+    }));
+    await sendMessage('total again?');
+    await screen.findByText('Maybe 41.');
+    expect(visibleText()).not.toMatch(/gemina/i);
+
+    // Every failure the widget words itself: by status, and by the codes that refine one.
+    const failures: [number, { errorCode?: string; retryAfter?: number }][] = [
+      [401, {}], [403, {}], [403, { errorCode: 'DOCUMENT_INTELLIGENCE_NOT_IN_PLAN' }],
+      [404, {}], [404, { errorCode: 'CHAT_SESSION_NOT_FOUND' }], [422, {}],
+      [422, { errorCode: 'UNPROCESSABLE_ERROR' }], [429, {}],
+      [429, { errorCode: 'CHAT_QUOTA_EXCEEDED', retryAfter: 7200 }], [500, {}],
+      [502, { errorCode: 'BAD_GATEWAY_ERROR' }], [503, {}],
+    ];
+    for (const [index, [status, opts]] of failures.entries()) {
+      chatQuery.mockReset();
+      chatQuery.mockRejectedValue(httpError(status, opts));
+      await sendMessage(`q${index}`);
+      await waitFor(() => expect(document.querySelectorAll('.gemina-chat__msg--error').length).toBe(index + 1));
+    }
+    expect(visibleText()).not.toMatch(/gemina/i);
+  });
+});
+
+describe('GeminaChat — the greeting is typed, one message after another', () => {
+  const bubbles = () => Array.from(document.querySelectorAll('.gemina-chat__msg--greeting:not(.gemina-chat__msg--coming)')).map((b) => b.textContent);
+  const typing = () => document.querySelector('.gemina-chat__typing--greeting');
+  const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  // A reduced-motion preference the test can change while the chat is open.
+  const reducedMotion = (reduce: boolean) => {
+    let listeners: ((event: { matches: boolean }) => void)[] = [];
+    const query = {
+      matches: reduce,
+      addEventListener: (_: string, listener: (event: { matches: boolean }) => void) => { listeners.push(listener); },
+      removeEventListener: (_: string, listener: (event: { matches: boolean }) => void) => {
+        listeners = listeners.filter((kept) => kept !== listener);
+      },
+    };
+    window.matchMedia = vi.fn().mockReturnValue(query) as unknown as typeof window.matchMedia;
+    return (next: boolean) => act(() => {
+      query.matches = next;
+      listeners.forEach((listener) => listener({ matches: next }));
+    });
+  };
+  const questions = () => screen.queryByRole('button', { name: 'What is the total?' });
+  const original = window.matchMedia;
+  afterEach(() => {
+    vi.useRealTimers();
+    window.matchMedia = original;
+  });
+
+  it('shows "typing", then each message in turn, then the suggested questions', () => {
+    vi.useFakeTimers();
+    renderChat({ greeting: ['Hi!', 'Ask me about your invoices.'], suggestedQuestions: ['What is the total?'] });
+
+    expect(bubbles()).toEqual([]);
+    // Every message still to come holds its place, unseen and unread; the dots sit in the next one's.
+    const coming = Array.from(document.querySelectorAll('.gemina-chat__msg--coming'));
+    expect(coming.map((b) => b.textContent)).toEqual(['Hi!', 'Ask me about your invoices.']);
+    expect(coming.every((b) => b.getAttribute('aria-hidden') === 'true' && getComputedStyle(b).visibility === 'hidden')).toBe(true);
+    expect(typing()?.parentElement).toBe(coming[0]);
+    expect(screen.queryByRole('button', { name: 'What is the total?' })).toBeNull();
+    // The row keeps its place, unseen, so nothing moves when it appears.
+    const row = document.querySelector('.gemina-chat__suggestions');
+    expect(row?.classList.contains('gemina-chat__suggestions--waiting')).toBe(true);
+    expect(getComputedStyle(row as Element).visibility).toBe('hidden');
+
+    wait(273); // 250 + 8 per character of "Hi!" is 274 ms
+    expect(bubbles()).toEqual([]);
+    wait(1);
+    expect(bubbles()).toEqual(['Hi!']);
+    expect(typing()?.parentElement?.textContent).toBe('Ask me about your invoices.');
+    expect(questions()).toBeNull();
+
+    wait(465); // 250 + 8 × 27 characters is 466 ms
+    expect(bubbles()).toEqual(['Hi!']);
+    expect(questions()).toBeNull();
+    wait(1);
+    expect(bubbles()).toEqual(['Hi!', 'Ask me about your invoices.']);
+    expect(typing()).toBeNull();
+    expect(questions()).toBeTruthy();
+    expect(document.querySelector('.gemina-chat__suggestions--waiting')).toBeNull();
+  });
+
+  it('shows the whole greeting at once when the user starts typing', () => {
+    vi.useFakeTimers();
+    renderChat({ greeting: ['Hi!', 'Ask me anything.'] });
+
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'h' } });
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+    expect(typing()).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: '' } });
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+  });
+
+  it('stays whole once the user has begun, even if the host adds a message', () => {
+    vi.useFakeTimers();
+    const { rerender, tokenManager } = renderChat({ greeting: ['Hi!'] });
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: 'h' } });
+    fireEvent.change(screen.getByLabelText('Chat message'), { target: { value: '' } });
+    rerender(<GeminaChat tokenManager={tokenManager} greeting={['Hi!', 'One more thing.']} />);
+    expect(bubbles()).toEqual(['Hi!', 'One more thing.']);
+    expect(typing()).toBeNull();
+  });
+
+  it('types a message the host adds after shortening the greeting', () => {
+    vi.useFakeTimers();
+    const { rerender, tokenManager } = renderChat({ greeting: ['Hi!', 'Two.'] });
+    wait(1000);
+    wait(1000);
+    expect(bubbles()).toEqual(['Hi!', 'Two.']);
+    rerender(<GeminaChat tokenManager={tokenManager} greeting={['Hi!']} />);
+    rerender(<GeminaChat tokenManager={tokenManager} greeting={['Hi!', 'Three.']} />);
+    expect(bubbles()).toEqual(['Hi!']);
+    expect(typing()).not.toBeNull();
+  });
+
+  it('leaves no timer behind when the chat goes away mid-greeting', () => {
+    vi.useFakeTimers();
+    const before = vi.getTimerCount();
+    const { unmount } = renderChat({ greeting: ['Hi!', 'Two.'] });
+    expect(vi.getTimerCount()).toBeGreaterThan(before);
+    unmount();
+    expect(vi.getTimerCount()).toBe(before);
+  });
+
+  it('a new conversation\'s greeting is new nodes, so it is announced again', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    reducedMotion(true);
+    renderChat({ greeting: ['Hi!'] });
+    await screen.findByText('Hi!');
+    const first = document.querySelector('.gemina-chat__msg--greeting');
+    await sendMessage('total?');
+    await screen.findByText('42.');
+    // Focus comes once the new conversation is drawn: the old answer is gone by then.
+    let answerAtFocus: boolean | undefined;
+    screen.getByLabelText('Chat message').addEventListener('focus', () => {
+      answerAtFocus = screen.queryByText('42.') !== null;
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }), { detail: 0 });
+    expect(answerAtFocus).toBe(false);
+    const again = document.querySelector('.gemina-chat__msg--greeting');
+    expect(again?.textContent).toBe('Hi!');
+    expect(again).not.toBe(first);
+    // From the keyboard, focus goes on to the text box.
+    expect(document.activeElement).toBe(screen.getByLabelText('Chat message'));
+  });
+
+  it('draws the dots on the assistant side in a right-to-left chat', () => {
+    renderChat({ greeting: ['שלום'], dir: 'rtl' });
+    const css = document.head.querySelector('style[data-gemina-chat]')?.textContent ?? '';
+    expect(css).toMatch(/\.gemina-chat\[dir="rtl"\] \.gemina-chat__typing \{\s*align-self: flex-end;/);
+  });
+
+  it('shows the whole greeting at once to a user who prefers reduced motion', () => {
+    reducedMotion(true);
+    renderChat({ greeting: ['Hi!', 'Ask me anything.'] });
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+    expect(typing()).toBeNull();
+  });
+
+  it('follows the preference as it changes, and never takes a message back', () => {
+    vi.useFakeTimers();
+    const prefer = reducedMotion(false);
+    renderChat({ greeting: ['Hi!', 'Ask me anything.', 'Or pick a question.'] });
+    wait(274);
+    expect(bubbles()).toEqual(['Hi!']);
+
+    prefer(true);
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.', 'Or pick a question.']);
+    prefer(false);
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.', 'Or pick a question.']);
+    expect(typing()).toBeNull();
+  });
+
+  it('types it again after "New chat"', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    reducedMotion(false);
+    renderChat({ greeting: ['Hi!', 'Ask me anything.'] });
+    await sendMessage('total?');
+    await screen.findByText('42.');
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    expect(bubbles()).toEqual([]);
+    expect(typing()).not.toBeNull();
+    wait(1000); // each message's pause starts once the one before it is shown
+    wait(1000);
+    expect(bubbles()).toEqual(['Hi!', 'Ask me anything.']);
+  });
+});
+
+describe('GeminaChat — "New chat" never shows the last greeting first', () => {
+  it('the first commit of the new conversation already has only the dots', async () => {
+    chatQuery.mockResolvedValue(answer('42.'));
+    deleteChatSession.mockResolvedValue(undefined);
+    // What the page holds at each commit: a frame the browser could paint.
+    const commits: { bubbles: number; dots: boolean; answer: boolean }[] = [];
+    const record = () => commits.push({
+      bubbles: document.querySelectorAll('.gemina-chat__msg--greeting:not(.gemina-chat__msg--coming)').length,
+      dots: document.querySelector('.gemina-chat__typing--greeting') !== null,
+      answer: screen.queryByText('42.') !== null,
+    });
+    const { tokenManager } = makeManager();
+    render(
+      <Profiler id="chat" onRender={record}>
+        <GeminaChat tokenManager={tokenManager} greeting={['Hi!', 'Ask me anything.']} />
+      </Profiler>,
+    );
+    await sendMessage('total?');
+    await screen.findByText('42.');
+
+    commits.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+    const reset = commits.findIndex((commit) => !commit.answer);
+    expect(reset).toBeGreaterThanOrEqual(0);
+    expect(commits[reset]).toEqual({ bubbles: 0, dots: true, answer: false });
   });
 });
 

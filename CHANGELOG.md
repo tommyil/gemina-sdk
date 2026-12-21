@@ -9,6 +9,27 @@ spec snapshot it was generated from where that matters.
 
 Pre-1.0: minor versions carry features and may change behaviour.
 
+## v0.25.0 — unreleased
+
+`@gemina/elements`: the greeting arrives as a person would send it. The five
+language SDKs are republished unchanged.
+
+- `greeting` also takes an array of messages, one bubble each.
+- The greeting's messages arrive one after another, each after a short
+  "typing" pause (dots, hidden from screen readers) that grows with its
+  length; under two seconds for two short messages. Starting to type, or a
+  preference for reduced motion, shows them all at once. "New chat" types
+  them again.
+- Suggested questions appear once the greeting is complete. Until then the
+  row, and every message still to come, keeps its place unseen, so the text
+  box does not move.
+- A greeting given as one string is typed too (one message): its suggested
+  questions now come after a short pause instead of at once.
+- "New chat" from the keyboard moves focus to the text box once the new
+  conversation is drawn (the button itself leaves with the messages).
+- In a right-to-left chat the "Thinking" and typing dots sit on the
+  assistant's side.
+
 ## v0.24.0 — 2026-12-21
 
 `@gemina/elements`: the chat widget can open with a greeting. The five
